@@ -3061,7 +3061,10 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
  * aristas (build_clipped_edges_band sobre [0, h)); bp_ld_relleno_filas pinta unas filas con
  * scanline_fill_worker, como cuando K0 reparte esas filas entre hilos. */
 struct bp_ld_relleno {
-    bp_path path; /* copia, hasta construir las aristas */
+    /* copia de la ruta, hasta construir las aristas: solo esto, que hay páginas con decenas de miles */
+    bp_pt *pts;
+    bp_subpath *subs;
+    int pt_len, sub_len;
     bp_mat ctm;
     int w, h;
     bool even_odd;
@@ -3121,17 +3124,17 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
     if (!f) return NULL;
     memset(f, 0, sizeof(*f));
     f->junto = junto;
-    f->path.pts = junto ? (bp_pt *)(void *)((char *)f + ficha) + path->sub_len
-                        : (bp_pt *)malloc((size_t)(path->pt_len > 0 ? path->pt_len : 1) * sizeof(bp_pt));
-    f->path.subs = junto ? (bp_subpath *)(void *)((char *)f + ficha + sitio) : (bp_subpath *)malloc((size_t)path->sub_len * sizeof(bp_subpath));
-    if (!f->path.pts || !f->path.subs) {
+    f->pts = junto ? (bp_pt *)(void *)((char *)f + ficha) + path->sub_len
+                   : (bp_pt *)malloc((size_t)(path->pt_len > 0 ? path->pt_len : 1) * sizeof(bp_pt));
+    f->subs = junto ? (bp_subpath *)(void *)((char *)f + ficha + sitio) : (bp_subpath *)malloc((size_t)path->sub_len * sizeof(bp_subpath));
+    if (!f->pts || !f->subs) {
         bp_ld_relleno_liberar(f);
         return NULL;
     }
-    if (path->pt_len > 0) memcpy(f->path.pts, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
-    memcpy(f->path.subs, path->subs, (size_t)path->sub_len * sizeof(bp_subpath));
-    f->path.pt_len = f->path.pt_cap = path->pt_len;
-    f->path.sub_len = f->path.sub_cap = path->sub_len;
+    if (path->pt_len > 0) memcpy(f->pts, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
+    memcpy(f->subs, path->subs, (size_t)path->sub_len * sizeof(bp_subpath));
+    f->pt_len = path->pt_len;
+    f->sub_len = path->sub_len;
     f->ctm = ctm;
     f->w = w;
     f->h = h;
@@ -3153,20 +3156,21 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
 static inline bp_edge *relleno_sitio(bp_ld_relleno *f) { return (bp_edge *)(void *)((char *)f + ((sizeof(*f) + 15u) & ~(size_t)15u)); }
 
 void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1) {
-    f->trayecto = f->junto || orden_relleno(&f->path) == ARISTAS_LETRAS;
+    const bp_path ruta = {.pts = f->pts, .pt_len = f->pt_len, .pt_cap = f->pt_len, .subs = f->subs, .sub_len = f->sub_len, .sub_cap = f->sub_len};
+    f->trayecto = f->junto || orden_relleno(&ruta) == ARISTAS_LETRAS;
     if (f->junto) {
         double y[2];
-        f->ne = aristas_dentro(&f->path, f->ctm, (double)f->w, (double)f->h, relleno_sitio(f), y);
-        f->path.pts = NULL;
-        f->path.subs = NULL;
+        f->ne = aristas_dentro(&ruta, f->ctm, (double)f->w, (double)f->h, relleno_sitio(f), y);
+        f->pts = NULL;
+        f->subs = NULL;
         if (f->ne > 0) {
             f->edges = relleno_sitio(f);
             f->y0 = (int)floor(y[0]);
             f->y1 = (int)ceil(y[1]);
         }
     } else {
-        f->edges = build_clipped_edges_band(&f->path, f->ctm, f->w, f->h, 0, f->h, &f->ne, &f->y0, &f->y1, &f->left_w,
-                                            orden_relleno(&f->path));
+        f->edges = build_clipped_edges_band(&ruta, f->ctm, f->w, f->h, 0, f->h, &f->ne, &f->y0, &f->y1, &f->left_w,
+                                            orden_relleno(&ruta));
     }
     if ((!f->edges && !f->left_w) || f->y0 >= f->y1) {
         if (!f->junto) free(f->edges);
@@ -3186,10 +3190,10 @@ void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1) {
         if (f->junto) free(filas ? filas : copia);
         f->trayecto = !filas;
     }
-    free(f->path.pts);
-    free(f->path.subs);
-    f->path.pts = NULL;
-    f->path.subs = NULL;
+    free(f->pts);
+    free(f->subs);
+    f->pts = NULL;
+    f->subs = NULL;
     *y0 = f->y0;
     *y1 = f->y1;
 }
@@ -3334,8 +3338,8 @@ void bp_ld_relleno_liberar(bp_ld_relleno *f) {
     free(f->left_w);
     if (!f->junto) {
         free(f->edges);
-        free(f->path.pts);
-        free(f->path.subs);
+        free(f->pts);
+        free(f->subs);
     }
     free(f);
 }

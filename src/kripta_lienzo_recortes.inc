@@ -27,8 +27,6 @@ struct bp_ld_recorte {
     struct bp_ld_recorte *base;  /* el primero de los que comparten con él lote de C1, o él mismo */
     struct bp_ld_recorte *otro;  /* lista de los del lienzo, para liberarlos */
     bp_path ruta;
-    bp_pt pts[10];
-    bp_subpath subs[2];
     bp_mat ctm;
     bool even_odd;
     bool con_c1;  /* K0 lo mete en el lote de C1 */
@@ -42,6 +40,8 @@ struct bp_ld_recorte {
     int k0;       /* bp_rast_recorte_caja de su ruta, que no cambia: 0 sin hacer, 1 la caja k0_caja, 2 no la tiene */
     int k0_caja[4];
     bp_ld_borde *borde;
+    bp_subpath subs[2];
+    bp_pt pts[];  /* los de su ruta, hasta 10 */
 };
 
 static bool bp_ld_caja_en(const int c[4], const int en[4]) {
@@ -308,7 +308,9 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     /* En el mismo lote C1 corta por áreas, no con la máscara: es lo mismo solo si los bordes no comparten píxeles. */
     if (cabe && bp_ld_lote_suyo(gs))
         cabe = !ld->lote_lleno && ld->lote != f && (bp_ld_caja_en(r.vivo, f->entero) || bp_ld_caja_en(f->vivo, r.entero));
-    bp_ld_recorte *n = cabe && bp_ld_cabe(ld, sizeof(*n)) ? (bp_ld_recorte *)malloc(sizeof(*n)) : NULL;
+    const int puntos = path->sub_len > 0 ? path->pt_len : 0;
+    bp_ld_recorte *n = cabe && bp_ld_cabe(ld, sizeof(*n) + 10u * sizeof(bp_pt))
+                           ? (bp_ld_recorte *)malloc(sizeof(*n) + (size_t)puntos * sizeof(bp_pt)) : NULL;
     ld->suelta_n = -1;
     if (!n) {
         if (!bp_ld_lote_suyo(gs)) ld->sombra_ini = -1; /* K0 cierra su lote antes de recortar: nada queda pendiente en él */
@@ -326,14 +328,12 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     n->ruta.curvas = NULL;
     n->ruta.pts = n->pts;
     n->ruta.subs = n->subs;
-    n->ruta.pt_cap = 10;
+    n->ruta.pt_len = n->ruta.pt_cap = puntos;
     n->ruta.sub_cap = 2;
     n->ruta.pts_mmap_bytes = 0;
     if (path->sub_len > 0) {
         memcpy(n->pts, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
         memcpy(n->subs, path->subs, (size_t)path->sub_len * sizeof(bp_subpath));
-    } else {
-        n->ruta.pt_len = 0;
     }
     n->ctm = gs->ctm;
     n->even_odd = even_odd;
