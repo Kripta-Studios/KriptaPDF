@@ -265,7 +265,7 @@ static int probar_filas(const uint8_t *t) {
         const double g = azar_d(0.0, 6.3), e = azar_d(0.2, 1.2), alfa = valor();
         const bp_mat m = {e * cos(g), e * sin(g), -e * sin(g), e * cos(g), azar_d(0.0, LADO), azar_d(0.0, ALTO)};
         const float *mascara = n & 1 ? lum : NULL;
-        const bp_reduccion una = {0, 1, 1};
+        const bp_reduccion una = {0, 1, 1, 0.0, 0.0};
         if (!BP_X86_FN(q1_tex_fila)(&dst, &src, m, mascara, (float)alfa, bm, 0, 0, ANCHO, una, NULL)) return 1;
         const int64_t du = llrint(m.a * 65536.0), dv = llrint(m.b * 65536.0);
         const int64_t u0 = llrint((m.a * 0.5 + (m.c * 0.5 + m.e)) * 65536.0), v0 = llrint((m.b * 0.5 + (m.d * 0.5 + m.f)) * 65536.0);
