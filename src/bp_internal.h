@@ -772,7 +772,7 @@ struct bp_doc {
     uint64_t ig_veces, ig_aciertos;
     pthread_mutex_t ig_mu;
     pthread_cond_t adl_cv;
-    uint64_t adl_cogidas, adl_tiradas; /* con __atomic; las leídas por adelantado que se usan, y las que no */
+    uint64_t adl_cogidas[2], adl_tiradas[2]; /* con __atomic; las leídas por adelantado que se usan, y las que no: de la página y de dentro */
     uint64_t adl_vivos; /* bytes apartados para lo que nadie ha cogido aún; con __atomic */
     int adl_hilos; /* los de kripta_imagen_adelantada.inc que aún leen del documento */
 
@@ -1269,7 +1269,7 @@ static inline void bp_tiras_olvidar(bp_tiras *t) { t->hay = false, t->nivel = 0;
 bp_mat bp_imagen_fina(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, bp_tiras *tiras);
 /* Las imágenes que salen varias veces (kripta_imagen_guardada.inc). */
 struct bp_adelanto *bp_adelanto_empezar(bp_doc *doc, bp_arena *arena, const uint8_t *s, size_t n, const bp_val *res, int hilos,
-                                        struct bp_adelanto **antes);
+                                        bool pagina, struct bp_adelanto **antes);
 void bp_adelanto_acabar(struct bp_adelanto *a, struct bp_adelanto *antes);
 void bp_adelanto_esperar(bp_doc *doc); /* a que nadie lea del documento */
 void bp_img_vaciar(bp_doc *doc);

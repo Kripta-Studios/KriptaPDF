@@ -176,6 +176,7 @@ static bool bp_img_hay(bp_doc *doc, int num) {
 typedef struct bp_img_do {
     bp_val *ref;
     size_t lejos;
+    bool hondo; /* de dentro de algo que nombra la página */
 } bp_img_do;
 
 #include "kripta_imagen_adelantada.inc"
@@ -284,26 +285,114 @@ static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
 
 static inline bool bp_img_blanco(uint8_t c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f' || c == 0; }
 
-/* Antes de ejecutar el contenido s, de recursos res, con hilos hilos: apunta como vistas las imágenes que nombra más de una vez, que
- * así ya se guarda la primera, y empieza a descodificar por adelantado. Al acabar, bp_adelanto_acabar con lo que da y *antes. */
-struct bp_adelanto *bp_adelanto_empezar(bp_doc *doc, bp_arena *arena, const uint8_t *s, size_t n, const bp_val *res, int hilos,
-                                        struct bp_adelanto **antes) {
-    *antes = bp_adl_tls;
-    bp_adl_tls = NULL;
-    const bp_val *xo = res && res->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, res, "XObject") : NULL;
-    if (!s || !xo || xo->type != BP_VAL_DICT || xo->u.dict.len == 0) return NULL;
-    bp_img_do v[BP_ADL_MAX];
-    int hay[64] = {0}, nv = 0;
-    const uint8_t *p = s, *const fin = s + n;
-    for (int vistos = 0; vistos < 256 && fin - p > 1 && (p = (const uint8_t *)memchr(p, 'D', (size_t)(fin - p - 1))) != NULL; p++) {
-        if (p[1] != 'o' || p == s || !bp_img_blanco(p[-1]) || (fin - p > 2 && !bp_img_blanco(p[2]))) continue;
+enum { BP_ADL_NIVELES = 4, BP_ADL_MIRADOS = 96, BP_ADL_NOMBRES = 8, BP_ADL_GS_BYTES = 1 << 20, BP_ADL_LEIDOS = 2 << 20 };
+
+/* Lo que se va encontrando al mirar dentro. Se lee en mira, que se suelta después: de haber mirado no le queda nada a la página. */
+typedef struct bp_adl_busca {
+    bp_arena *mira;
+    bp_img_do *v;
+    int n, quedan; /* imágenes, y objetos por mirar */
+} bp_adl_busca;
+
+/* El siguiente operador op, de dos letras y con un nombre delante, de [p, fin), en el contenido que empieza en s; o NULL. */
+static const uint8_t *bp_adl_operador(const uint8_t *s, const uint8_t *p, const uint8_t *fin, const char *op, char nombre[64]) {
+    for (; fin - p > 1 && (p = (const uint8_t *)memchr(p, op[0], (size_t)(fin - p - 1))) != NULL; p++) {
+        if (p[1] != (uint8_t)op[1] || p == s || !bp_img_blanco(p[-1]) || (fin - p > 2 && !bp_img_blanco(p[2]))) continue;
         const uint8_t *e = p;
         while (e > s && bp_img_blanco(e[-1])) e--;
         const uint8_t *b = e;
         while (b > s && e - b < 64 && !bp_img_blanco(b[-1]) && b[-1] != '/') b--;
-        char nombre[64];
-        if (b == s || b[-1] != '/' || bp_nombre_pdf(b, (size_t)(e - b), nombre, sizeof(nombre)) <= 0) continue;
-        vistos++;
+        if (b > s && b[-1] == '/' && bp_nombre_pdf(b, (size_t)(e - b), nombre, 64) > 0) return p;
+    }
+    return NULL;
+}
+
+/* La entrada k de los recursos res si es un diccionario; con pocos, solo si tiene pocos nombres: los que son de todo el documento no
+ * dicen qué usa cada uno. */
+static const bp_val *bp_adl_recursos(bp_doc *doc, bp_arena *arena, const bp_val *res, const char *k, bool pocos) {
+    const bp_val *d = res && res->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, res, k) : NULL;
+    return d && d->type == BP_VAL_DICT && (!pocos || d->u.dict.len <= BP_ADL_NOMBRES) ? d : NULL;
+}
+
+/* El grupo de la máscara suave del estado gráfico e, si la lleva. */
+static bp_val *bp_adl_mascara(bp_doc *doc, bp_adl_busca *b, bp_val *e) {
+    if (b->mira->total > BP_ADL_LEIDOS) return NULL;
+    bp_leer_leido();
+    const bp_val *g = bp_resolve(doc, b->mira, e);
+    const bp_val *m = g && g->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, b->mira, g, "SMask") : NULL;
+    bp_val *const de = m && m->type == BP_VAL_DICT ? bp_dict_get(m, "G") : NULL;
+    return bp_leer_todo() ? de : NULL;
+}
+
+/* Añade a b las imágenes de los recursos del formulario ref, de los que nombran y de sus máscaras suaves: salen donde él, en lejos. */
+static void bp_adl_dentro(bp_doc *doc, bp_adl_busca *b, bp_val *ref, size_t lejos, int nivel) {
+    if (!ref || ref->type != BP_VAL_REF || nivel > BP_ADL_NIVELES || b->n == BP_ADL_MAX || b->quedan <= 0) return;
+    bp_arena *const mira = b->mira;
+    if (mira->total > BP_ADL_LEIDOS) return;
+    bp_leer_leido();
+    const bp_val *x = bp_resolve(doc, mira, ref);
+    const bp_val *d = x && x->type == BP_VAL_STREAM && x->u.stream.dict && !bp_dict_get(x->u.stream.dict, "OC") ? x->u.stream.dict : NULL;
+    const bp_val *tipo = d ? bp_dict_get_resolved(doc, mira, d, "Subtype") : NULL;
+    const bool imagen = tipo && bp_val_is_name(tipo, "Image");
+    const bp_val *res = tipo && bp_val_is_name(tipo, "Form") ? bp_dict_get_resolved(doc, mira, d, "Resources") : NULL;
+    const bp_val *xo = bp_adl_recursos(doc, mira, res, "XObject", true), *gs = bp_adl_recursos(doc, mira, res, "ExtGState", true);
+    if (!bp_leer_todo() || (imagen && nivel == 0)) return; /* las que nombra la página ya están */
+    b->quedan--;
+    if (imagen) b->v[b->n++] = (bp_img_do){.ref = ref, .lejos = lejos, .hondo = true};
+    for (int i = 0; xo && i < xo->u.dict.len; i++) bp_adl_dentro(doc, b, xo->u.dict.kvs[i].val, lejos, nivel + 1);
+    for (int i = 0; gs && i < gs->u.dict.len; i++) bp_adl_dentro(doc, b, bp_adl_mascara(doc, b, gs->u.dict.kvs[i].val), lejos, nivel + 1);
+}
+
+/* Añade a v, que trae nv de una página, las de dentro de lo que nombra, y lo deja en el orden en que sale. Si falta memoria al mirar, es
+ * como si no se hubiera mirado. */
+static int bp_adl_buscar(bp_doc *doc, bp_arena *mira, const uint8_t *s, size_t n, const bp_val *res, bp_img_do *v, int nv) {
+    const unsigned faltas = bp_faltas;
+    bp_adl_busca b = {.mira = mira, .v = v, .n = nv, .quedan = BP_ADL_MIRADOS};
+    for (int i = 0; i < nv; i++) bp_adl_dentro(doc, &b, v[i].ref, v[i].lejos, 0);
+    bp_leer_leido();
+    const bp_val *gs = bp_adl_recursos(doc, mira, res, "ExtGState", false);
+    if (!bp_leer_todo()) gs = NULL;
+    bp_val *grupo[BP_ADL_MIRADOS];
+    int hay = 0;
+    const int estados = !gs ? 0 : gs->u.dict.len < BP_ADL_MIRADOS ? gs->u.dict.len : BP_ADL_MIRADOS;
+    for (int i = 0; i < estados; i++) hay += (grupo[i] = bp_adl_mascara(doc, &b, gs->u.dict.kvs[i].val)) != NULL;
+    char nombre[64];
+    const uint8_t *p = s, *const fin = s + (n < BP_ADL_GS_BYTES ? n : BP_ADL_GS_BYTES);
+    for (; hay > 0 && b.quedan > 0 && (p = bp_adl_operador(s, p, fin, "gs", nombre)) != NULL; p++) {
+        for (int i = 0; i < estados; i++) {
+            if (!grupo[i] || strcmp(gs->u.dict.kvs[i].key, nombre) != 0) continue;
+            bp_adl_dentro(doc, &b, grupo[i], (size_t)(p - s), 1);
+            grupo[i] = NULL;
+            hay--;
+        }
+    }
+    if (bp_faltas != faltas) {
+        bp_faltas = faltas;
+        return nv;
+    }
+    for (int i = nv; i < b.n; i++) { /* cada una tras las que salen antes o donde ella */
+        const bp_img_do x = v[i];
+        int j = i;
+        for (; j > 0 && v[j - 1].lejos > x.lejos; j--) v[j] = v[j - 1];
+        v[j] = x;
+    }
+    return b.n;
+}
+
+/* Antes de ejecutar el contenido s, de recursos res, con hilos hilos: apunta como vistas las imágenes que nombra más de una vez, que
+ * así ya se guarda la primera, y empieza a descodificar por adelantado; si es el de una página, también lo de dentro de lo que nombra.
+ * Al acabar, bp_adelanto_acabar con lo que da y *antes. */
+struct bp_adelanto *bp_adelanto_empezar(bp_doc *doc, bp_arena *arena, const uint8_t *s, size_t n, const bp_val *res, int hilos,
+                                        bool pagina, struct bp_adelanto **antes) {
+    *antes = bp_adl_tls;
+    if (!s || !res || res->type != BP_VAL_DICT) return NULL;
+    const bp_val *xo = bp_dict_get_resolved(doc, arena, res, "XObject");
+    bp_img_do v[BP_ADL_MAX];
+    int hay[64] = {0}, nv = 0;
+    const uint8_t *p = s, *const fin = s + n;
+    char nombre[64];
+    const bool nombra = xo && xo->type == BP_VAL_DICT && xo->u.dict.len > 0;
+    for (int vistos = 0; nombra && vistos < 256 && (p = bp_adl_operador(s, p, fin, "Do", nombre)) != NULL; p++, vistos++) {
         bp_val *ref = bp_dict_get(xo, nombre);
         if (!ref || ref->type != BP_VAL_REF || ref->u.ref.num <= 0) continue;
         const int num = ref->u.ref.num;
@@ -313,11 +402,18 @@ struct bp_adelanto *bp_adelanto_empezar(bp_doc *doc, bp_arena *arena, const uint
             doc->ig_vistas[(unsigned)num % BP_IMG_VISTAS] = num;
             pthread_mutex_unlock(&doc->ig_mu);
         } else if (nv < BP_ADL_MAX) {
-            v[nv++] = (bp_img_do){ref, (size_t)(p - s)};
+            v[nv++] = (bp_img_do){.ref = ref, .lejos = (size_t)(p - s)};
         }
         *h = num;
     }
-    return bp_adl_tls = bp_adl_lanzar(doc, arena, v, nv, hilos);
+    if (!p && !pagina && nv < BP_ADL_MAX && xo->u.dict.len <= BP_ADL_NOMBRES) bp_adl_sobran(xo, v, nv); /* se ha visto entero */
+    bp_arena mira;
+    bp_arena_init(&mira, 16 * 1024);
+    if (pagina && bp_adl_puede(doc, hilos) && bp_adl_acierta(doc, true)) nv = bp_adl_buscar(doc, &mira, s, n, res, v, nv);
+    struct bp_adelanto *const a = bp_adl_lanzar(doc, arena, &mira, v, nv, hilos);
+    bp_arena_free(&mira);
+    if (a) bp_adl_tls = a;
+    return a;
 }
 
 /* Suelta las guardadas; las que alguien está pintando, cuando acabe. */

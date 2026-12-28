@@ -10,10 +10,14 @@
  * mira lo que ya está leído (bp_leer_leido); lo que da cada flujo se apunta en la cuenta de la página al cogerlo, y no si no se usa; el
  * que da más de lo que se apartó para él se deja, y lo lee quien dibuja; y lo apartado y los hilos se cuentan por documento. Si se tiran
  * más de unas pocas, como al ver una página de fotos por ventanas, el documento deja de adelantar. Al acabar no se espera a quien siga
- * descodificando: lo hace bp_close. */
+ * descodificando: lo hace bp_close.
+ *
+ * Una página adelanta también las de dentro de los formularios y de las máscaras suaves que nombra, sin leer sus contenidos: las que
+ * hay en sus recursos, con topes, si son pocas, y no lo que va en una capa. Al dibujar un formulario, lo que ya hacen los hilos de
+ * fuera no se repite; lo que se han saltado se le deja, y lo que nombra y no pinta, si nadie ha empezado con ello, se quita. */
 
 #define BP_ADL_MAX 128                             /* flujos de un contenido */
-#define BP_ADL_HILOS 3
+#define BP_ADL_HILOS 3                             /* y uno más si las hay de dentro */
 #define BP_ADL_HILOS_DOC 8
 #define BP_ADL_UNO ((uint64_t)12u * 1024u * 1024u) /* lo que da como mucho uno; y lo que hay a la vez sin coger, por documento */
 #define BP_ADL_TODOS ((uint64_t)24u * 1024u * 1024u)
@@ -28,6 +32,9 @@
 typedef struct bp_adl_uno {
     bp_img_guardada k; /* qué es, cómo se ha leído y lo que ha costado */
     bool jpeg;
+    bool va;           /* lo hacen los hilos; si uno se la salta, ya no. Con mu desde que arrancan */
+    bool hondo;        /* no la nombra la página, sino algo que nombra ella */
+    int de;            /* la imagen: ella, o la que la lleva de máscara */
     bool reparte;      /* quien dibuja lo descodificaría entre todos sus hilos */
     enum { BP_ADL_ESPERA, BP_ADL_EN_ELLO, BP_ADL_HECHO, BP_ADL_FUERA } estado;
     uint64_t mide;     /* lo que dará como mucho */
@@ -39,6 +46,7 @@ typedef struct bp_adl_uno {
 } bp_adl_uno;
 
 struct bp_adelanto {
+    struct bp_adelanto *padre; /* el del contenido de fuera, que acaba después */
     pthread_mutex_t mu;
     pthread_cond_t cv;
     bp_doc *doc;
@@ -58,13 +66,20 @@ static bool bp_adl_apartar(bp_doc *doc, uint64_t n) {
     return false;
 }
 
-static void bp_adl_tirar(bp_doc *doc, uint64_t n) {
-    bp_adl_devolver(doc, n);
-    __atomic_add_fetch(&doc->adl_tiradas, 1, __ATOMIC_RELAXED);
+static void bp_adl_tirar(bp_doc *doc, const bp_adl_uno *u) {
+    bp_adl_devolver(doc, u->ocupa);
+    __atomic_add_fetch(&doc->adl_tiradas[u->hondo], 1, __ATOMIC_RELAXED);
 }
 
-static bool bp_adl_acierta(const bp_doc *doc) {
-    return __atomic_load_n(&doc->adl_tiradas, __ATOMIC_RELAXED) <= BP_ADL_TIRADAS + __atomic_load_n(&doc->adl_cogidas, __ATOMIC_RELAXED) / 8u;
+/* Las de dentro llevan su cuenta: no se sabe tan bien si se usarán, y no han de quitar las otras. */
+static bool bp_adl_acierta(const bp_doc *doc, bool hondo) {
+    return __atomic_load_n(&doc->adl_tiradas[hondo], __ATOMIC_RELAXED) <=
+           BP_ADL_TIRADAS + __atomic_load_n(&doc->adl_cogidas[hondo], __ATOMIC_RELAXED) / 8u;
+}
+
+/* ¿Se adelanta algo, con hilos hilos? */
+static bool bp_adl_puede(const bp_doc *doc, int hilos) {
+    return hilos > 1 && bp_adl_acierta(doc, false) && (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= BP_ADL_MEMORIA);
 }
 
 static void bp_adl_soltar(struct bp_adelanto *a) { /* con mu */
@@ -74,7 +89,7 @@ static void bp_adl_soltar(struct bp_adelanto *a) { /* con mu */
     for (int i = 0; i < a->n; i++) {
         if (a->u[i].estado != BP_ADL_HECHO) continue;
         free(a->u[i].m.px);
-        bp_adl_tirar(a->doc, a->u[i].ocupa);
+        bp_adl_tirar(a->doc, &a->u[i]);
     }
     pthread_cond_destroy(&a->cv);
     pthread_mutex_destroy(&a->mu);
@@ -143,9 +158,13 @@ static void *bp_adl_hilo(void *arg) {
     struct bp_adelanto *a = (struct bp_adelanto *)arg;
     bp_doc *doc = a->doc;
     pthread_mutex_lock(&a->mu);
-    for (int i = 0; i < a->n && !a->acabar && bp_adl_acierta(doc); i++) {
+    for (int i = 0; i < a->n && !a->acabar; i++) {
         bp_adl_uno *u = &a->u[i];
-        if (u->estado != BP_ADL_ESPERA || !bp_adl_apartar(doc, u->ocupa)) continue;
+        if (u->estado != BP_ADL_ESPERA) continue;
+        if (!bp_adl_acierta(doc, u->hondo) || !bp_adl_apartar(doc, u->ocupa)) {
+            u->va = false;
+            continue;
+        }
         u->estado = BP_ADL_EN_ELLO;
         pthread_mutex_unlock(&a->mu);
         bp_img_guardada k;
@@ -153,7 +172,7 @@ static void *bp_adl_hilo(void *arg) {
         pthread_mutex_lock(&a->mu);
         u->estado = vale ? BP_ADL_HECHO : BP_ADL_FUERA;
         if (vale) u->k = k;
-        else bp_adl_tirar(doc, u->ocupa);
+        else bp_adl_tirar(doc, u);
         pthread_cond_broadcast(&a->cv);
     }
     bp_adl_soltar(a);
@@ -183,8 +202,43 @@ static bool bp_adl_se_reparte(const uint8_t *d, size_t n) {
     return m == 0 || ((m == 0xC0 || m == 0xC1) && n >= 2u * JH_TROZO_BYTES);
 }
 
+/* ¿Hacen el objeto num los hilos de un contenido de fuera? La que se han saltado, o se van a saltar, se deja a quien pregunta. */
+static bool bp_adl_fuera(int num) {
+    bool hacen = false;
+    for (struct bp_adelanto *p = bp_adl_tls; p && !hacen; p = p->padre) {
+        pthread_mutex_lock(&p->mu); /* al acabar una, su hilo escribe k */
+        for (int i = 0; i < p->n; i++) {
+            bp_adl_uno *u = &p->u[i];
+            if (u->k.num != num) continue;
+            if (u->estado == BP_ADL_ESPERA && !(u->va && bp_adl_acierta(p->doc, u->hondo))) u->estado = BP_ADL_FUERA;
+            hacen |= u->estado != BP_ADL_FUERA;
+        }
+        pthread_mutex_unlock(&p->mu);
+    }
+    return hacen;
+}
+
+/* Quita de lo que esperan los hilos de fuera las imágenes de xo que no están entre las nv de v, las que pinta quien llama. */
+static void bp_adl_sobran(const bp_val *xo, const bp_img_do *v, int nv) {
+    for (struct bp_adelanto *p = bp_adl_tls; p; p = p->padre) {
+        pthread_mutex_lock(&p->mu);
+        for (int i = 0; i < p->n; i++) {
+            bp_adl_uno *u = &p->u[i];
+            if (u->estado != BP_ADL_ESPERA || !u->hondo) continue;
+            bool nombra = false, pinta = false;
+            for (int j = 0; j < xo->u.dict.len; j++) {
+                const bp_val *ref = xo->u.dict.kvs[j].val;
+                nombra |= ref && ref->type == BP_VAL_REF && ref->u.ref.num == u->de;
+            }
+            for (int j = 0; j < nv; j++) pinta |= v[j].ref->u.ref.num == u->de;
+            if (nombra && !pinta) u->estado = BP_ADL_FUERA;
+        }
+        pthread_mutex_unlock(&p->mu);
+    }
+}
+
 /* Apunta en a la imagen stm, o la máscara de una, si es de las que se adelantan. Entre bp_leer_leido y bp_leer_todo. */
-static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val *stm, bool mascara, size_t lejos) {
+static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val *stm, bool mascara, const bp_img_do *v) {
     if (a->n == BP_ADL_MAX || !stm || stm->type != BP_VAL_STREAM || !stm->u.stream.dict || stm->u.stream.obj_num <= 0) return;
     bp_doc *doc = a->doc;
     const bp_val *dict = stm->u.stream.dict, *f = bp_dict_get_resolved(doc, arena, dict, "Filter");
@@ -199,7 +253,8 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
     }
     if (!f || !bp_val_is_name(bp_dict_get_resolved(doc, arena, dict, "Subtype"), "Image")) return;
     bp_adl_uno u = {.k = {.num = stm->u.stream.obj_num, .len = stm->u.stream.data_len, .mascara = mascara},
-                    .jpeg = bp_name_eq(f, "DCTDecode", "DCT"), .lejos = lejos};
+                    .jpeg = bp_name_eq(f, "DCTDecode", "DCT"), .lejos = v->lejos, .hondo = v->hondo,
+                    .de = v->ref->u.ref.num};
     if (!u.jpeg && !bp_name_eq(f, "FlateDecode", "Fl")) return;
     for (int i = 0; i < a->n; i++) if (a->u[i].k.num == u.k.num && (!u.jpeg || a->u[i].k.mascara == mascara)) return;
     const double px = bp_val_num(bp_dict_get_resolved(doc, arena, dict, "Width"), 0.0) *
@@ -208,7 +263,7 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
     else if (px > 0.0 && px < 1e9) u.mide = (uint64_t)px * (mascara ? 1u : 4u);
     if (dentro) u.dentro = (uint64_t)u.k.len * BP_ADL_JPEG_FLATE;
     u.ocupa = u.mide + u.k.len + u.dentro;
-    if (u.mide == 0 || u.mide > BP_ADL_UNO || u.k.len > BP_ADL_UNO || bp_img_hay(doc, u.k.num)) return;
+    if (u.mide == 0 || u.mide > BP_ADL_UNO || u.k.len > BP_ADL_UNO || bp_adl_fuera(u.k.num) || bp_img_hay(doc, u.k.num)) return;
     if (u.jpeg && !mascara) { /* con estos no se piden las muestras corrientes */
         const bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
         const bp_val *de = cs && cs->type == BP_VAL_ARRAY && cs->u.arr.len > 0 ? bp_resolve(doc, arena, cs->u.arr.items[0]) : NULL;
@@ -223,28 +278,31 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
     a->u[a->n++] = u;
 }
 
-/* Empieza con las n imágenes de v, que las pinta quien llama, con hilos hilos. NULL si no compensa. En *antes, lo que hay que dar a
- * bp_adelanto_acabar. */
-static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *arena, const bp_img_do *v, int n, int hilos) {
-    if (hilos < 2 || n == 0 || !bp_adl_acierta(doc) || (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes < BP_ADL_MEMORIA)) return NULL;
-    struct bp_adelanto t = {.doc = doc, .quedan = 1}, *a = &t; /* casi nunca compensa: aún sin pedir memoria */
+/* Empieza con las n imágenes de v, que las pinta quien llama, con hilos hilos; las de dentro se leen en mira. NULL si no compensa. En
+ * *antes, lo que hay que dar a bp_adelanto_acabar. */
+static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *de, bp_arena *mira, const bp_img_do *v, int n, int hilos) {
+    if (n == 0 || !bp_adl_puede(doc, hilos)) return NULL;
+    struct bp_adelanto t = {.padre = bp_adl_tls, .doc = doc, .quedan = 1}, *a = &t; /* casi nunca compensa: aún sin pedir memoria */
     for (int i = 0; i < n && a->n < BP_ADL_MAX; i++) {
         const int antes = a->n;
+        const unsigned faltas = bp_faltas;
+        bp_arena *const arena = v[i].hondo ? mira : de;
         bp_leer_leido();
         const bp_val *stm = bp_resolve(doc, arena, v[i].ref);
         if (stm && stm->type == BP_VAL_STREAM && stm->u.stream.dict) {
             const bp_val *masc = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "SMask");
             if (!masc) masc = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "Mask");
-            bp_adl_apuntar(a, arena, stm, false, v[i].lejos);
+            bp_adl_apuntar(a, arena, stm, false, &v[i]);
             if (a->n > antes && a->u[antes].jpeg && masc && masc->type == BP_VAL_ARRAY) a->n = antes; /* con clave se lee de otra forma */
-            bp_adl_apuntar(a, arena, masc, true, v[i].lejos);
+            bp_adl_apuntar(a, arena, masc, true, &v[i]);
         }
-        if (!bp_leer_todo()) a->n = antes;
+        if (!bp_leer_todo() || (v[i].hondo && bp_faltas != faltas)) a->n = antes;
+        if (v[i].hondo) bp_faltas = faltas; /* la página no pierde nada */
     }
     /* Los que no compensan los hace quien dibuja: los baratos; el primero, si llega enseguida; y el JPEG que acaba él antes, aunque
      * empiece al llegar, porque lo reparte entre todos: en la cuarta parte, más o menos. */
     double ms = 0.0, llega = 0.0;
-    int m = 0;
+    int m = 0, mas = 0;
     for (int i = 0; i < a->n; i++) {
         bp_adl_uno *u = &a->u[i];
         const double cuando = llega + (double)u->lejos / 5000.0;
@@ -252,7 +310,7 @@ static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *arena, const bp_
         const bool suyo = (i == 0 && u->lejos < BP_ADL_LEJOS) || (solo < u->ms && u->ms > cuando + solo + 0.5);
         if (suyo) llega += solo;
         if (suyo || u->ms < BP_ADL_BARATA) u->estado = BP_ADL_FUERA;
-        else ms += u->ms < BP_ADL_MENUDA ? u->ms / 2.0 : u->ms, m++;
+        else ms += u->ms < BP_ADL_MENUDA ? u->ms / 2.0 : u->ms, m++, mas |= u->hondo, u->va = true;
     }
     if (m == 0 || ms < 0.6) return NULL;
     a = (struct bp_adelanto *)malloc(sizeof(*a));
@@ -263,8 +321,10 @@ static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *arena, const bp_
         return NULL;
     }
     pthread_cond_init(&a->cv, NULL);
-    const int h = m < BP_ADL_HILOS ? m : BP_ADL_HILOS;
-    for (int i = 0; i < h && i < hilos - 1; i++) {
+    /* Quien dibuja hace la primera de un formulario y los hilos las demás; si las hacen todas los hilos, él las espera: hace falta otro. */
+    const int h = m < BP_ADL_HILOS + mas ? m : BP_ADL_HILOS + mas;
+    int van = 0;
+    for (; van < h && van < hilos - 1 + mas; van++) {
         pthread_t hilo;
         pthread_mutex_lock(&doc->ig_mu);
         const bool cabe = doc->adl_hilos < BP_ADL_HILOS_DOC;
@@ -286,6 +346,7 @@ static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *arena, const bp_
         pthread_mutex_unlock(&doc->ig_mu);
         break;
     }
+    for (int i = 0; van == 0 && i < a->n; i++) a->u[i].va = false; /* no hay quien las haga: que las adelante lo de dentro */
     return a;
 }
 
@@ -299,27 +360,28 @@ void bp_adelanto_acabar(struct bp_adelanto *a, struct bp_adelanto *antes) {
 
 /* Las muestras de la imagen k, que son de quien las pide, y lo que han costado; false si le toca hacerlas a él. */
 static bool bp_adl_coger(bp_doc *doc, const bp_img_guardada *k, bool jpeg, bp_muestras *m, bp_cuenta *coste) {
-    struct bp_adelanto *a = bp_adl_tls;
-    if (!a || a->doc != doc) return false;
-    bool hecho = false;
-    pthread_mutex_lock(&a->mu);
-    for (int i = 0; i < a->n && !hecho; i++) {
-        bp_adl_uno *u = &a->u[i];
-        if (u->k.num != k->num || u->jpeg != jpeg || u->estado == BP_ADL_FUERA) continue;
-        if (jpeg && u->k.mascara != k->mascara) continue;
-        while (u->estado == BP_ADL_EN_ELLO) pthread_cond_wait(&a->cv, &a->mu);
-        if (u->estado == BP_ADL_ESPERA) u->estado = BP_ADL_FUERA; /* la hace quien la pide */
-        if (u->estado == BP_ADL_HECHO && bp_adl_vale(&u->k, k, jpeg)) {
-            *m = u->m;
-            coste->dec_pagina = u->k.de_pagina;
-            coste->dec_imagenes = u->k.de_imagenes;
-            u->m.px = NULL;
-            bp_adl_devolver(doc, u->ocupa);
-            u->estado = BP_ADL_FUERA;
-            hecho = true;
+    bool hecho = false, hondo = false;
+    for (struct bp_adelanto *a = bp_adl_tls; a && a->doc == doc && !hecho; a = a->padre) {
+        pthread_mutex_lock(&a->mu);
+        for (int i = 0; i < a->n && !hecho; i++) {
+            bp_adl_uno *u = &a->u[i];
+            if (u->k.num != k->num || u->jpeg != jpeg || u->estado == BP_ADL_FUERA) continue;
+            if (jpeg && u->k.mascara != k->mascara) continue;
+            while (u->estado == BP_ADL_EN_ELLO) pthread_cond_wait(&a->cv, &a->mu);
+            if (u->estado == BP_ADL_ESPERA) u->estado = BP_ADL_FUERA; /* la hace quien la pide */
+            if (u->estado == BP_ADL_HECHO && bp_adl_vale(&u->k, k, jpeg)) {
+                *m = u->m;
+                coste->dec_pagina = u->k.de_pagina;
+                coste->dec_imagenes = u->k.de_imagenes;
+                u->m.px = NULL;
+                bp_adl_devolver(doc, u->ocupa);
+                u->estado = BP_ADL_FUERA;
+                hecho = true;
+                hondo = u->hondo;
+            }
         }
+        pthread_mutex_unlock(&a->mu);
     }
-    pthread_mutex_unlock(&a->mu);
-    if (hecho) __atomic_add_fetch(&doc->adl_cogidas, 1, __ATOMIC_RELAXED);
+    if (hecho) __atomic_add_fetch(&doc->adl_cogidas[hondo], 1, __ATOMIC_RELAXED);
     return hecho;
 }
