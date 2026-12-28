@@ -221,7 +221,8 @@ static inline bool bp_kf_letra_a_letra(const bp_gstate *gs) {
             memcmp(gs->fill_rgb, gs->stroke_rgb, sizeof(gs->fill_rgb)) != 0) && !bp_rt_aparte(gs);
 }
 
-/* Memoria para el contorno de las cadenas, de una a otra: la pone el intérprete por trozos (bp_pbin_replay_slot). */
+/* Memoria para el contorno entre cadenas. La presta la página o el intérprete por trozos.
+ * Se retienen a lo sumo 65.536 puntos y otros tantos subtrayectos (1,5 MiB). */
 static _Thread_local bp_path *bp_kf_ruta_tls;
 
 static void bp_kf_ruta_soltar(bp_path *prestada, bp_path *ruta) {

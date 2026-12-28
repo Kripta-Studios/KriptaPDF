@@ -12013,7 +12013,14 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_gstate g;
         bp_gstate_init_default(&g, base_ctm);
         const bp_sitio sitio = {&g, page.resources, {0.0, 0.0, 0.0, 0.0}, false, true, true, false};
+        /* Las cadenas del contenido comparten la memoria de trabajo. Mientras se pinta una,
+         * bp_kf_dibujar retira el préstamo. La lista conserva su propia copia de los puntos. */
+        bp_path ruta_texto = {0};
+        bp_path *const previa = bp_kf_ruta_tls;
+        bp_kf_ruta_tls = &ruta_texto;
         bp_sitio_ejecutar(doc, &arena, stm_list, n_stms, total_raw, &sitio, &surf, num_threads, 0);
+        bp_kf_ruta_tls = previa;
+        bp_path_free(&ruta_texto);
     }
     free(stm_heap);
     const bool en_lista = bp_ld_contenido_leido(an_data != NULL); /* el papel, detrás del contenido */
