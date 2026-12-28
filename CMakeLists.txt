@@ -209,17 +209,17 @@ if(PROJECT_IS_TOP_LEVEL)
     endforeach()
     set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal
     foreach(nombre IN ITEMS
-            trazo_cedido patron_recorte_hilos tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion
-            cifrado puntos aplanado piezas predictores indice_paginas fichas pagina_grupo ventanas patron_periodo
-            jbig2_cuotas plantillas_contenido inflado conversion paginas_encadenadas minimos jpeg_lectores
-            prioridad_hilos vaciar_dibujando lecturas_repetidas varios_hilos hilos_iguales formularios_paginas
-            cuentas_pagina pagina_agotada marcas_deflate coste_letras relleno_letras jpx_teselas aes_seguido
-            fax_ida_vuelta cajas tablas_color ventanas_formularios grupo_recorte resumen_letras fuentes_adelantadas
-            type3_guardado nombres_fuente jbig2_filas jpx_nucleos cifrado_flujos imagen_guardada ventanas_imagenes
-            jbig2_globales imagen_adelantada papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso
-            cuenta_heredada formularios_repetidos recorte_ventana textura_cajas ventanas_letras orden_paralelo
-            franja_filas tipo4_recta formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos
-            mascara_caja imagen_girada lote_fuera_vano texto_mascara mosaico_sin_memoria fondo_tramos caja_letras
+            trazo_cedido patron_recorte_hilos patron_area patron_piezas composicion cifrado puntos aplanado piezas
+            predictores indice_paginas fichas pagina_grupo ventanas patron_periodo jbig2_cuotas plantillas_contenido
+            inflado conversion paginas_encadenadas minimos jpeg_lectores prioridad_hilos vaciar_dibujando
+            lecturas_repetidas varios_hilos hilos_iguales formularios_paginas cuentas_pagina pagina_agotada
+            marcas_deflate coste_letras relleno_letras jpx_teselas aes_seguido fax_ida_vuelta cajas tablas_color
+            ventanas_formularios grupo_recorte resumen_letras fuentes_adelantadas type3_guardado nombres_fuente
+            jbig2_filas jpx_nucleos cifrado_flujos imagen_guardada ventanas_imagenes jbig2_globales imagen_adelantada
+            papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso cuenta_heredada
+            formularios_repetidos recorte_ventana textura_cajas ventanas_letras orden_paralelo franja_filas
+            tipo4_recta formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos mascara_caja
+            imagen_girada lote_fuera_vano texto_mascara mosaico_sin_memoria fondo_tramos caja_letras
             primera_descompresion repeticiones_baratas imagen_aplastada sombreado_bordes type3_leido textura_lista)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
@@ -249,7 +249,11 @@ if(PROJECT_IS_TOP_LEVEL)
     if(WIN32)
         kripta_prueba(seno_windows FUENTE_PRIVADA)
     endif()
-    add_test(NAME tipo4_diferencial_ceros COMMAND kripta_tipo4_diferencial 1200 7) # floor, ceiling, truncate y cvi que dan -0
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8) # prueban rutas que en 32 bits no se compilan (src/kripta_profile.h)
+        kripta_prueba(tipo4_diferencial FUENTE_PRIVADA)
+        kripta_prueba(tipo4_cadenas16 FUENTE_PRIVADA)
+        add_test(NAME tipo4_diferencial_ceros COMMAND kripta_tipo4_diferencial 1200 7) # floor, ceiling, truncate y cvi que dan -0
+    endif()
     # dibujar_igual ya compara lo dibujado con cada nivel de instrucciones de x86-64. Estas, que prueban cuentas o lo que
     # queda guardado al abrir, se repiten enteras sin AVX-512 y solo con SSE2 (tests/nivel.h).
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")

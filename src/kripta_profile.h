@@ -105,6 +105,9 @@
 /* Puntos (trazos de longitud cero con remate redondo) de menos de un píxel, en todas las plataformas: su cobertura
  * real y no un disco de un píxel atenuado, y los seguidos de la misma pintura opaca compuestos como su unión. */
 #define KRIPTA_PUNTOS 1
+/* Bloques «if» repetidos de las funciones tipo 4, en todas las plataformas: las vueltas que quedan se saltan solo si la cuenta
+ * vuelve a pasar por los mismos bits, no si se parece. */
+#define KRIPTA_R2_BRENT 1
 
 /* Con KRIPTA_BASELINE, o en otra plataforma, K0: intervención desactivada. */
 #if (defined(__APPLE__) && defined(__aarch64__)) || \
@@ -189,7 +192,7 @@
 #define KRIPTA_Q1_TEXBIL 1
 /* Funciones PostScript tipo 4 (fractal, oráculo, firmamento, enigma): compilador y ejecución por lotes (F1,
  * F2_BLOQUE), núcleos E1 y cadena perezosa (KP_CADENA, en carriles de 16 bits cuando el módulo cabe en 15),
- * memoria del AST (OF1_PS, Q1_PSMEM), sombreado tipo 1 repartido (OF1_SH1P), Brent exacto (R2_BRENT), JIT (R2_JIT,
+ * memoria del AST (OF1_PS, Q1_PSMEM), sombreado tipo 1 repartido (OF1_SH1P), JIT (R2_JIT,
  * R2_P1) y núcleo en flujo (KP2_FIRM) */
 #define KRIPTA_F1 1
 #define KRIPTA_F2_BLOQUE 16
@@ -198,7 +201,6 @@
 #define KRIPTA_OF1_PS 1
 #define KRIPTA_Q1_PSMEM 1
 #define KRIPTA_OF1_SH1P 1
-#define KRIPTA_R2_BRENT 1
 #define KRIPTA_R2_JIT 1
 #define KRIPTA_R2_P1 1
 #define KRIPTA_KP2_FIRM 1
