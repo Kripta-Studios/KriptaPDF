@@ -45,14 +45,31 @@ static bool bp_ld_apartar(bp_bg1_lienzo *ld, bp_gstate *gs, const bp_path *path,
         if (bp_rs_tls) bp_rs_tls->omitidos = f ? f->largo : 0;
         return true;
     }
-    /* los de fuera, como bp_ld_hacer_recortes, pero todos en este nivel: los de debajo siguen aplazados */
+    /* los de fuera, como bp_ld_hacer_recortes, pero todos en este nivel: los de debajo siguen aplazados. K0 hace la máscara de cada nivel
+     * una vez, y la de este sale de ella: aquí es la que guarda el lienzo, hecha solo en las filas de la caja. */
     bp_ld_recorte *v[BP_LD_RECORTES_MAX];
     const int n = f->largo;
-    for (int i = n - 1; i >= 0; i--, f = f->fuera) v[i] = f;
+    int debajo = 0; /* los de los niveles de debajo */
+    for (int i = n - 1; i >= 0; i--, f = f->fuera) {
+        v[i] = f;
+        if (debajo == 0 && f->nivel < *m->tope) debajo = i + 1;
+    }
+    if (debajo > 0 && !bp_ld_mano_reservar(ld, v[debajo - 1])) debajo = 0; /* sin memoria: todos aquí */
     bp_puntos_lote *puntos = bp_puntos_tls;
     bp_puntos_tls = NULL;
     const bp_mat ctm = gs->ctm;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < debajo; i++) {
+        gs->ctm = v[i]->ctm;
+        bp_rs_apuntar(gs, &v[i]->ruta, v[i]->even_odd, w, h);
+    }
+    if (debajo > 0) {
+        gs->clip_mask = bp_ld_mano_filas(ld, v[debajo - 1], nada || c[1] < 4 ? 0 : c[1] - 4, nada ? 0 : c[3] + 4 < h ? c[3] + 4 : h);
+        gs->clip_owned = false; /* es del lienzo, que no la cambia mientras está apartado */
+        gs->clip_grupo = NULL;
+        bp_ld_caja_k0(v[debajo - 1], w, h, gs->clip_caja);
+        gs->clip_caja_de = gs->clip_mask;
+    }
+    for (int i = debajo; i < n; i++) {
         gs->ctm = v[i]->ctm;
         bp_apply_pending_clip(gs, &v[i]->ruta, v[i]->even_odd ? 2 : 1, w, h, ld->num_threads);
         if (v[i]->cerrado) bp_c1_vaciar_ctx(bp_c1_tls);
