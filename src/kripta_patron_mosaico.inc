@@ -33,6 +33,7 @@
  * celda pintada cuenta su superficie, un mínimo y lo que se interpreta. Patrones dentro de patrones multiplican las
  * celdas. Las celdas reducidas pueden gastar otro tanto. */
 #define BP_PATRON_MAX_PINTURA 1073741824.0
+_Static_assert((int64_t)BP_PATRON_MAX_PINTURA == (int64_t)BP_INL_MAX_PINTURA, "bp_ko_silueta los suma");
 #define BP_PATRON_PINTURA_MIN 16384.0
 
 typedef struct bp_patron_celda {

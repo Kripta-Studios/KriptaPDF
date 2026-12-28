@@ -59,7 +59,7 @@ static _Thread_local bool bp_vt_en_tramo; /* se dibuja uno, y no en una ventana 
 
 /* Lo que gastan de la página los tramos de un grupo. Cada uno empieza con lo que había y cobra entero lo que ve; al acabar, lo de cada
  * formulario de dentro queda cobrado una vez: en el tramo donde está su primera fila (suyo). */
-typedef struct bp_vt_gasto { int64_t grupos, heredados; } bp_vt_gasto;
+typedef struct bp_vt_gasto { int64_t grupos, heredados, formas; } bp_vt_gasto;
 typedef struct bp_vt_apuntes { bp_vt_gasto suma, desde; bool suyo; } bp_vt_apuntes;
 static _Thread_local bp_vt_apuntes bp_vt_libro;
 
@@ -68,8 +68,9 @@ static void bp_vt_anotar(bool suyo) {
     if (bp_vt_libro.suyo) {
         bp_vt_libro.suma.grupos += bp_cupo.grupos - bp_vt_libro.desde.grupos;
         bp_vt_libro.suma.heredados += bp_cupo.heredados - bp_vt_libro.desde.heredados;
+        bp_vt_libro.suma.formas += bp_cupo.formas - bp_vt_libro.desde.formas;
     }
-    bp_vt_libro.desde = (bp_vt_gasto){bp_cupo.grupos, bp_cupo.heredados};
+    bp_vt_libro.desde = (bp_vt_gasto){bp_cupo.grupos, bp_cupo.heredados, bp_cupo.formas};
     bp_vt_libro.suyo = suyo;
 }
 
@@ -542,6 +543,7 @@ static bool bp_vt_fuera(bp_doc *doc, bp_arena *arena, const bp_val *stm, const b
     if (bp_form_bbox_screen_bounds(doc, arena, stm->u.stream.dict, gs->ctm, surf->w, surf->h, &t[0], &t[1], &t[2], &t[3]) || bp_fj_dentro(surf, t)) return false;
     int e[4];
     if (!bp_vt_entera(surf, e) || t[2] < e[0] - 1.0 || t[0] > e[0] + e[2] + 1.0 || t[3] < e[1] - 1.0 || t[1] > e[1] + e[3] + 1.0) return true;
+    if (bp_ko_pide_forma) return true; /* de lo que no se ve no hace falta la forma */
     const unsigned hereda = (gs->fill_alpha != 1.0f ? 1u : 0u) | (gs->stroke_alpha != 1.0f ? 2u : 0u) | (gs->bm != BP_BM_NORMAL ? 4u : 0u) |
                             (gs->smask_dict ? 8u : 0u);
     bp_vt_mira m = {doc, arena, e, bp_vt_giro(surf), false, bp_rs_tls, gs, NULL};

@@ -17,9 +17,7 @@
 /* Pasos de evaluación (nodos de /VE y elementos de /OCGs) de una página. Lo que se evalúa por referencia se
  * recuerda (doc->oc_memo) y no vuelve a gastar, así que un documento normal gasta unos pocos por objeto de contenido
  * opcional; agotados, lo que quede se da por visible. Sin memoria ni tope, n expresiones que repiten k veces la referencia
- * a la siguiente costarían k^n. */
-#define BP_OC_PASOS ((int64_t)1 << 26)
-#define BP_OC_BYTES ((int64_t)1 << 28) /* que se descodifican como mucho en cada página para decidirlas */
+ * a la siguiente costarían k^n: BP_OC_PASOS. */
 
 static int bp_oc_cmp(const void *a, const void *b) {
     int x = *(const int *)a, y = *(const int *)b;

@@ -730,6 +730,14 @@ static bool bp_vt_hay(void); /* kripta_ventana.inc */
 static _Thread_local bool bp_t3_sin_color; /* tras d1, el glifo se pinta con el color del texto (9.6.5) */
 static _Thread_local int bp_t3_nivel;
 
+#define BP_T3_PRESUPUESTO 4096u
+#define BP_T3_BYTES       (16u << 20)
+/* Presupuesto de los glifos anidados (texto Type3 dentro de un CharProc, también a través de formularios) de un
+ * operador de texto de nivel 0: glifos y bytes de CharProc. Los glifos del nivel 0 no lo gastan (su número
+ * es proporcional al contenido); cada glifo gasta además de la pintura de texto de la página (bp_t3_gastar). */
+typedef struct { uint32_t glifos; size_t bytes; } bp_t3_cupo;
+static _Thread_local bp_t3_cupo *bp_t3_presupuesto;
+
 /* Lo que no está en la clave de una textura ni en los recursos y cambia cómo sale: con una ventana de la página se deciden de otra forma
  * su región y sus bordes; dentro de un grupo knockout, las imágenes giradas van sin borde, y sin cupo no hay juntas; en un glifo de una
  * fuente Type3 no todos los trazos van por el mismo camino, y tras d1 no valen los colores. */
@@ -1537,7 +1545,13 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
 }
 
 /* Grupos de transparencia no aislados y knockout (kripta_grupos.inc). */
-enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2 }; /* de bp_grupo_modo */
+enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2, /* de bp_grupo_modo */
+       BP_GRUPO_FORMA = 4 };                              /* solo: la forma de lo que pinta (bp_ko_silueta) */
+static _Thread_local bool bp_ko_pide_forma; /* el formulario que se va a dibujar, con BP_GRUPO_FORMA (bp_form_xobject_dibujar lo recoge) */
+static _Thread_local bool bp_ko_sin_forma;  /* después: no ha podido ser */
+static _Thread_local const float *bp_ko_forma_en; /* donde se pinta el objeto en curso si de él solo cuenta la forma, o NULL */
+static _Thread_local bool bp_ko_en_formas; /* bp_cupo.heredados es bp_cupo.formas (bp_ko_silueta) */
+static const float *bp_ko_debajo(const bp_surface *surf);
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static bool bp_grupo_knockout_sobra(bp_doc *doc, const bp_val *form_stm);
 static _Thread_local bool bp_ko_dentro; /* se está pintando el contenido de un grupo como knockout */
@@ -1612,7 +1626,7 @@ static _Thread_local uint64_t bp_form_reloj;
 
 static bp_form_cuenta bp_form_cuenta_abrir(void) {
     return (bp_form_cuenta){{bp_cupo.grupos, bp_cupo.heredados, bp_cupo.smask, bp_cupo.smask_tope, bp_cupo.inl, bp_cupo.patrones,
-                             bp_cupo.guiones, bp_form_trabajo, bp_form_n_repetidos}, bp_form_n_directos, bp_memo_orden(), bp_form_reloj, bp_hc_ahora()};
+                             bp_cupo.guiones, bp_form_trabajo, bp_form_n_repetidos, bp_cupo.formas}, bp_form_n_directos, bp_memo_orden(), bp_form_reloj, bp_hc_ahora()};
 }
 
 /* Deja los presupuestos en g; con mas, les suma g. */
@@ -1620,6 +1634,7 @@ static void bp_form_gasto_poner(const bp_form_gasto *g, bool mas) {
     const bp_form_gasto a = mas ? bp_form_cuenta_abrir().gasto : (bp_form_gasto){0};
     bp_cupo.grupos = a.grupos + g->grupos;
     bp_cupo.heredados = a.heredados + g->heredados;
+    bp_cupo.formas = a.formas + g->formas;
     bp_cupo.smask = a.smask + g->smask;
     bp_cupo.smask_tope = a.smask_tope + g->smask_tope;
     bp_cupo.inl = a.inl + g->inl;
@@ -1644,9 +1659,9 @@ static void bp_form_apuntar(bp_doc *doc, const uint8_t *rgba, const bp_form_cuen
     if (e && !(e->debe && e->de_pagina != bp_cupo.pagina)) { /* la de otra página que la debe es suya */
         e->gasto = (bp_form_gasto){a->grupos - b->grupos, a->heredados - b->heredados, a->smask - b->smask, a->smask_tope - b->smask_tope,
                                    a->inl - b->inl, a->patrones - b->patrones, a->guiones - b->guiones, a->trabajo - b->trabajo,
-                                   a->repetidos - b->repetidos};
+                                   a->repetidos - b->repetidos, a->formas - b->formas};
         if (e->gasto.smask != 0 || e->gasto.smask_tope != 0) bp_smask_texturas++;
-        if (e->gasto.grupos != 0 || e->gasto.heredados != 0) bp_grupos_texturas++;
+        if (e->gasto.grupos != 0 || e->gasto.heredados != 0 || e->gasto.formas != 0) bp_grupos_texturas++;
         const int n = ya.directos > c->directos ? ya.directos - c->directos : 0;
         free(e->directos);
         e->directos = n ? (int *)malloc((size_t)n * sizeof(int)) : NULL;
@@ -1676,7 +1691,7 @@ static void bp_form_pagar(bp_doc *doc, bp_form_cache_entry *e) {
     if (e->pagina == 0) gasto.repetidos = 0; /* las repeticiones y los directos, con bp_memo_usar */
     bp_form_gasto_poner(&gasto, true);
     if (gasto.smask != 0 || gasto.smask_tope != 0) bp_smask_texturas++;
-    if (gasto.grupos != 0 || gasto.heredados != 0) bp_grupos_texturas++;
+    if (gasto.grupos != 0 || gasto.heredados != 0 || gasto.formas != 0) bp_grupos_texturas++;
     for (int i = 0; e->pagina != 0 && i < e->n_directos; i++) {
         if (!bp_form_ya_directo(e->directos[i])) bp_form_directos[bp_form_n_directos++] = e->directos[i];
     }
@@ -1856,6 +1871,8 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     const bp_her_quien *quien = bp_her_do;
     bp_her_do = NULL;
     const bool hoja = quien && quien->hoja && !quien->capa && allow_cache && !bp_form_de_varias;
+    const bool forma = bp_ko_pide_forma;
+    bp_ko_pide_forma = false;
     bp_pintado *const en = bp_pintado_en(surf);
     if (!form_stm || form_stm->type != BP_VAL_STREAM) return;
     if (depth >= BP_FORM_NIVELES) {
@@ -1916,7 +1933,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     const bp_val *form_res = bp_dict_get_resolved(doc, arena, fdict, "Resources");
     const bool propios = form_res && form_res->type == BP_VAL_DICT;
     if (!propios) form_res = parent_res;
-    int grupo = quien && quien->capa ? 0 : bp_grupo_modo(doc, arena, form_stm, form_res);
+    int grupo = forma ? BP_GRUPO_FORMA : quien && quien->capa ? 0 : bp_grupo_modo(doc, arena, form_stm, form_res);
     /* bp_rs_sin_imagenes: sus imágenes, como en el otro. */
     if ((grupo & BP_GRUPO_KNOCKOUT) && bp_rs_sin_imagenes && !(surf->muestras > 0.0f) &&
         bp_form_sobra_k(doc, form_stm, quien ? quien->gs : NULL, fmax(edge_w, edge_h))) {
@@ -1930,6 +1947,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
         bp_rs_sin_imagenes = sin_imagenes || (grupo & BP_GRUPO_KNOCKOUT);
         bp_jt_sin_cupo = false;
         ya = true;
+        bp_ko_pide_forma = forma;
         bp_her_do = quien;
         bp_form_xobject_dibujar(doc, arena, form_stm, parent_res, ctm, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, allow_cache);
         ya = false;
@@ -1962,7 +1980,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
          * faltar. La textura de otro formulario lo abarca entero. */
         if (surf->muestras > 0.0f) {
             grupo = bp_grupo_sin_fondo(surf, sx0, sy0, sx1, sy1, grupo);
-        } else if (grupo == BP_GRUPO_NO_AISLADO && allow_cache &&
+        } else if (grupo == BP_GRUPO_NO_AISLADO && allow_cache && !bp_ko_debajo(surf) &&
                    bp_form_sobre_pagina(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1, her, true,
                                         smask_lum, clip_mask, alpha, bm, surf, num_threads, depth)) {
             return;
@@ -1981,7 +1999,8 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
         bool hecho = bp_grupo_pintar(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1,
                                      quien, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, grupo);
         bp_her_semilla = NULL;
-        if (hecho) return;
+        if (forma) bp_ko_sin_forma = !hecho;
+        if (hecho || forma) return;
         if (grupo & BP_GRUPO_KNOCKOUT) bp_jt_sin_cupo = true;
     }
 
@@ -3377,8 +3396,8 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             bp_render_shading_type1(doc, arena, sh_dict, ctm, clip_mask, surf->w, surf->h,
                                     alpha, bm, surf, num_threads);
         } else if (sh_type == 2 || sh_type == 3) {
-            bp_render_shading_type2_3(doc, arena, sh_dict, ctm, clip_mask, viva,
-                                      alpha, bm, surf, num_threads);
+            (bp_ko_forma_en == surf->rgba ? bp_shading23_forma : bp_render_shading_type2_3)(doc, arena, sh_dict, ctm, clip_mask, viva, alpha, bm, surf,
+                                                                                             num_threads);
         }
     }
 }
@@ -6268,7 +6287,10 @@ static void bp_do_formulario(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
         /* La composición del formulario solo lee la máscara en su caja. */
         int caja[4];
         bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, caja);
+        const bool forma = bp_ko_pide_forma; /* la del formulario, no la del grupo de su máscara */
+        bp_ko_pide_forma = false;
         lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf, caja, num_threads, depth, &propia);
+        bp_ko_pide_forma = forma;
     }
     const bp_her_quien quien = {gs, resources, base_ctm, 0, hoja};
     bp_her_do = &quien;
@@ -7607,6 +7629,43 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 #endif
 #include "kripta_grupos.inc" /* grupos de transparencia no aislados y knockout */
 
+static inline bool bp_op_acaba_ruta(uint32_t op) {
+    return op == BP_OP1('n') || op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*') || op == BP_OP1('S');
+}
+
+/* En un grupo knockout, la caja de lo que pinta op si es un trayecto: lo que hay en path, en rb y en los n vértices (x, y). */
+static void bp_ko_caja_ruta(bp_ko *ko, uint32_t op, const bp_gstate *gs, const bp_path *path, const bp_rect_batch *rb, const double *x, const double *y, int n) {
+    if ((!bp_op_acaba_ruta(op) && !bp_rt_op(op) && op != BP_OP1('s')) || path->por_aplanar) return;
+    if (rb->len > 0 && memcmp(&rb->ctm, &gs->ctm, sizeof(bp_mat)) != 0) return; /* re, cm y pintar: se dibujan con la de ahora */
+    double t[4], m = 3.0; /* de los bordes, en píxeles */
+    bp_path_bbox_dev(path, gs->ctm, &t[0], &t[1], &t[2], &t[3]);
+    for (int i = 0; i < path->pt_len; i++) {
+        if (!isfinite(path->pts[i].x + path->pts[i].y)) return;
+    }
+    for (int i = 0; i < n + 2 * rb->len; i++) {
+        double p[2];
+        if (i < n) {
+            bp_mat_apply(gs->ctm, x[i], y[i], &p[0], &p[1]);
+        } else {
+            float r[4];
+            bp_rect_batch_get(rb, (i - n) / 2, &r[0], &r[1], &r[2], &r[3]);
+            p[0] = r[(i - n) % 2 * 2];
+            p[1] = r[(i - n) % 2 * 2 + 1];
+        }
+        if (!isfinite(p[0] + p[1])) return;
+        t[0] = fmin(t[0], p[0]);
+        t[1] = fmin(t[1], p[1]);
+        t[2] = fmax(t[2], p[0]);
+        t[3] = fmax(t[3], p[1]);
+    }
+    if (op != BP_OP1('f') && op != BP_OP1('F') && op != BP_OP2('f', '*')) { /* como bp_caja_trazo */
+        const bp_mat c = gs->ctm;
+        const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
+        m += 0.5 * fmax(1.0, gs->line_width * sqrt(c.a * c.a + c.b * c.b + c.c * c.c + c.d * c.d)) * (gs->line_join == 0 ? fmax(1.5, inglete) : 1.5) + 2.0;
+    }
+    bp_ko_acotar(ko, t, m);
+}
+
 /* Lo que se sabe de los formularios de una página, y lo gastado en ellos, no pasa a la siguiente. */
 static void bp_formularios_pagina(void) {
     bp_form_n_directos = bp_form_n_repetidos = 0;
@@ -8078,8 +8137,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         bp_mascara_imagen mascara = BP_IM_SIN_MASCARA;
         if (ko && bp_ko_pinta(op_code)) {
             ko_grupo = surf;
-            surf = &ko->elem;
+            if (!ko->forma) surf = &ko->elem;
             bp_ko_forma(ko, gs, op_code, ko_grupo, &fc, num_threads, depth);
+            if (!ko->forma) bp_ko_caja_ruta(ko, op_code, gs, &path, &rbatch, stag_x, stag_y, stag_n);
         }
 
         switch (op_code) {
@@ -8573,9 +8633,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             if (rbatch.len > 0) bp_rect_batch_antes_op(&rbatch, &path, op_code, gs, pending_clip, stag_n);
             BP_FLUSH_STAG();
+            const bool forma = ko && op_code == BP_OP2('D', 'o') && n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME;
+            if (forma && ko->forma && bp_ko_silueta(ko, &rc, resources, bp_op_name(&tb, &ops[n_ops - 1]), gs, base_ctm)) break;
             mascara = bp_exec_cold_op(doc, arena, &rc, &fc, resources, base_ctm, surf,
                                          num_threads, depth, gs_stack, &gs_top,
                                          &path, &pending_clip, ops, n_ops, &tb, op_code);
+            if (forma && !ko->forma) bp_ko_silueta(ko, &rc, resources, bp_op_name(&tb, &ops[n_ops - 1]), gs, base_ctm);
             break;
         }
         if (ko_grupo) {

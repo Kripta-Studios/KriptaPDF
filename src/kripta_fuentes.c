@@ -29,13 +29,11 @@
 #define KF_MAX_RANGOS 200000
 #define KF_MAX_ESPACIOS 32 /* rangos de códigos de un CMap */
 #define KF_MAX_ANCHOS 200000
-#define KF_MAX_PASOS 200000000L /* pasos de intérprete para construir glifos, por página: para los caros y, aparte, para los demás */
 #define KF_CARA 2048            /* los de una letra que se paga; la más cara de 560 PDF corrientes cuesta 1630 */
 /* Pintura de texto por página (bp_kf_gastar), en las unidades de kripta_fuentes.h: KF_MAX_PINTURA o
  * KF_PINTURA_LIENZOS veces los píxeles del lienzo, lo que sea más. 2e9 unidades son unos 6 s de relleno en un
  * núcleo de rendimiento y alcanzan para unos 800.000 rótulos de 6 pt en una página Carta a 1000 px de alto; un
  * TJ que apila millones de glifos en el mismo sitio se para antes. */
-#define KF_MAX_PINTURA 2.0e9
 #define KF_PINTURA_LIENZOS 256.0
 
 /* Caras del sistema para las fuentes sin programa incrustado: familia (palo seco, con serifa,
@@ -2248,7 +2246,7 @@ static void kf_presupuestos(bp_cuenta *c, int wpx, int hpx) {
     __atomic_store_n(&c->pasos, KF_MAX_PASOS, __ATOMIC_RELAXED);
     __atomic_store_n(&c->baratas, KF_MAX_PASOS, __ATOMIC_RELAXED);
     __atomic_store_n(&c->pintura, (int64_t)(lienzos > KF_MAX_PINTURA ? lienzos : KF_MAX_PINTURA), __ATOMIC_RELAXED);
-    __atomic_store_n(&c->sueltas, 512, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->sueltas, KF_MAX_SUELTAS, __ATOMIC_RELAXED);
 }
 
 /* La caché de fuentes del documento; se crea la primera vez (NULL si no hay memoria). */

@@ -181,7 +181,8 @@ int main(void) {
         {"alfa del trazo", "/X gs 40 w 80 80 m 300 300 l S", "/CA .5", "", "", false},
         {"fusión", "/X gs 0 1 1 rg 80 80 200 150 re f", "/BM /Multiply", "", "", false},
         {"imagen con alfa", "q 200 0 0 150 90 110 cm /I Do Q", "", "/SMask 9 0 R", "", false},
-        {"formulario con alfa, que cuenta como forma", "/F Do", "", "", "/ca .5", true},
+        {"formulario con alfa", "/F Do", "", "", "/ca .5", false},
+        {"formulario con alfa que es forma", "/F Do", "", "", "/ca .5 /AIS true", true},
     };
     for (size_t c = 0; c < sizeof(caso) / sizeof(caso[0]); c++) {
         for (int hilos = 1; hilos <= 8; hilos *= 8) {

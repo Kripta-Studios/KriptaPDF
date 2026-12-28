@@ -45,10 +45,13 @@ void bp_kf_reintentar(bp_doc *doc);
  * bp_kf_gastar descuenta `unidades` si caben en lo que queda (si no, no descuenta nada); bp_kf_queda dice si cabe
  * todavía la cadena más barata. */
 #define BP_KF_PINTURA_FIJO 2000.0
+#define KF_MAX_PINTURA 2.0e9 /* por página, o más si es muy grande */
 #define BP_KF_COSTE_ARISTA 2.25
 bool bp_kf_gastar(bp_doc *doc, double unidades);
 bool bp_kf_queda(bp_doc *doc);
 /* Letra a letra, un patrón se pinta entero en cada una: por página, como mucho en 512. */
+#define KF_MAX_SUELTAS 512
+#define KF_MAX_PASOS 200000000L /* pasos de intérprete para construir glifos, por página: para los caros y, aparte, para los demás */
 bool bp_kf_sueltas(bp_doc *doc, size_t n);
 /* Lo que se sabe de los contornos de una cadena sin volver a mirar sus puntos, que ya se miraron al aplanar cada glifo. */
 typedef struct bp_kf_resumen {

@@ -13,14 +13,6 @@
  */
 
 #define BP_T3_ANIDA       3
-#define BP_T3_PRESUPUESTO 4096u
-#define BP_T3_BYTES       (16u << 20)
-
-/* Presupuesto de los glifos anidados (texto Type3 dentro de un CharProc, también a través de formularios) de un
- * operador de texto de nivel 0: glifos y bytes de CharProc. Los glifos del nivel 0 no lo gastan (su número
- * es proporcional al contenido); cada glifo gasta además de la pintura de texto de la página (bp_t3_gastar). */
-typedef struct { uint32_t glifos; size_t bytes; } bp_t3_cupo;
-static _Thread_local bp_t3_cupo *bp_t3_presupuesto;
 
 static const char bp_t3_name_pool[] =
     ".notdef\0space\0exclam\0quotedbl\0numbersign\0dollar\0percent\0ampersand\0quote"

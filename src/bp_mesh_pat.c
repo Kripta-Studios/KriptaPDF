@@ -490,6 +490,16 @@ static void *bp_sh23_worker(void *arg) {
     const bool directo = j->alpha >= 0.9999f && j->bm == BP_BM_NORMAL && !surf->premul; /* donde el recorte deja pasar todo, es poner su color */
     const int ini = j->px1 > 0 ? j->px0 : 0, fin = j->px1 > 0 ? j->px1 : w;
 
+    if (j->sh_type == 0) { /* solo la forma: lo cubre todo */
+        for (int py = j->y0; py < j->y1; py++) {
+            for (int idx = py * w + ini; idx < py * w + fin; idx++) {
+                const float ca = j->clip_mask ? j->alpha * ((float)j->clip_mask[idx] * (1.0f / 255.0f)) : j->alpha;
+                if (directo && ca >= 0.9999f) surf->rgba[(size_t)idx * 4u + 3u] = 1.0f;
+                else if (!j->clip_mask || j->clip_mask[idx] != 0) bp_composite_pixel(surf, idx, 0.0f, 0.0f, 0.0f, ca, j->bm);
+            }
+        }
+        return NULL;
+    }
     if (j->sh_type == 2) {
         const double inv_den = 1.0 / j->denom_axial;
         const double ds_dx = (inv.a * j->dx + inv.b * j->dy) * inv_den;
@@ -725,9 +735,9 @@ static bool bp_fila_sin_tinta(const uint8_t *clip, int w, int x0, int x1, int y)
     return !fila[0] && memcmp(fila, fila + 1, (size_t)(x1 - x0) - 1) == 0;
 }
 
-int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
-                              bp_mat ctm, const uint8_t *clip_mask, const int *viva,
-                              float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
+static int bp_sh23_pintar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
+                          bp_mat ctm, const uint8_t *clip_mask, const int *viva,
+                              float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, bool solo_forma) {
     if (!doc || !arena || !sh_dict || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) {
         return -1;
     }
@@ -795,12 +805,17 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
         return -1;
     }
 
+    /* Con los dos /Extend y sin /BBox, un axial y un radial de círculos concéntricos pintan en todas partes: de su forma no hace falta el color. */
+    const double ex = coords[2] - coords[0], ey = coords[3] - coords[1];
+    solo_forma = solo_forma && ext[0] && ext[1] && !has_bbox &&
+                 (sh_type == 2 ? ex * ex + ey * ey >= 1e-30
+                               : fabs(coords[3] - coords[0]) < 1e-12 && fabs(coords[4] - coords[1]) < 1e-12 && coords[5] - coords[2] > 1e-12 && coords[2] >= 0.0);
     float rgb_lut[BP_SH23_LUT_N][3];
     /* Miles de degradados recortados a dos o tres píxeles no pagan cada uno la tabla entera. */
     bool usa[BP_SH23_LUT_N + 1];
-    const bool parte = sh_type == 2 && (size_t)surf->w * (size_t)(y1 - y0) < 65536u &&
+    const bool parte = sh_type == 2 && !solo_forma && (size_t)surf->w * (size_t)(y1 - y0) < 65536u &&
                        kripta_axial_entradas(coords, ctm, clip_mask, surf->w, y0, y1, BP_SH23_LUT_N, usa);
-    for (int i = 0; i < BP_SH23_LUT_N; i++) {
+    for (int i = 0; !solo_forma && i < BP_SH23_LUT_N; i++) {
         if (parte && !usa[i]) continue;
         double sv = (double)i / (double)(BP_SH23_LUT_N - 1);
         double t = domain[0] + sv * (domain[1] - domain[0]);
@@ -853,6 +868,8 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
         base_job.A_rad = base_job.dx * base_job.dx + base_job.dy * base_job.dy - base_job.dr * base_job.dr;
     }
 
+    if (solo_forma) base_job.sh_type = 0;
+
     int nt = num_threads > 0 ? num_threads : 1;
     int alto = y1 - y0;
     if ((size_t)surf->w * (size_t)alto < 65536u) nt = 1;
@@ -896,6 +913,15 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
     bp_sh_func_destroy(&fn);
     bp_cs_destroy(&cs);
     return 0;
+}
+
+int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict, bp_mat ctm, const uint8_t *clip_mask, const int *viva,
+                              float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
+    return bp_sh23_pintar(doc, arena, sh_dict, ctm, clip_mask, viva, alpha, bm, surf, num_threads, false);
+}
+int bp_shading23_forma(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict, bp_mat ctm, const uint8_t *clip_mask, const int *viva,
+                       float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
+    return bp_sh23_pintar(doc, arena, sh_dict, ctm, clip_mask, viva, alpha, bm, surf, num_threads, true);
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)

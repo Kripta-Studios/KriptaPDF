@@ -94,7 +94,7 @@ static bp_fb_copia *bp_fb_guardar(bp_doc *doc, unsigned de, int obj_num, int rec
     const bool mascaras = usos_smask != 0 || a.smask != b.smask || a.smask_tope != b.smask_tope;
     if (mascaras && (de || bp_fb_dentro() || __atomic_load_n(&doc->cortado, __ATOMIC_RELAXED) || bp_smask_texturas != antes.texturas || bp_pagina_a_medias())) return NULL;
     if (!bp_fb.abierto || recursos == BP_FORM_AJENOS || bordes->fuera != 0 || bp_rt_gasto(antes.rt) != 0 || bp_dec_a_medias(doc) ||
-        bp_cupo.usos - antes.usos != bp_memo.usos - antes.usos_memo + usos_smask || a.grupos != b.grupos || a.heredados != b.heredados ||
+        bp_cupo.usos - antes.usos != bp_memo.usos - antes.usos_memo + usos_smask || a.grupos != b.grupos || a.heredados != b.heredados || a.formas != b.formas ||
         a.inl != b.inl || a.patrones != b.patrones || a.guiones != b.guiones ||
         a.trabajo != b.trabajo) return NULL;
     size_t tope = BP_FB_BYTES;

@@ -541,10 +541,6 @@ static void bp_ld_mano_acabar(const bp_ld_mano *a) {
     gs->clip_caja_de = a->caja_de;
 }
 
-static inline bool bp_op_acaba_ruta(uint32_t op) {
-    return op == BP_OP1('n') || op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*') || op == BP_OP1('S');
-}
-
 /* Vuelve a abrir el lienzo de la página, sobre lo ya pintado, si el estado gs no recorta y C1 no tiene nada sin pintar. */
 static void bp_ld_reabrir(const bp_gstate *gs, const bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = bp_bg1_ld;

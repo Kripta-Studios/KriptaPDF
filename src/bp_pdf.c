@@ -3342,6 +3342,7 @@ void bp_close(bp_doc *doc) {
 
     free(doc->font_dir);
     free(doc->grupo_memo);
+    free(doc->ko_memo);
     free(doc->rescate);
     bp_rep_marcas_liberar(doc->marcas);
     bp_rep_vivos_liberar(doc->vivos);

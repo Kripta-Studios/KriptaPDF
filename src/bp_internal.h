@@ -521,6 +521,10 @@ typedef struct bp_cuenta {
     struct bp_cuenta *de; /* si puede acabar sin cobrarse, la de la página: lo que esa ha pagado también vale */
     struct bp_img_pagadas *imagenes; /* kripta_imagen_guardada.inc; de quien abre la cuenta */
 } bp_cuenta;
+/* Topes de una página, de esa cuenta: las imágenes, y lo que se evalúa y se descodifica para saber qué capas se ven. */
+#define BP_DEC_IMAGENES ((uint64_t)8 << 30)
+#define BP_OC_PASOS ((int64_t)1 << 26)
+#define BP_OC_BYTES ((int64_t)1 << 28) /* que se descodifican como mucho en cada página para decidirlas */
 
 /* Resolved page handle */
 typedef struct bp_page_resolved {
@@ -638,6 +642,7 @@ typedef struct bp_form_gasto {
     int64_t grupos, heredados, smask, smask_tope, inl, patrones;
     double guiones, trabajo;
     int repetidos;
+    int64_t formas;
 } bp_form_gasto;
 
 /* De qué formularios ya dibujados directos en la página dependió una textura, y cuáles apunta ella (kripta_formulario_memo.inc). */
@@ -845,6 +850,8 @@ struct bp_doc {
     bool rescatado; /* ya se ha buscado, con memoria para la tabla o sin ella */
     void *grupo_hojas;         /* por número de objeto: en qué clases de recurso (bits 0-3) no funde ni lleva otros debajo */
     int grupo_hojas_n;
+    void *ko_memo;             /* por número de objeto de un formulario: si su alfa es su forma (bp_ko_alfa_es_forma) */
+    int ko_memo_n;
     struct bp_t3_cache *t3;    /* CharProcs descodificados (kripta_fuente_type3.inc), con cache_mu; NULL hasta el primero */
     void *form_hojas;          /* por número de objeto: si un formulario es una hoja (bp_form_hoja_directa) */
     int form_hojas_n;
@@ -1374,6 +1381,9 @@ bool kripta_axial_entradas(const double coords[4], bp_mat ctm, const uint8_t *cl
 /* bp_mesh_pat.c */
 void bp_sumar_veces(double v[3], const double d[3], int n);
 /* viva: caja [x0, y0, x1, y1) con todos los píxeles vivos de clip_mask, o NULL. */
+/* Como bp_render_shading_type2_3, pero de lo pintado solo cuenta el alfa. */
+int bp_shading23_forma(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict, bp_mat ctm, const uint8_t *clip_mask, const int *viva,
+                       float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                               bp_mat ctm, const uint8_t *clip_mask, const int *viva,
                               float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
@@ -1847,6 +1857,7 @@ typedef struct bp_guiones_largo {
 typedef struct bp_cupo_pagina {
     int64_t grupos;       /* píxeles de los grupos no aislados y knockout (kripta_grupos.inc) */
     int64_t heredados;    /* lo mismo de los formularios que heredan sus /Resources, con el mismo tope aparte */
+    int64_t formas;       /* lo mismo de las formas de lo que pinta un knockout (bp_ko_silueta), con el mismo tope aparte */
     int64_t tope;         /* de cada uno de los dos */
     int64_t smask, smask_tope; /* píxeles de las máscaras suaves anidadas en otras */
     int64_t her_px;       /* tope de píxeles de los formularios que heredan (bp_her_medida) */

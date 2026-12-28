@@ -784,7 +784,6 @@ static bp_val bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p, bp_dic
 #define BP_DEC_POR_BYTE 16u
 #define BP_DEC_MIN ((size_t)2 << 30)
 #define BP_DEC_MAX ((size_t)((uint64_t)8 << (sizeof(size_t) > 4u ? 30 : 28))) /* 8 GiB; en 32 bits, 2 */
-#define BP_DEC_IMAGENES ((uint64_t)8 << 30)
 #define BP_DEC_FLUJO ((size_t)2 << 30)
 
 /* Lo que se saca de un flujo que no es una imagen, o de uno de los filtros de antes del último: 512 MiB, o 32 veces lo que ocupa
