@@ -701,6 +701,29 @@ static _Thread_local int bp_form_alto; /* los niveles de lo dibujado hasta ahora
 
 static void bp_form_subir_alto(int niveles) { if (niveles > bp_form_alto) bp_form_alto = niveles; }
 
+/* Lo que pasa mientras se calcula una máscara suave que quizá se guarde (kripta_mascara_guardada.inc). */
+enum { BP_MG_FORMULARIOS = 16 };
+typedef struct bp_mg_apuntado {
+    bool mal;   /* algo ha dependido de lo que ya había salido en la página, o de algo que no se sabe repetir sin dibujarlo */
+    int marcas; /* cuántas veces se ha apuntado un formulario como directo, contando las de las pasadas que se saltan */
+    int n, obj[BP_MG_FORMULARIOS]; /* y cuáles */
+    int64_t una_vez; /* lo descodificado para mirar si uno se sobremuestrea (bp_fj_sobremuestrear): la próxima vez ya no se mira */
+} bp_mg_apuntado;
+static _Thread_local bp_mg_apuntado bp_mg_libro;
+static void bp_mg_apuntar(int obj, int marcas) {
+    int i = 0;
+    while (i < bp_mg_libro.n && bp_mg_libro.obj[i] != obj) i++;
+    if (i == BP_MG_FORMULARIOS) bp_mg_libro.mal = true;
+    else if (i == bp_mg_libro.n) bp_mg_libro.obj[bp_mg_libro.n++] = obj;
+    bp_mg_libro.marcas += marcas;
+}
+static void bp_mg_sumar(const bp_mg_apuntado *m) {
+    if (m->mal) bp_mg_libro.mal = true;
+    for (int i = 0; i < m->n; i++) bp_mg_apuntar(m->obj[i], 0);
+    bp_mg_libro.marcas += m->marcas;
+    bp_mg_libro.una_vez += m->una_vez;
+}
+
 static bool bp_form_ya_directo(int obj_num) {
     for (int i = 0; i < bp_form_n_directos; i++) {
         if (bp_form_directos[i] == obj_num) return true;
@@ -709,6 +732,7 @@ static bool bp_form_ya_directo(int obj_num) {
 }
 
 static void bp_form_marcar_directo(int obj_num) {
+    bp_mg_apuntar(obj_num, 1);
     if (bp_form_ya_directo(obj_num)) bp_form_n_repetidos++;
     else bp_form_directos[bp_form_n_directos++] = obj_num;
 }
@@ -721,6 +745,7 @@ static int bp_form_veces_directo(int obj_num) {
 
 /* Uno que ya ha salido directo una vez, directo otra: queda apuntado dos. */
 static void bp_form_marcar_otra(int obj_num) {
+    bp_mg_libro.mal = true;
     if (bp_form_n_directos < BP_FORM_DIRECTOS) bp_form_directos[bp_form_n_directos++] = obj_num;
 }
 
@@ -1624,6 +1649,8 @@ static _Thread_local bool bp_ko_dentro; /* se está pintando el contenido de un 
 static _Thread_local struct bp_cota_de { bp_doc *doc; int pagina, formas; } bp_cota_pagina;
 static bool bp_cota_formas(void);
 static bool bp_ko_con_forma(void) { return bp_ko_dentro && bp_cota_pagina.formas > 0; }
+static _Thread_local bool bp_grupo_en_pasada; /* en una de las dos pasadas de un grupo no aislado */
+static _Thread_local int bp_her_leido; /* lo que suman los formularios leídos para saber qué heredan (kripta_herencia.inc) */
 static int bp_grupo_sin_fondo(const bp_surface *surf, double sx0, double sy0, double sx1, double sy1, int modo);
 static inline void bp_grupo_quitar_fondo_px(float g[4], const float fondo[4], float a);
 struct bp_her_quien;
@@ -1644,6 +1671,7 @@ static _Thread_local bool bp_form_de_varias;
  * demás copias en la página van igual, con los bordes suavizados de la textura. Un patrón o una Type 3 heredados pueden no ser opacos, y
  * dentro de un knockout que hace falta todo sigue como estaba. */
 static bool bp_form_sobra_k(bp_doc *doc, const bp_val *form_stm, const bp_gstate *de, double mayor) {
+    bp_mg_libro.mal = true;
     return !bp_ko_dentro && (mayor > 1024.5 || bp_form_ya_directo(form_stm->u.stream.obj_num)) && bp_form_n_repetidos < BP_FORM_REPETICIONES &&
            !(de && (de->fill_cs == BP_CS_PATTERN || de->stroke_cs == BP_CS_PATTERN || de->t3_font)) && bp_grupo_knockout_sobra(doc, form_stm);
 }
@@ -1689,13 +1717,15 @@ typedef struct bp_form_cuenta {
     unsigned memo; /* bp_memo_orden */
     uint64_t hora;
     bp_hc_estado her;
+    int marcas; /* bp_mg_apuntado */
 } bp_form_cuenta;
 /* Avanza con cada textura que se guarda o se paga en este hilo. */
 static _Thread_local uint64_t bp_form_reloj;
 
 static bp_form_cuenta bp_form_cuenta_abrir(void) {
     return (bp_form_cuenta){{bp_cupo.grupos, bp_cupo.heredados, bp_cupo.smask, bp_cupo.smask_tope, bp_cupo.inl, bp_cupo.patrones,
-                             bp_cupo.guiones, bp_form_trabajo, bp_form_n_repetidos, bp_cupo.formas}, bp_form_n_directos, bp_memo_orden(), bp_form_reloj, bp_hc_ahora()};
+                             bp_cupo.guiones, bp_form_trabajo, bp_form_n_repetidos, bp_cupo.formas}, bp_form_n_directos, bp_memo_orden(), bp_form_reloj, bp_hc_ahora(),
+                             bp_mg_libro.marcas};
 }
 
 /* Deja los presupuestos en g; con mas, les suma g. */
@@ -2071,6 +2101,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                                      quien, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, grupo);
         bp_her_semilla = NULL;
         if (hecho) return;
+        bp_mg_libro.mal = true;
         if (grupo & BP_GRUPO_KNOCKOUT) bp_jt_sin_cupo = true;
     }
 
@@ -2117,7 +2148,10 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     if (ventana && primera && del_tamano && !conviene_directo && bp_vt_llena(caja, form_ctm, entera) != BP_FORM_IGUAL) bp_vt_mover(obj_num);
     if (!(surf->muestras > 0.0f) && allow_cache && obj_num > 0 && !(her && her->capa) && !bp_form_ya_directo(obj_num)) {
         if (bp_form_sobre_pagina(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1, her, false, smask_lum,
-                                 clip_mask, alpha, bm, surf, num_threads, depth)) return;
+                                 clip_mask, alpha, bm, surf, num_threads, depth)) {
+            bp_mg_libro.mal = true;
+            return;
+        }
         if (!conviene_directo) bp_form_marcar_directo(obj_num); /* irá siempre por su textura: no se vuelve a intentar */
     }
 #endif
@@ -2145,6 +2179,8 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     const bool dos = !primera && conviene_directo && !por_textura && !sin_textura && !del_tamano && !en_textura && quien &&
                      bp_form_dos_directas(doc, arena, parent_res, obj_num, mayor, cache_tier_max);
     if (dos) bp_form_marcar_otra(obj_num);
+    /* Directo por su tamaño, haya salido ya o no, y sin pagar por haber salido. */
+    if (!sin_textura || acotada || en_textura || (her && her->cobrar)) bp_mg_libro.mal = true;
     if (a_trozos || (sin_textura && !acotada) || (conviene_directo && !por_textura && (dos || !bp_form_ya_directo(obj_num))) || (hoja && !por_textura && !del_tamano) || foto) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
         int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
@@ -2206,6 +2242,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                 const int directos = bp_form_n_directos, repetidos = bp_form_n_repetidos;
                 int *const antes_de = como_movido ? (int *)malloc(sizeof(bp_form_directos)) : NULL;
                 if (antes_de) { /* como la copia movida (bp_vt_movidos) */
+                    bp_mg_libro.mal = true;
                     memcpy(antes_de, bp_form_directos, sizeof(bp_form_directos));
                     bp_form_n_directos = movido;
                 } else {
@@ -3143,6 +3180,8 @@ static inline int64_t bp_smask_coste(const bp_surface *surf) {
     return npx > 16384 ? npx : 16384;
 }
 
+#include "kripta_mascara_guardada.inc"
+
 /* ampliar: si no está dentro de otra, sube el tope de las que lleve dentro. */
 static float *bp_render_smask_lum_ampliar(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                           const bp_val *smask_dict, const bp_val *parent_res,
@@ -3173,8 +3212,7 @@ static float *bp_render_smask_lum_ampliar(bp_doc *doc, bp_arena *arena, bp_func_
     /* Los recortes de quien la usa no son del grupo, y puede servir luego sin ellos: sus imágenes giradas, con su borde entero. */
     bp_rs_marco *const fuera = bp_rs_tls;
     bp_rs_tls = NULL;
-    float *lum = bp_render_smask_lum_g(doc, arena, fc, smask_dict, g_stm, parent_res, smask_ctm, clip_mask, surf,
-                                       caja, num_threads, depth);
+    float *lum = bp_mg_lum(doc, arena, fc, smask_dict, g_stm, parent_res, smask_ctm, clip_mask, surf, caja, num_threads, depth);
     bp_rs_tls = fuera;
     if (g_stm) bp_smask_n--;
     return lum;
@@ -3300,6 +3338,7 @@ static int64_t bp_malla5_repetir(int obj, const bp_surface *surf, bp_mat m, size
     const bp_malla5_id v = {bp_cupo.pagina, obj, surf->w, surf->h, m};
     const int64_t coste = bp_malla5_misma(&bp_malla5_ultima, &v) ? 0 : (int64_t)bytes + (int64_t)surf->w * surf->h;
     bp_malla5_ultima = v;
+    bp_mg_libro.mal = true;
     if (bp_malla5_primera.espera) {
         bp_malla5_primera.espera = false;
         bp_malla5_primera.id = v;
@@ -4739,6 +4778,7 @@ static void bp_cs_no_pinta(bp_doc *doc, bp_arena *arena, bool trazo, bp_gstate *
     bp_val **obj = trazo ? &gs->stroke_cs_obj : &gs->fill_cs_obj;
     if ((*cs != BP_CS_SEPARATION && *cs != BP_CS_DEVICEN) || !bp_cs_sin_marca(doc, arena, *obj)) return;
     *cs = BP_CS_PATTERN;
+    bp_mg_libro.mal = true;
     *obj = NULL;
     bp_sin_patron(trazo, gs);
 }
@@ -4860,6 +4900,7 @@ static void bp_paint_fill_fino(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         return;
     }
     const bool con_patron = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0];
+    if (con_patron) bp_mg_libro.mal = true;
     bool interior = false;
     if (bp_ld_pendiente() && (gs->smask_dict || (con_patron && gs->aplazado))) {
         bp_ld_mano mano;
@@ -5383,6 +5424,7 @@ static inline void bp_trazo_color(bp_doc *doc, bp_arena *arena, bp_res_cache *rc
                                   const bp_val *resources, const bp_gstate *gs, bp_path *path, const bp_mat *base,
                                   bp_surface *surf, int num_threads, int depth) {
     bp_rs_ante(gs);
+    if (gs->stroke_cs == BP_CS_PATTERN) bp_mg_libro.mal = true;
     if (gs->stroke_cs == BP_CS_PATTERN)
         bp_trazo_patron(doc, arena, rc, fc, resources, gs, path, *base, surf, num_threads, depth);
     else bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
@@ -12794,6 +12836,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_patron_pagina();
         bp_dec_pagina(doc);
         bp_formularios_pagina();
+        bp_mg_pagina();
         bp_arena_init(&fa, 16 * 1024);
         bp_page_resolved pg;
         const bool hay = bp_resolve_page(doc, &fa, page_idx, &pg) == 0;
@@ -12812,6 +12855,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_hilo_volver(antes);
     bp_her_soltar(); /* este hilo puede no volver a dibujar */
     bp_hc_soltar();
+    bp_mg_soltar();
     bp_memo_pagina();
     bp_kf_recorte_volver(recorte_fuera);
     bp_cuenta_abrir(fuera);

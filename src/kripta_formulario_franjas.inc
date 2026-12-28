@@ -1206,15 +1206,18 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     const int s = BP_FORM_SOBRE, ew = entera[2] - entera[0], eh = entera[3] - entera[1];
     const double muestras = (double)ew * s * eh * s, resto = BP_FORM_SOBRE_PAGINA - bp_form_trabajo - muestras;
     if (!(resto > 0.0) || !bp_fj_fusiona(doc, arena, form_res)) return false;
+    const int64_t leido = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
     size_t flen = 0;
     uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     bp_fj_sobre *b = NULL;
     const int copias = fdata && flen > 0 ? bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false) : 0;
     if (copias >= 2) b = (bp_fj_sobre *)calloc(1, sizeof(*b));
     if (!b) {
+        bp_mg_libro.una_vez += __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED) - leido;
         free(fdata);
         return false;
     }
+    bp_mg_libro.mal = true; /* salga bien o no, la próxima vez no se hace */
     b->s = s;
     b->x0 = px[0];
     b->y0 = px[1];

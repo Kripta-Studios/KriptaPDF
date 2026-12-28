@@ -423,6 +423,7 @@ static void bp_form_devolver(bp_doc *doc, const bp_form_cuenta *c) {
     bp_form_gasto_poner(&c->gasto, false);
     bp_hc_volver(&c->her);
     bp_form_n_directos = c->directos;
+    bp_mg_libro.marcas = c->marcas;
     bp_memo_volver(c->memo);
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->form_cache_len; i++) {

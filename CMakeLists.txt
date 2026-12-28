@@ -204,7 +204,7 @@ if(PROJECT_IS_TOP_LEVEL)
             jpeg_por_filas imagen_bits_lista imagen_celdas lienzo_reabierto activar_sin_memoria numeros_menos
             trazo_patron_memoria perfil_sin_memoria formularios_llenan mascara_releida trazos_lista tope_virtual
             recorte_fino coma_decimal dibujo_sin_memoria cerrar_a_la_vez capas_cadena fichero_cortado mapa_sin_memoria
-            capas_texto holgura_grupos mascara_foto copias_mascara lienzo_menudo grupo_primero aparte_mascara
+            capas_texto holgura_grupos mascara_foto copias_mascara mascara_guardada lienzo_menudo grupo_primero aparte_mascara
             xref_cadena jpeg_barridos combinados jpx_ordenes paginas_crecen grupo_vacio grupos_presupuesto
             imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado)
         kripta_prueba(${nombre})

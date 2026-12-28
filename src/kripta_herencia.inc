@@ -33,7 +33,6 @@ enum {
 enum { BP_HER_NIVELES = 8, BP_HER_LEER_TOTAL = 4095, BP_HER_NO_CABE = 15 };
 typedef struct bp_her_visto { int num; unsigned usa; } bp_her_visto;
 static _Thread_local bp_her_visto bp_her_vistos[BP_HER_VISTOS]; /* los que ya ha contado esta página */
-static _Thread_local int bp_her_leido;                          /* y lo que suman */
 
 static void bp_her_pagina_nueva(void) {
     memset(bp_her_vistos, 0, sizeof(bp_her_vistos));

@@ -545,6 +545,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
                     bp_t3_sin_color = false;
                     bp_t3_semilla = &seed;
                     bp_t3_nivel++;
+                    bp_mg_libro.mal = true;
                     bp_t3_toma toma;
                     const bool tomando = apunta > 0 && bp_t3_toma_abrir(&toma, clen);
                     bp_t3_prog_semilla = prog;

@@ -300,6 +300,7 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
         if (num_threads > 1) bp_memoria_partir(s.rgba, n * 4u * sizeof(float));
         const bp_patron_en_curso yo = {obj, bp_patron_pila};
         bp_patron_pila = &yo;
+        bp_mg_libro.mal = true;
         bien = bp_patron_pintar(doc, arena, c, datos, len, m, &s, reducida, num_threads, depth);
         bp_patron_pila = yo.padre;
     }
@@ -1028,6 +1029,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
 
     const bp_patron_en_curso yo = {c->stm->u.stream.obj_num, bp_patron_pila};
     bp_patron_pila = &yo;
+    bp_mg_libro.mal = true;
     bp_path borde;
     bp_path_init(&borde);
     bp_path_rect(&borde, c->bx0, c->by0, bw, bh);

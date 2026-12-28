@@ -235,6 +235,7 @@ static bool bp_form_en_sitio(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
             return false;
         }
     }
+    bp_mg_libro.mal = true; /* solo la primera vez */
     if (bp_fj_sin_pixeles(surf, false)) return true; /* FRANJAS: aquí no se graba */
     /* Se recorta con 1,25 píxeles de más, y a la orilla se le da después lo que la /BBox cubre de ella: así los píxeles que toca le
      * llegan enteros, también girada, y lo que sobra no pasa de los dos píxeles que guarda bp_recorte_orilla. */

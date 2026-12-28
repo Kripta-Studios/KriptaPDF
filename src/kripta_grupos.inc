@@ -500,9 +500,6 @@ static __attribute__((unused)) int bp_grupo_sin_fondo(const bp_surface *surf, do
     return modo & ~BP_GRUPO_NO_AISLADO;
 }
 
-/* Este hilo está en una de las dos pasadas de un grupo no aislado. */
-static _Thread_local bool bp_grupo_en_pasada;
-
 /* Estado de un grupo knockout mientras el intérprete ejecuta su contenido. */
 /* Lo gastado en la página de lo que tiene su propio tope, aparte de los grupos y las máscaras. */
 typedef struct bp_ko_gasto {
@@ -865,6 +862,7 @@ static bool bp_ko_silueta_empezar(bp_ko *ko, bp_res_cache *rc, const bp_val *res
         (doc->oc_hay && !bp_oc_visible(doc, ko->arena, bp_dict_get(stm->u.stream.dict, "OC")))) return false;
     if (!bp_ko_pisa(ko, stm, gs) || /* no tapa nada que quitar */
         bp_grupo_knockout_sobra(doc, stm) || bp_ko_alfa_es_forma(doc, stm)) return false;
+    bp_mg_libro.mal = true; /* gasta de lo suyo y deja lo demás como estaba */
     const size_t n = ko->acotado ? (size_t)(ko->suya[2] - ko->suya[0]) * (size_t)(ko->suya[3] - ko->suya[1]) : (size_t)ko->elem.w * (size_t)ko->elem.h;
     if (!bp_grupos_cobrar_de(&bp_cupo.formas, n + stm->u.stream.data_len)) return false;
     if (!ko->hoja) ko->hoja = (float *)calloc((size_t)ko->elem.w * (size_t)ko->elem.h * 4u, sizeof(float));
@@ -1040,8 +1038,9 @@ static bp_grupo_leido bp_grupo_leer_cupos(bp_doc *doc) {
 
 /* Un grupo no aislado sobre un fondo vacío se acaba de dibujar, desde antes, trabajo y rt: ¿daría lo mismo la pasada aislada? Si
  * es que sí, la página queda como si se hubiera hecho. Es que no si en ella se podría acabar un presupuesto, o si gastaría menos que la
- * primera: las texturas que esta ha guardado o pagado ya no gastan. */
-static bool bp_grupo_sobra_pasada(bp_doc *doc, const bp_form_cuenta *antes, int64_t trabajo, int64_t rt, const bp_grupo_leido *leido) {
+ * primera: las texturas que esta ha guardado o pagado ya no gastan. marcas: las que había en bp_mg_libro. */
+static bool bp_grupo_sobra_pasada(bp_doc *doc, const bp_form_cuenta *antes, int64_t trabajo, int64_t rt, const bp_grupo_leido *leido,
+                                  int marcas) {
     const bp_grupo_leido ya = bp_grupo_leer_cupos(doc);
     if (leido->texto - ya.texto > ya.texto || ya.bytes - leido->bytes >= bp_dec_para(doc, ya.bytes) - 4096 || leido->texturas != ya.texturas) return false;
     const bp_form_gasto a = antes->gasto, b = bp_form_cuenta_abrir().gasto;
@@ -1052,6 +1051,7 @@ static bool bp_grupo_sobra_pasada(bp_doc *doc, const bp_form_cuenta *antes, int6
         bp_rt_cupo.pintura != rt || bp_hc_ahora().gastado != antes->her.gastado || bp_dec_a_medias(doc) || bp_dec_agotada(doc)) return false;
     bp_form_gasto_poner(&mas, true);
     bp_cupo.trabajo += bp_cupo.trabajo - trabajo;
+    bp_mg_libro.marcas += bp_mg_libro.marcas - marcas;
     return true;
 }
 
@@ -1092,7 +1092,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                     .todo = (size_t)(todo.y1 - todo.y0) * (size_t)tw};
         ko.elem.rgba = elem;
         const bp_herencia *her = bp_her_semilla; /* lo recoge cada pasada */
-        const int directos = bp_form_n_directos;
+        const int directos = bp_form_n_directos, marcas = bp_mg_libro.marcas;
         const unsigned memo = bp_memo_orden();
         const bp_form_cuenta cuenta = bp_form_cuenta_abrir();
         const int64_t trabajo = bp_cupo.trabajo, rt = bp_rt_cupo.pintura;
@@ -1113,7 +1113,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
         bp_ko_semilla = NULL;
         bool sin_memoria = false; /* para la pasada aislada */
         if (vacio) {
-            const bool sobra = bp_grupo_sobra_pasada(doc, &cuenta, trabajo, rt, &leido);
+            const bool sobra = bp_grupo_sobra_pasada(doc, &cuenta, trabajo, rt, &leido, marcas);
             if (!sobra || primeros.n > 0) iso = (float *)calloc(n * 4u, sizeof(float));
             if (sobra) { /* sus bordes son los de esta */
                 const bp_rs_memoria esta = primeros;
@@ -1236,6 +1236,7 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     bool hecho = true;
     for (int y = iy0; y < iy1 && hecho; y += filas) {
         bp_her_semilla = her;
+        if (y > iy0) bp_mg_libro.mal = true;
         if (y > iy0 && !bp_grupo_en_pasada) { /* cada tramo decide lo mismo que el primero */
             bp_form_n_directos = directos;
             bp_form_n_repetidos = repetidos;
