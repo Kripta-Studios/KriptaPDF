@@ -7,7 +7,8 @@
 #include "nivel.h"
 
 #ifdef KRIPTA_KR_LS
-enum { W = 19, H = 11 };
+enum { W = 19, H = 11, NSUB = KU_NSUB_MIN };
+static const double PASO = 1.0 / NSUB, CUPO = 8589934592.0;
 
 /* Un intervalo de bits inicia y acaba en cualquier posición de la palabra, también cuando
  * se solapa con una marca anterior o falta espacio para otra palabra completa al final. */
@@ -31,13 +32,13 @@ static int intervalos(void) {
 /* Los dos lados comparten un vértice. Con pendientes iguales, o que solo difieren en el redondeo, la banda no
  * cuenta en ningún sentido. Con pendientes distintas su orden es inequívoco. */
 static int vertice(void) {
-    kr_arista a = {.x0 = 8, .y0 = 0.5 * KU_PASO, .dx = 0.5, .u = 0, .v = 8};
+    kr_arista a = {.x0 = 8, .y0 = 0.5 * PASO, .dx = 0.5, .u = 0, .v = 8};
     kr_arista b = a;
     b.v = 12;
     ku_tarea t = {.resto.total = &apartadas, .gordos.total = &apartadas};
     kr_par p[2];
     kr_trozo tr = {.p = p};
-    const kr_ctx c = {.w = W, .T = H * KU_NSUB, .ls = 8, .ws = W << 8};
+    const kr_ctx c = {.w = W, .T = H * NSUB, .ls = 8, .ws = W << 8, .nsub = NSUB, .paso = PASO};
     if (!ku_banda(&c, &tr, &t, &a, &b, 0, 8) || tr.n || t.sentido) return 1;
     b.dx = nextafter(a.dx, 1.0);
     if (!ku_banda(&c, &tr, &t, &a, &b, 0, 8) || !ku_banda(&c, &tr, &t, &b, &a, 0, 8) || tr.n || t.sentido) return 1;
@@ -52,12 +53,12 @@ static int vertice(void) {
 static int orientaciones(void) {
     if (vertice()) return 1;
     /* La única subfila pasa por el vértice común. No aporta ningún corte. */
-    const bp_pt punta[] = {{2, 0.5 * KU_PASO}, {4, KU_PASO}, {3, KU_PASO}};
+    const bp_pt punta[] = {{2, 0.5 * PASO}, {4, PASO}, {3, PASO}};
     const bp_pt a[] = {{2, 0}, {2, H}, {3, H}, {3, 0}};
     const bp_pt b[] = {{3, 0}, {3, H}, {2, H}, {2, 0}};
     const bp_pt c[] = {{2, 0}, {3, H}, {2, H}, {3, 0}};
     const bp_pt d[] = {{2, 0}, {2, H}, {3, 1}, {4, H}, {4, 0}};
-    kr_ctx ctx = {.w = W, .T = H * KU_NSUB, .ls = 8, .ws = W << 8, .ctm = bp_mat_identity()};
+    kr_ctx ctx = {.w = W, .T = H * NSUB, .ls = 8, .ws = W << 8, .ctm = bp_mat_identity(), .nsub = NSUB, .paso = PASO};
     ku_tarea t = {.resto.total = &apartadas, .gordos.total = &apartadas};
     kr_par p[16];
     kr_trozo tr = {.p = p};
@@ -99,7 +100,7 @@ static void tiras(bp_path *p, int sentido, bool juntas) {
     }
 }
 
-static int comprobar(int sentido, bool juntas, int copias, int hilos) {
+static int comprobar(int sentido, bool juntas, int copias, int nsub, int hilos) {
     float pix[W * H * 4];
     uint8_t clip[W * H];
     for (int i = 0; i < W * H * 4; i++) pix[i] = 1.0f;
@@ -108,7 +109,7 @@ static int comprobar(int sentido, bool juntas, int copias, int hilos) {
     bp_path p;
     bp_path_init(&p);
     for (int i = 0; i < 3 * copias; i++) tiras(&p, sentido, juntas);
-    const bool hecho = kr_rellenar(&p, bp_mat_identity(), false, 0, 0, 0, 0.5f, BP_BM_NORMAL, clip, &s, hilos);
+    const bool hecho = kr_rellenar(&p, bp_mat_identity(), false, 0, 0, 0, 0.5f, BP_BM_NORMAL, clip, &s, nsub, hilos);
     bp_path_free(&p);
     if (!hecho) return 1;
     for (int i = 0; i < W * H; i++) {
@@ -171,7 +172,7 @@ static bool haz(const double h[6], double *medio, double *mayor) {
             for (int u = x0 > 0 ? (int)x0 : 0; u < W && u < x1; u++) area[v * W + u] += area_en(q, 4, u, v);
     }
     bp_surface s = {W, H, pix, false, NULL, 0.0f};
-    const kr_ctx c = {.surf = &s, .a = 1.0f, .bm = BP_BM_NORMAL, .path = &p, .ctm = bp_mat_identity(), .w = W};
+    const kr_ctx c = {.surf = &s, .a = 1.0f, .bm = BP_BM_NORMAL, .path = &p, .ctm = bp_mat_identity(), .w = W, .nsub = KU_NSUB_MAX};
     const bool hecho = ku_barrer(c, H, 4 * TIRAS, 2, 0, H);
     bp_path_free(&p);
     *medio = *mayor = 0;
@@ -183,17 +184,91 @@ static bool haz(const double h[6], double *medio, double *mayor) {
     return hecho;
 }
 
+/* Las líneas por fila se eligen con el trazado y la página enteros: ni la traslación de una ventana ni los hilos las cambian. Son las de
+ * siempre si el trazado no es bastante denso o si el trabajo no cabe en el cupo, que baja lo que gasta cada uno. */
+static int lineas(void) {
+    enum { N = 9000 };
+    bp_path p, cajas, curva;
+    bp_path_init(&p);
+    bp_path_init(&cajas);
+    bp_path_init(&curva);
+    for (int i = 0; i < N; i++) {
+        const double x = 1e-3 * i;
+        bp_path_move(&p, x, 0);
+        bp_path_line(&p, x + 0.5, 1);
+        bp_path_line(&p, x + 0.501, 1);
+        bp_path_close(&p);
+        bp_path_rect(&cajas, x, 0, 1e-4, 1);
+    }
+    int mal = 0, antes = KU_NSUB_MAX;
+    for (double e = 1; e < 1e7; e *= 1.7) {                /* cada vez mayor: nunca sube */
+        bp_mat m = {e, 0.1 * e, -0.2 * e, e, 0, 0};
+        double cupo = CUPO, otro = CUPO;
+        const int n = ku_lineas(&p, m, 0, e, &cupo, 1);
+        m.f = 1024;
+        mal |= ku_lineas(&p, m, 1024, 1024 + e, &otro, 8) != n || fabs(cupo - otro) > 1e-6 * CUPO;
+        mal |= n > antes || (n ? !(cupo < CUPO) : cupo != CUPO) || (e == 1 && n != KU_NSUB_MAX);
+        antes = n;
+    }
+    double cupo = CUPO;
+    const bp_mat uno = bp_mat_identity();
+    mal |= antes != 0 || bp_rast_lineas(&p, uno, true, 0, 1, 1) != 0;
+    mal |= ku_lineas(&p, uno, 0, 2.3, &cupo, 1) != 0 || ku_lineas(&p, uno, 0, 0, &cupo, 1) != 0; /* 9000 agujas de una fila en 2,3 */
+    mal |= ku_lineas(&cajas, uno, 0, 1, &cupo, 1) != 0 || cupo != CUPO;                          /* solo rectángulos */
+    cajas.faltan_cajas = 3 * N;                                                                   /* los que no se ven cuentan */
+    cajas.cajas_alto = 2.0 * 3 * N;
+    bp_path_move(&cajas, 0, 0);
+    for (int i = 1; i <= KU_SUELTOS; i++) bp_path_line(&cajas, 0.01 * i, i & 1);
+    bp_path_close(&cajas);
+    mal |= ku_lineas(&cajas, uno, 0, 3, &cupo, 1) != KU_NSUB_MAX;
+    cupo = 0.5 * 2 * N * (KU_NSUB_MAX / 2) * 1.01;                                                /* cabe la mitad, y después nada */
+    mal |= ku_lineas(&p, uno, 0, 1, &cupo, 1) != KU_NSUB_MAX / 2 || !(cupo >= 0) || ku_lineas(&p, uno, 0, 1, &cupo, 1) != 0;
+    cupo = CUPO;
+    for (int i = 0; i < N; i++) {
+        bp_path_move(&curva, 1e-3 * i, 0);
+        bp_path_cubic(&curva, 1e-3 * i, 0.3, 1e-3 * i, 0.6, 1e-3 * i + 0.5, 1, 0.1, NULL);
+        bp_path_close(&curva);
+    }
+    mal |= ku_lineas(&curva, uno, 0, 1, &cupo, 1) != KU_NSUB_MAX;                                /* con curvas */
+    /* Que suben y bajen en la página, vistas enteras o desde un lado, donde quedan en su cuerda: cuestan lo mismo. */
+    double gasto[2];
+    for (int k = 0; k < 2; k++) {
+        const bp_vista v = {.ctm = uno, .x0 = k ? 900 : -999, .y0 = -999, .x1 = 999, .y1 = 999, .fila0 = 0, .fila1 = 20};
+        bp_path_reset(&curva);
+        for (int i = 0; i < N; i++) {
+            const double x = 1e-3 * i;
+            bp_path_move(&curva, x, 3);
+            bp_path_cubic(&curva, x + 5, 90, x + 9, -70, x + 14, 15, 0.1, &v);
+            bp_path_cubic(&curva, x + 9.1, -70, x + 5.1, 90, x, 3, 0.1, &v);
+            bp_path_close(&curva);
+        }
+        gasto[k] = 1e12;
+        mal |= ku_lineas(&curva, uno, 0, 20, &gasto[k], 1) != KU_NSUB_MAX;
+        gasto[k] = 1e12 - gasto[k];
+    }
+    if (fabs(gasto[0] - gasto[1]) > 1e-3 * gasto[0]) {
+        fprintf(stderr, "Con curvas que no se ven, el gasto cambia: %.0f y %.0f\n", gasto[0], gasto[1]);
+        mal = 1;
+    }
+    bp_path_free(&p);
+    bp_path_free(&cajas);
+    bp_path_free(&curva);
+    return mal;
+}
+
 /* La mayor diferencia, en niveles, entre una página de tiras dibujada entera y por ventanas. Unas son verticales y tan
  * finas que la rejilla de vueltas no las ve: caen entre los centros de sus subcolumnas. Otras cruzan varias ventanas. Con
  * modo 1 hay además tiras anchas y con modo 2 una del revés, que se salen por la izquierda: lo que se elige por ellas ha
- * de valer también donde no se ven. La ventana lleva el error de redondeo de una traslación. */
-static double ventanas(int modo) {
+ * de valer también donde no se ven. Con modo 3 las anchas están a la derecha, y a las ventanas de la izquierda el trazado
+ * les llega sin ellas. La ventana lleva el error de redondeo de una traslación. */
+static double ventanas(int modo, int nsub) {
     enum { L = 64, N = 4, V = L / N, FINAS = 256 * L, CRUZADAS = 1500 };
     static float todo[L * L * 4], pix[V * V * 4];
-    bp_path p;
+    bp_path p, izq;
     bp_path_init(&p);
+    bp_path_init(&izq);
     unsigned azar = 20261223;
-    for (int i = 0; i < FINAS + CRUZADAS + (modo == 1 ? 1500 : modo == 2); i++) {
+    for (int i = 0; i < FINAS + CRUZADAS + (modo == 1 ? 1500 : modo == 2 ? 1 : modo == 3 ? 64 : 0); i++) {
         double q[3];
         for (int k = 0; k < 3; k++) {
             azar = azar * 1664525u + 1013904223u;
@@ -203,21 +278,25 @@ static double ventanas(int modo) {
         if (i >= FINAS + CRUZADAS) {
             x = z = modo == 1 ? 6 * q[0] - 9 : -1;
             g = modo == 1 ? 5 + q[1] : -0.5;
+            if (modo == 3) { x = z = L - 20 + 10 * q[0]; g = 5; }
         } else if (i >= FINAS) {
             x = q[0] * (L - 1);
             z = q[1] * (L - 1);
             g = 0.01 * q[2];
         }
-        bp_path_move(&p, x, -3);
-        bp_path_line(&p, x + g, -3);
-        bp_path_line(&p, z + g, L + 3);
-        bp_path_line(&p, z, L + 3);
-        bp_path_close(&p);
+        for (int k = 0; k < (i < FINAS + CRUZADAS ? 2 : 1); k++) {
+            bp_path *d = k ? &izq : &p;
+            bp_path_move(d, x, -3);
+            bp_path_line(d, x + g, -3);
+            bp_path_line(d, z + g, L + 3);
+            bp_path_line(d, z, L + 3);
+            bp_path_close(d);
+        }
     }
     for (int i = 0; i < L * L * 4; i++) todo[i] = 1.0f;
     bp_surface s = {L, L, todo, false, NULL, 0.0f};
     bp_mat m = bp_mat_identity();
-    bp_rast_fill_path(&p, m, false, 0, 0, 0, 1.0f, BP_BM_NORMAL, NULL, &s, 4);
+    bp_rast_fill_path_fino(&p, m, false, 0, 0, 0, 1.0f, BP_BM_NORMAL, NULL, &s, nsub, 4);
     double mayor = 0;
     for (int v = 0; v < N * N; v++) {
         const int x0 = v % N * V, y0 = v / N * V;
@@ -225,13 +304,14 @@ static double ventanas(int modo) {
         s = (bp_surface){V, V, pix, false, NULL, 0.0f};
         m.e = -x0 + 3e-14 * v;
         m.f = -y0 - 3e-14 * v;
-        bp_rast_fill_path(&p, m, false, 0, 0, 0, 1.0f, BP_BM_NORMAL, NULL, &s, 4);
+        bp_rast_fill_path_fino(modo == 3 && x0 < L / 2 ? &izq : &p, m, false, 0, 0, 0, 1.0f, BP_BM_NORMAL, NULL, &s, nsub, 4);
         for (int i = 0; i < V * V; i++) {
             const int j = (y0 + i / V) * L + x0 + i % V;
             mayor = fmax(mayor, 255 * fabs(pix[4 * i] - todo[4 * j]));
         }
     }
     bp_path_free(&p);
+    bp_path_free(&izq);
     return mayor;
 }
 static int por_x(const void *a, const void *b) {
@@ -323,7 +403,7 @@ static int con_figuras(bool suelto, double *error) {
     for (int k = 0; k < 2; k++) {                           /* con uno y con ocho hilos */
         for (int i = 0; i < L * L * 4; i++) pix[k][i] = 1.0f;
         bp_surface s = {L, L, pix[k], false, NULL, 0.0f};
-        const kr_ctx c = {.surf = &s, .a = 1.0f, .bm = BP_BM_NORMAL, .path = &p, .ctm = bp_mat_identity(), .w = L};
+        const kr_ctx c = {.surf = &s, .a = 1.0f, .bm = BP_BM_NORMAL, .path = &p, .ctm = bp_mat_identity(), .w = L, .nsub = KU_NSUB_MAX};
         hecho[k] = ku_barrer(c, L, n, k ? 8 : 1, 0, L);
     }
     bp_path_free(&p);
@@ -345,6 +425,10 @@ static int con_figuras(bool suelto, double *error) {
 
 int main(void) {
 #ifdef KRIPTA_KR_LS
+    if (lineas()) {
+        fprintf(stderr, "Las líneas por fila de la unión no se eligen como deben\n");
+        return 1;
+    }
     if (intervalos() || orientaciones()) {
         fprintf(stderr, "La unión de intervalos no coincide con sus muestras\n");
         return 1;
@@ -352,27 +436,28 @@ int main(void) {
     for (int signo = -1; signo <= 1; signo += 2)
         for (int j = 0; j < 2; j++)
             for (int r = 1; r <= 3; r += 2)
-                if (comprobar(signo, j != 0, r, r == 1 ? 1 : 8)) {
+                if (comprobar(signo, j != 0, r, r == 1 ? KU_NSUB_MIN : KU_NSUB_MAX, r == 1 ? 1 : 8)) {
                     fprintf(stderr, "Cobertura incorrecta (signo %d, juntas %d, copias %d)\n", signo, j, r);
                     return 1;
                 }
-    for (int modo = 0; modo < 3; modo++) {
-        const double d = ventanas(modo);
+    for (int i = 0; i < 7; i++) {                            /* el modo 3, solo con todas: con las de siempre no se cumple */
+        const int modo = i % 4, nsub = i < 4 ? KU_NSUB_MAX : KU_NSUB_MIN;
+        const double d = ventanas(modo, nsub);
         if (d > 1.0) {
-            fprintf(stderr, "Página entera y ventanas (modo %d): %.2f niveles\n", modo, d);
+            fprintf(stderr, "Página entera y ventanas (modo %d, %d subfilas): %.2f niveles\n", modo, nsub, d);
             return 1;
         }
     }
     double e[2];
-    if (con_figuras(true, e) || con_figuras(false, e) || e[0] > 0.0032 || e[1] > 0.15) {
-        fprintf(stderr, "Las figuras entre las agujas no se unen como deben\n");
+    if (con_figuras(true, e) || con_figuras(false, e) || e[0] > 0.0007 || e[1] > 0.006) {
+        fprintf(stderr, "Las figuras entre las agujas no se unen como deben: %.5f %.5f\n", e[0], e[1]);
         return 1;
     }
     const double haces[][6] = {{0.5, -1, 3.7, H + 2, W - 5, 0}, {9.5, -1, -9.1, H + 2, W - 10, 0}, {0, -1, W, 1.3, 0, H}};
     for (int i = 0; i < 3; i++) {
         double medio, mayor;
         const bool hecho = haz(haces[i], &medio, &mayor);
-        if (!hecho || medio > 0.005 || mayor > 0.015) {
+        if (!hecho || medio > 0.002 || mayor > 0.012) {
             fprintf(stderr, "Haz %d: error medio %.5f, máximo %.5f\n", i, medio, mayor);
             return 1;
         }

@@ -1450,6 +1450,10 @@ typedef struct bp_path {
     int faltan_cajas;  /* las que no se han añadido porque no se ven, y en la página entera sí se verían, y su huella */
     uint64_t cajas_sin_ver;
     double cajas_borde[5]; /* si faltan, en píxeles y dentro de la página entera: lo que las abarca y la suma de sus altos (bp_rs_encajar) */
+    double cajas_alto; /* y la suma de sus dos lados altos, dentro de las filas de la página entera (ku_lineas) */
+    double curvas_alto; /* lo que suben y bajan las curvas de más, o de menos, que sus vértices, en las mismas filas (ku_lineas) */
+    bool con_curvas;   /* tiene alguna del contenido que no es recta */
+    bool caro;         /* en la página entera lo es, se vea lo que se vea (bp_paint_fill): va por KR (bp_path_caro) */
     bool caja_cierra;  /* solo falta una, y en la página entera la pinta K0, que cierra el lote de recortes: menuda, o en el borde */
     /* Lo que ha escrito el contenido hasta el punto sello_pts y el subtrayecto sello_subs: las curvas que asoman, por sus puntos de
      * control, porque sus vértices dependen de la vista (bp_path_sello). Lo de detrás está en pts y subs. */
@@ -1481,6 +1485,7 @@ typedef struct bp_vista {
     double borde; /* lo que de su margen es del trazo: con otro grosor, la caja sería otra */
     bool entera;  /* aun así, con todos sus vértices (guiones) */
     bool medir;   /* apunta en bp_path.fuera los vértices de las curvas que se resumen */
+    double fila0, fila1; /* las de la página entera, en píxeles de la superficie (bp_path.curvas_alto); iguales si no hace falta */
 } bp_vista;
 /* Puntos de control de una ruta del contenido que es solo `m` y hasta BP_CURVAS_MAX Bézier seguidas: P0 y tres por
  * curva, en unidades de usuario. El intérprete no las aplana hasta que alguien necesita los vértices: un recorte que
@@ -1822,6 +1827,14 @@ int bp_render_image_xobject_capa(bp_doc *doc, bp_arena *arena, const bp_val *img
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+/* bp_rast_fill_path con más líneas por fila en un relleno muy denso (kripta_relleno_union.inc): las que diga bp_rast_lineas, que mira el
+ * trazado en toda la página, de la fila y0 a la y1, y las descuenta de bp_cupo.densos. 0: las de siempre. */
+int bp_rast_lineas(const bp_path *path, bp_mat ctm, bool even_odd, double y0, double y1, int num_threads);
+/* ¿Pinta KR el relleno de path? Entonces no se puede repartir por filas con K0. */
+bool bp_rast_caro(const bp_path *path, bp_mat ctm, int w, int h);
+void bp_rast_fill_path_fino(const bp_path *path, bp_mat ctm, bool even_odd,
+                            float r, float g, float b, float a, bp_blend_mode bm,
+                            const uint8_t *clip_mask, bp_surface *surf, int lineas, int num_threads);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h, int num_threads);
 /* bp_rast_clip_path en las filas [f0, f1); las demás, que ya están a 0, no se tocan. */
@@ -1869,6 +1882,7 @@ typedef struct bp_cupo_pagina {
     int64_t her_px;       /* tope de píxeles de los formularios que heredan (bp_her_medida) */
     int64_t inl;          /* píxeles pintados por imágenes en línea (kripta_imagen_inline.inc) */
     int64_t patrones;     /* píxeles pintados por las celdas de kripta_patron_mosaico.inc */
+    double densos;        /* lo que les queda a los rellenos muy densos para llevar más líneas por fila (ku_lineas) */
     double guiones;       /* filas de guiones finos pintadas por área (bp_rast.c) */
     int64_t trabajo;      /* lo ejecutado hasta ahora: bytes de contenido y de mallas, y píxeles de sombreados. No tiene tope: dice lo
                            * que cuesta repetir algo, y por eso no cuenta lo que se queda guardado para la siguiente vez */

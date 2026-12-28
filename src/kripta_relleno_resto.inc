@@ -15,7 +15,7 @@
  * fuera de la superficie: así una ventana se dibuja como la página entera. El trabajo está acotado (KU_RESTO_CORTES). */
 
 #define KU_RESTO_MAX 16384            /* aristas apartadas */
-#define KU_RESTO_CORTES (1 << 18)     /* y sus cortes, que cuestan más que los de las bandas... */
+#define KU_RESTO_CORTES (1 << 15)     /* y sus cortes por subfila de cada fila, que cuestan más que los de las bandas... */
 #define KU_RESTO_PARTE 16             /* ... y que además no pasan de uno por cada tantos de ellas */
 #define KU_RESTO_CAMBIOS 8            /* puestos que se mueve una arista, de media, al ordenar una subfila desde la anterior */
 
@@ -115,7 +115,7 @@ static bool ku_tiras(kr_ctx *c, const ku_tarea *tareas, int sentido, int64_t cor
         falta |= tareas[k].gordos.falta;
     }
     if (falta) return false;
-    if (n > KU_RESTO_MAX || suyos > KU_RESTO_CORTES || suyos > cortes / KU_RESTO_PARTE) return false;
+    if (n > KU_RESTO_MAX || suyos > (int64_t)KU_RESTO_CORTES * c->nsub || suyos > cortes / KU_RESTO_PARTE) return false;
     kr_arista *e = (kr_arista *)malloc((size_t)n * sizeof(kr_arista));
     ku_cruce *v = (ku_cruce *)malloc((size_t)n * sizeof(ku_cruce));
     ku_resto *r = c->resto = (ku_resto *)calloc(1, sizeof(ku_resto));
@@ -144,7 +144,7 @@ static bool ku_tiras(kr_ctx *c, const ku_tarea *tareas, int sentido, int64_t cor
         for (; i < n && e[i].u == t; i++) v[m++] = (ku_cruce){.dir = e[i].dir * sentido, .e = &e[i]};
         vivas = m;
         if (!m) continue;
-        for (int k = 0; k < m; k++) v[k].x = ku_x(v[k].e, t);
+        for (int k = 0; k < m; k++) v[k].x = ku_x(c, v[k].e, t);
         quedan -= ku_ordenar_cruces(v, m, quedan);
         if (quedan < 0) { ok = false; break; }
         const bool dentro = t >= 0 && t < c->T;

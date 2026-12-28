@@ -101,6 +101,9 @@ void bp_path_reset(bp_path *p) {
     p->callados = 0;
     p->curva_fuera = false;
     p->ondula = false;
+    p->curvas_alto = 0.0;
+    p->con_curvas = false;
+    p->caro = false;
     p->faltan_cajas = 0;
     p->cajas_sin_ver = 0;
     p->caja_cierra = false;
@@ -178,6 +181,25 @@ static inline bool cubica_al_reves(double x0, double y0, double x1, double y1, d
     return y2 < y1;
 }
 
+/* Lo que sube y baja entre las filas v->fila0 y v->fila1 la cúbica de alturas y[0..3], en píxeles: entre sus extremos es monótona. */
+static double cubica_alto(const bp_vista *v, const double y[4]) {
+    const double a = (y[3] - y[0]) + 3.0 * (y[1] - y[2]), b = (y[0] + y[2]) - 2.0 * y[1], c = y[1] - y[0], d = b * b - a * c;
+    double t[4] = {0.0, 1.0, 1.0, 1.0}, alto = 0.0, antes = bp_clampd(y[0], v->fila0, v->fila1); /* y'(t) / 3 = a t² + 2 b t + c */
+    int n = 1;
+    if (d > 0.0) {
+        const double q = -(b + copysign(sqrt(d), b)), r = q / a, s = c / q;
+        const double u = r < s ? r : s, w = r < s ? s : r;
+        if (u > 0.0 && u < 1.0) t[n++] = u;
+        if (w > 0.0 && w < 1.0) t[n++] = w;
+    }
+    for (int i = 1; i <= n; i++) {
+        const double z = i == n ? 1.0 : t[i], h = i == n ? y[3] : ((a * z + 3.0 * b) * z + 3.0 * c) * z + y[0];
+        const double k = bp_clampd(h, v->fila0, v->fila1);
+        alto += fabs(k - antes);
+        antes = k;
+    }
+    return alto;
+}
 /* Vértices de una cúbica que asoma fuera de la vista (bp_vista), en orden: se guarda cada uno salvo los de una racha
  * que, con el último guardado y el siguiente que se guarde, cabe en una caja (de dispositivo) que no toca la de la
  * vista. Esa racha y la cuerda que la sustituye están en esa caja, que es convexa: el número de vueltas de la ruta en
@@ -404,6 +426,7 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
         return rev ? -0.15 * s : 0.15 * s;
     }
     if (p->pt_len + n > p->pt_cap && !bp_path_grow_pts(p, n)) return 0.0;
+    if (vista) p->con_curvas = true;
 
     double h = 1.0 / n;
     /* V(t) = B(t) − h²/12 · B''(t), con B''(t) = 6((1 − t) a + t b): V(t) = c0 + t (c1 + t (c2 + t c3)) */
@@ -464,6 +487,20 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
     }
     d[m].x = ex;
     d[m].y = ey;
+    /* Cuántos quedan depende de la vista; lo que cuesta el trazado, no (ku_lineas): cuenta siempre lo que sube y baja la curva, no sus vértices.
+     * Si va siempre hacia el mismo lado, es lo mismo. */
+    if (vista && vista->fila1 > vista->fila0 && (ver || !ky.dir || (vista->ctm.b != 0.0 && !(vista->ctm.d == 0.0 && kx.dir)))) {
+        const bp_mat *w = &vista->ctm;
+        const double de[4] = {BP_AFIN(w->b, x0, w->d, y0, w->f), BP_AFIN(w->b, x1, w->d, y1, w->f), BP_AFIN(w->b, x2, w->d, y2, w->f),
+                              BP_AFIN(w->b, x3, w->d, y3, w->f)};
+        double alto = cubica_alto(vista, de), antes = bp_clampd(rev ? de[3] : de[0], vista->fila0, vista->fila1);
+        for (int i = 0; i <= m; i++) {
+            const double y = bp_clampd(BP_AFIN(w->b, d[i].x, w->d, d[i].y, w->f), vista->fila0, vista->fila1);
+            alto -= fabs(y - antes);
+            antes = y;
+        }
+        p->curvas_alto += alto;
+    }
     p->pt_len += m + 1;
     if (sella) p->sello_pts = p->pt_len;
     p->subs[p->sub_len - 1].count_closed += (uint32_t)(m + 1);
@@ -2919,6 +2956,7 @@ static void k0_barrer(const scanline_fill_task *t, int num_threads) {
 #else
 #define BP_V4G_REG "+m" /* puede no haber registro de coma flotante */
 static inline bool bp_path_caro(const bp_path *path, bp_mat m, int h) { return (void)path, (void)m, (void)h, false; }
+static inline int ku_lineas(const bp_path *path, bp_mat m, double y0, double y1, double *cupo, int nt) { return (void)path, (void)m, (void)y0, (void)y1, (void)cupo, (void)nt, 0; }
 #endif
 /* El polígono de como mucho 1,2 x 1,2 píxeles, que se pinta en un píxel: el del centro de su caja, con su área. 0: no lo es;
  * 1: lo es, o está fuera de la superficie, y no pinta nada; 2: pinta el píxel (*px, *py) con *cov. */
@@ -2949,9 +2987,22 @@ int bp_rast_un_pixel(const bp_path *path, bp_mat ctm, int w, int h, int *px, int
     return *px >= 0 && *px < w && *py >= 0 && *py < h && *cov > 1e-6f ? 2 : 1;
 }
 
+bool bp_rast_caro(const bp_path *path, bp_mat ctm, int w, int h) { return h <= 65535 && w <= (1 << 26) && bp_path_caro(path, ctm, h); }
+
+int bp_rast_lineas(const bp_path *path, bp_mat ctm, bool even_odd, double y0, double y1, int num_threads) {
+    return even_odd ? 0 : ku_lineas(path, ctm, y0, y1, &bp_cupo.densos, num_threads);
+}
+
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    bp_rast_fill_path_fino(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, 0, num_threads);
+}
+
+void bp_rast_fill_path_fino(const bp_path *path, bp_mat ctm, bool even_odd,
+                            float r, float g, float b, float a, bp_blend_mode bm,
+                            const uint8_t *clip_mask, bp_surface *surf, int lineas, int num_threads) {
+    (void)lineas;
     if (!path || path->sub_len == 0 || !surf || !surf->rgba ||
         surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
         return;
@@ -2969,7 +3020,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
 
 #ifdef KRIPTA_KR_LS
     /* Los paths caros: KR, la barrida de K0 sin ordenar los cortes. */
-    if (kr_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads)) {
+    if (kr_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, lineas, num_threads)) {
         return;
     }
 #endif

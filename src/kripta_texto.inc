@@ -70,8 +70,8 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
         }
     }
     if (!objeto && rellena && gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
-        bp_paint_fill(doc, rel->arena, rel->rc, rel->fc, rel->resources, gs, ruta, false, rel->base_ctm, surf,
-                      rel->num_threads, depth);
+        bp_paint_fill_fino(doc, rel->arena, rel->rc, rel->fc, rel->resources, gs, ruta, false, rel->base_ctm, surf,
+                      0, rel->num_threads, depth);
         rellena = false;
         if (!traza) return;
     }
@@ -109,7 +109,7 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
         if (rellena && traza) {
             bp_relleno_trazo(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, false, rel->base_ctm, surf, nt, depth);
         } else if (rellena) {
-            bp_paint_fill(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, false, rel->base_ctm, surf, nt, depth);
+            bp_paint_fill_fino(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, false, rel->base_ctm, surf, 0, nt, depth);
         } else {
             bp_trazo_color(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, &rel->base_ctm, surf, nt, depth);
         }

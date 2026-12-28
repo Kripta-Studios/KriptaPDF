@@ -43,6 +43,10 @@
 #define BP_KO_RECURSOS 32          /* los que se miran cada vez que se pinta un formulario en un knockout, por si su alfa ya es su forma */
 #define BP_PATRON_MAX_RECURSOS 128 /* de una celda de patrón, con los de lo que lleva dentro */
 
+/* Intervalos que pueden marcar los rellenos muy densos de una página con más líneas por fila que las de siempre (ku_lineas). La prueba lo
+ * cambia; el motor, nunca. */
+static double bp_densos_pagina = 17179869184.0;
+
 /* Presupuesto de la página de wpx x hpx píxeles: BP_GRUPO_PINTURA_PAGINA veces sus píxeles, al menos
  * BP_GRUPO_PINTURA_MIN. */
 static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
@@ -53,6 +57,7 @@ static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
     bp_cupo.smask_tope = tope > BP_SMASK_PINTURA_MIN ? tope : BP_SMASK_PINTURA_MIN;
     bp_cupo.smask = 0;
     bp_cupo.guiones = 0.0;
+    bp_cupo.densos = bp_densos_pagina;
     do bp_cupo.pagina = __atomic_add_fetch(&doc->grupos_pagina, 1u, __ATOMIC_RELAXED);
     while (bp_cupo.pagina == 0u);
 }
@@ -511,7 +516,7 @@ typedef struct bp_ko_gasto {
 } bp_ko_gasto;
 /* No van, a propósito: los object streams (dec_objstm), que se pagan una vez; grupos, heredados, formas y
  * smask, que lleva bp_ko_cupos; y bp_cupo.trabajo, que no tiene tope. Con una cuenta más, decidir aquí si se gasta dos veces. */
-_Static_assert(sizeof(void *) != 8 || sizeof(long) != 8 || (sizeof(bp_cupo_pagina) == 104 && sizeof(bp_cuenta) == 128), "¿la repone bp_ko_gasto?");
+_Static_assert(sizeof(void *) != 8 || sizeof(long) != 8 || (sizeof(bp_cupo_pagina) == 112 && sizeof(bp_cuenta) == 128), "¿la repone bp_ko_gasto?");
 static bp_ko_gasto bp_ko_gastado(bp_doc *doc) {
     const bp_cuenta *const c = bp_cuenta_de(doc);
     return (bp_ko_gasto){bp_cupo.inl, bp_cupo.patrones, bp_rt_cupo.pintura, bp_cupo.guiones, bp_form_trabajo, bp_form_hojas, bp_form_n_repetidos,

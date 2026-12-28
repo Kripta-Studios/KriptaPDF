@@ -177,36 +177,36 @@ if(PROJECT_IS_TOP_LEVEL)
             humo cadenas comentarios extgstate herencia tipo4_formas contornos trayectos relleno_caro fondo jpeg_cmyk
             jpeg_fin texto_patron texto_trazado patrones patrones_torre patron_curvas numeros ingletes guiones
             estandar grupos formularios reduccion medidas_pagina recortes contenido_grande recortes_curvos funciones
-            funcion_entradas objstm objstm_parte ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas herencia_formulario
-            color_inicial tintas_imagen recortes_varios recortes_pisos jbig2 jpx documentos fuentes mascara_fina
-            mascara_filas origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas remates
-            rectas_sueltas plano trazos_a_tope trazos_remates patron_moldes patron_fino tramas tramas_grandes
-            trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos limites_paginas
-            jpx_tintas jbig2_pdf espacios_defecto tinta_none espacio_lab sombreado_funcion jpeg_espacios matte
-            imagen_linea filtro_desconocido capas_recorte texturas_al_acabar type3_patron relleno_trazo caja_sin_area
-            cff_predefinidos codigo_sin_nombre tounicode_identidad jpeg_progresivo clave_color jpeg_cortado
-            lienzo_fuera trazo_un_objeto sombreado_caja imagen_ampliada imagen_azar imagen_enorme imagen_recorte
-            tope_imagenes mallas5 mallas_muchas pila_honda grupos_recursos limites_estado limites_repetidos recorte_sombreado
-            horizonte programas_fuente type3_faltas cmap_incrustado cmap_predefinido texto_modos texto_diminuto
-            trazo_fino_alfa trazo_vuelta trazos_ejes guiones_finos patron_fundido patron_rejilla capas_estado
-            anot_banderas anot_dibujadas tipo4_hondo mallas_banderas perfil_icc devicen_tintas estructura fax_eol
-            muestras_filtro imagen_nitida imagen_tramas topes_norma borde_caja recorte_suave letras_opuestas
-            hostil_costes sin_memoria recorte_hilos guiones_anchos imagen_filas juntas_oblicuas hoja_directa
-            contenido_solapado envoltorios trazo_tramos memoria_por_uso mosaico_repetido imagen_sumas recorte_repetido
-            mascara_niveles imagen_giradas recortes_lienzo imagen_lista pocas_cajas avisos_contenido instrucciones_ttf
-            imagen_bits imagen_fina imagen_raya perfil_icc_muchos imagen_capa mosaico_franjas lote_superficie
-            trazos_formulario recorte_grande mosaicos_memoria color_tabla mascara_bits mascara_adelantada
-            degradado_recorte cid_sin_memoria numeros_salteados grupo_imagenes lienzo_hijo trazos_tramos imagen_area
-            imagen_una_vez jbig2_guardados formularios_pagina recorte_omitido knockout_opaco formulario_suelto
-            patron_una_celda ramas_repetidas color_heredado memoria_estrenada capas_formulario pinturas_pequenas
-            recorte_tandas listas_releidas recorte_capas pila_sin_memoria texto_fuentes campos_sin_apariencia
-            imagen_sobra flujos_sin_fin paginas_grandes recorte_nulo jpeg_por_filas imagen_bits_lista imagen_celdas
-            lienzo_reabierto activar_sin_memoria numeros_menos trazo_patron_memoria perfil_sin_memoria
-            formularios_llenan mascara_releida trazos_lista tope_virtual recorte_fino coma_decimal dibujo_sin_memoria
-            cerrar_a_la_vez capas_cadena fichero_cortado mapa_sin_memoria capas_texto holgura_grupos mascara_foto
-            copias_mascara lienzo_menudo grupo_primero aparte_mascara xref_cadena jpeg_barridos combinados jpx_ordenes
-            paginas_crecen grupo_vacio grupos_presupuesto imagen_repetida perfil_icc_parte imagen_cuatro_bits
-            knockout_anidado)
+            funcion_entradas objstm objstm_parte ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
+            herencia_formulario color_inicial tintas_imagen recortes_varios recortes_pisos jbig2 jpx documentos
+            fuentes mascara_fina mascara_filas origen_sombreado mascara_imagen trazo_deformado cmyk cal
+            guiones_esquinas remates rectas_sueltas plano trazos_a_tope trazos_remates patron_moldes patron_fino
+            tramas tramas_grandes trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos
+            limites_paginas jpx_tintas jbig2_pdf espacios_defecto tinta_none espacio_lab sombreado_funcion
+            jpeg_espacios matte imagen_linea filtro_desconocido capas_recorte texturas_al_acabar type3_patron
+            relleno_trazo caja_sin_area cff_predefinidos codigo_sin_nombre tounicode_identidad jpeg_progresivo
+            clave_color jpeg_cortado lienzo_fuera trazo_un_objeto sombreado_caja imagen_ampliada imagen_azar
+            imagen_enorme imagen_recorte tope_imagenes mallas5 mallas_muchas pila_honda grupos_recursos limites_estado
+            limites_repetidos recorte_sombreado horizonte programas_fuente type3_faltas cmap_incrustado
+            cmap_predefinido texto_modos texto_diminuto trazo_fino_alfa trazo_vuelta trazos_ejes guiones_finos
+            patron_fundido patron_rejilla capas_estado anot_banderas anot_dibujadas tipo4_hondo mallas_banderas
+            perfil_icc devicen_tintas estructura fax_eol muestras_filtro imagen_nitida imagen_tramas topes_norma
+            borde_caja recorte_suave letras_opuestas hostil_costes sin_memoria recorte_hilos guiones_anchos
+            imagen_filas juntas_oblicuas hoja_directa contenido_solapado envoltorios trazo_tramos memoria_por_uso
+            mosaico_repetido imagen_sumas recorte_repetido mascara_niveles imagen_giradas recortes_lienzo imagen_lista
+            pocas_cajas avisos_contenido instrucciones_ttf imagen_bits imagen_fina imagen_raya perfil_icc_muchos
+            imagen_capa mosaico_franjas lote_superficie trazos_formulario recorte_grande mosaicos_memoria color_tabla
+            mascara_bits mascara_adelantada degradado_recorte cid_sin_memoria numeros_salteados grupo_imagenes
+            lienzo_hijo trazos_tramos imagen_area imagen_una_vez jbig2_guardados formularios_pagina recorte_omitido
+            knockout_opaco formulario_suelto patron_una_celda ramas_repetidas color_heredado memoria_estrenada
+            capas_formulario pinturas_pequenas recorte_tandas listas_releidas recorte_capas pila_sin_memoria
+            texto_fuentes campos_sin_apariencia imagen_sobra flujos_sin_fin paginas_grandes recorte_nulo
+            jpeg_por_filas imagen_bits_lista imagen_celdas lienzo_reabierto activar_sin_memoria numeros_menos
+            trazo_patron_memoria perfil_sin_memoria formularios_llenan mascara_releida trazos_lista tope_virtual
+            recorte_fino coma_decimal dibujo_sin_memoria cerrar_a_la_vez capas_cadena fichero_cortado mapa_sin_memoria
+            capas_texto holgura_grupos mascara_foto copias_mascara lienzo_menudo grupo_primero aparte_mascara
+            xref_cadena jpeg_barridos combinados jpx_ordenes paginas_crecen grupo_vacio grupos_presupuesto
+            imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado)
         kripta_prueba(${nombre})
     endforeach()
     set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal
@@ -251,6 +251,7 @@ if(PROJECT_IS_TOP_LEVEL)
     kripta_prueba(recorte_rectangular FUENTE_PRIVADA)
     kripta_prueba(recorte_coberturas FUENTE_PRIVADA)
     kripta_prueba(relleno_union FUENTE_PRIVADA)
+    kripta_prueba(rellenos_densos FUENTE_PRIVADA)
     kripta_prueba(punto_actual_oculto FUENTE_PRIVADA)
     kripta_prueba(mosaico_desmedido)
     if(WIN32)

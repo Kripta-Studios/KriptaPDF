@@ -46,7 +46,7 @@
 #define KR_BLQ 256                /* parejas por bloque (múltiplo de 16) */
 #define KR_TROZO 32768            /* tramos del path por trozo (más si pasaran de KR_TROZOS_MAX trozos) */
 #define KR_TROZOS_MAX 256
-#define KR_CLASES 20              /* clases de altura de las parejas: potencias de dos de subfilas */
+#define KR_CLASES 23              /* clases de altura de las parejas: potencias de dos de subfilas */
 #define KR_CASILLAS_LOG2 6        /* tope de la cuadrícula de cada cubo: 64 x 64 casillas */
 #define KR_NSUB BP_K0_SUBFILAS
 #define KR_PASO (1.0 / KR_NSUB)
@@ -60,6 +60,7 @@
 /* Path caro para K0: la suma de las alturas de sus aristas, recortadas a las h filas, da una media de al menos
  * KRIPTA_KR_MIN_ACT aristas activas por fila. Solo mira el coste, nunca la forma. Sale en cuanto lo alcanza. */
 static bool bp_path_caro(const bp_path *path, bp_mat m, int h) {
+    if (h > 0 && path->caro) return true;
     if (h <= 0 || path->pt_len < KRIPTA_KR_MIN_ACT) return false;
     const double lim = (double)KRIPTA_KR_MIN_ACT * (double)h, fh = (double)h;
     double suma = 0.0;
@@ -134,7 +135,9 @@ typedef struct kr_ctx {
     int nblq, fin[KR_TIPOS];      /* fin: primer bloque tras los de cada tipo */
     int npar[KR_TIPOS];
     int *izq;                     /* vueltas a la izquierda, por subfila */
-    bool es_union;                /* las parejas son bandas de kripta_relleno_union.inc */
+    bool es_union;                /* las parejas son bandas de kripta_relleno_union.inc... */
+    int nsub;                     /* ... con estas subfilas por fila... */
+    double paso;                  /* ... a esta distancia, en píxeles */
     int *desfases;                /* unión: diferencia de subfila inicial de los dos lados de una banda */
     struct ku_resto *resto;       /* unión: lo que no son bandas, ya en tiras; o NULL */
     int y0, y1;                   /* filas que toca el path */
@@ -277,7 +280,6 @@ static inline int kr_hilbert(int lado, int x, int y) {
 
 static inline int kr_casilla(const kr_ctx *c, const kr_par *p) {
     const int q = c->cas0[kr_cubo(c, p)], lado = 1 << (q & 15);
-    if (c->es_union && p->desfase) return q >> 4;
     const float dt = p->tb - p->ta, xa1 = p->xa + p->da * dt, xb1 = p->xb + p->db * dt;
     const float x0 = p->xa < p->xb ? p->xa : p->xb, x1 = xa1 < xb1 ? xa1 : xb1;
     int i = (int)(x0 * c->por_ws * (float)lado), j = (int)(x1 * c->por_ws * (float)lado);
@@ -490,10 +492,9 @@ KR_V3 static inline __attribute__((always_inline)) void kr_cortes_avx2_(KR_PARAM
 }
 KR_NUCLEO(KR_V3, kr_cortes_avx2)
 
-/* Las muestras marcadas en cada uno de los w píxeles, de np octetos (16 por lo menos), en las nsub subfilas (16 como mucho), para la
- * unión de intervalos (kripta_relleno_union.inc). */
-static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, uint16_t *cnt) {
-    memset(cnt, 0, (size_t)w * sizeof(*cnt));
+/* Suma en cnt las muestras marcadas en cada uno de los w píxeles, de np octetos (16 por lo menos), en nsub subfilas, para la unión
+ * de intervalos (kripta_relleno_union.inc). */
+static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, uint32_t *cnt) {
     for (int s = 0; s < nsub; s++) {
         const uint8_t *q = d + (size_t)s * salto;
         for (int x = 0; x < w; x++, q += np) {
@@ -503,15 +504,15 @@ static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, u
                 memcpy(&mask, q + i, sizeof(mask));
                 sum += (unsigned)__builtin_popcountll(mask);
             }
-            cnt[x] += (uint16_t)sum;
+            cnt[x] += sum;
         }
     }
 }
-BP_X86_VERSION_512(void, ku_contar, (const uint8_t *d, size_t salto, int w, int np, int nsub, uint16_t *cnt), (d, salto, w, np, nsub, cnt))
+BP_X86_VERSION_512(void, ku_contar, (const uint8_t *d, size_t salto, int w, int np, int nsub, uint32_t *cnt), (d, salto, w, np, nsub, cnt))
 
 #else
 /* Lo mismo que en x86-64, 16 octetos de una vez. */
-static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, uint16_t *cnt) {
+static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, uint32_t *cnt) {
     for (int x = 0; x < w; x++, d += np) {
         unsigned sum = 0;
         for (int s = 0; s < nsub; s++) {
@@ -520,7 +521,7 @@ static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, u
             for (int i = 16; i < np; i += 16) v = vaddq_u8(v, vcntq_u8(vld1q_u8(q + i)));
             sum += vaddlvq_u8(v);
         }
-        cnt[x] = (uint16_t)sum;
+        cnt[x] += sum;
     }
 }
 
@@ -830,8 +831,8 @@ static bool kr_barrer(kr_ctx c, const bp_path *path, bp_mat ctm, bool even_odd, 
 }
 
 static bool kr_rellenar(const bp_path *path, bp_mat ctm, bool even_odd, float r, float g, float b, float a,
-                        bp_blend_mode bm, const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
-    const kr_ctx c = {.surf = surf, .clip = clip_mask, .r = r, .g = g, .b = b, .a = a, .bm = bm};
+                        bp_blend_mode bm, const uint8_t *clip_mask, bp_surface *surf, int subfilas, int num_threads) {
+    const kr_ctx c = {.surf = surf, .clip = clip_mask, .r = r, .g = g, .b = b, .a = a, .bm = bm, .nsub = subfilas};
     return kr_barrer(c, path, ctm, even_odd, surf->w, surf->h, 0, surf->h, num_threads);
 }
 

@@ -3,30 +3,40 @@
  *
  * Si cada lazo corta las subfilas en un intervalo y todos tienen el mismo sentido, la cuenta de
  * vueltas solo se anula fuera de su unión. Basta un bit por muestra, y marcar un intervalo cuesta casi
- * lo mismo con cualquier resolución. Por eso lleva más muestras que KR: KU_NSUB subfilas y hasta
- * 1 << KU_LS subcolumnas. Un trazado denso de trazos mucho más finos que un píxel las necesita, porque
- * el error de cada cobertura baja con el número de muestras. El color y el alfa se aplican una vez.
+ * lo mismo con cualquier resolución si es estrecho. Por eso lleva más muestras que KR: hasta KU_NSUB_MAX
+ * subfilas y hasta 1 << KU_LS subcolumnas. Un trazado denso de trazos mucho más finos que un píxel las
+ * necesita, porque el error de cada cobertura baja con el número de muestras. El color y el alfa se aplican una vez.
+ *
+ * Subfilas. Son KU_NSUB_MIN, o más si las pide quien pinta (bp_rast_lineas): las que quepan en lo que le queda a la página, hasta
+ * KU_NSUB_MAX, si a la página entera la cruzan tantas aristas por fila como pide un trazado caro. Solo cuentan las aristas, nunca la forma. Todas
+ * las figuras llevan las mismas muestras: una contenida en otra no añade ninguna. Una ventana lleva las mismas subfilas que la página. Una
+ * fila se hace por tiras de KU_TIRA, y la memoria no depende de cuántas sean.
  *
  * Precisión. La de KR: los lados de una banda conservan su orden salvo por el redondeo de los dos
  * cortes, y un intervalo que sale invertido mide menos que una subcolumna. Se da por vacío.
  *
  * Ventanas. Las hipótesis y el ancho medio se miran en todo el trazado, también en lo que no se ve, y cada banda
  * se recorta a la superficie al ponerla. Así se elige lo mismo con la página entera que con cualquier ventana.
- * Quedan dos límites conocidos: a más de 2048 px de ancho hay menos subcolumnas (KU_CELDAS_MAX), y si un trazado es
- * caro (bp_path_caro) se decide con las filas que se ven.
+ * Quedan tres límites conocidos: a más de 2048 px de ancho hay menos subcolumnas (KU_CELDAS_MAX), si un trazado sin más
+ * subfilas es caro (bp_path_caro) se decide con las filas que se ven, y si llega ya sin los rectángulos que no se ven, o con sus
+ * curvas resumidas fuera de la vista, lo demás se decide con lo que queda. Para las subfilas esos rectángulos sí cuentan.
  *
  * Hasta comprobar las hipótesis de todos los lazos y reservar la memoria no se pinta nada. En
  * cualquier otro caso (también par-impar y recortes) se conserva la rejilla de vueltas. */
 
-#define KU_NSUB 8                 /* subfilas por fila */
-#define KU_PASO (1.0 / KU_NSUB)
+#define KU_NSUB_MIN 8             /* subfilas por fila, siempre una potencia de dos */
+#define KU_NSUB_MAX 64
+#define KU_TIRA 8                 /* las que se marcan y se cuentan de una vez */
+#define KU_SUELTOS 16             /* puntos que ha de tener, sin contar rectángulos, para llevar más: los de un atajo de `f` */
 #define KU_LS 10                  /* log2 de las subcolumnas por píxel, menos si la superficie es ancha */
 #define KU_LEJOS (1 << 27)        /* subfila más lejana de la superficie que se cuenta */
 #define KU_CELDAS_MAX (1 << 21)   /* ancho << ls: el redondeo de un corte no pasa de media subcolumna */
 #define KU_NADA 1e-7              /* px: ancho que solo puede ser redondeo */
 #define KU_PARTES 5               /* trozos, como mucho, de una banda recortada por la izquierda y por la derecha */
 #define KU_MEDIA 16.0             /* subcolumnas por intervalo, de media, que bastan: con más se baja hasta KRIPTA_KR_LS */
-_Static_assert(KU_NSUB << KU_LS <= UINT16_MAX, "la cuenta de un píxel no cabe");
+#define KU_CUENTA_MAX (1 << 15)   /* muestras de un píxel al pintarlo: kr_pintar_fila las lleva en 16 bits */
+_Static_assert(KU_CUENTA_MAX >> KU_LS >= 1, "la cuenta de un píxel no cabe");
+_Static_assert(KU_NSUB_MIN % KU_TIRA == 0, "una fila son tiras enteras");
 
 typedef struct ku_vertice {
     bp_pt pt;
@@ -50,7 +60,7 @@ typedef struct ku_ctx {
     ku_tarea *t;
 } ku_ctx;
 
-static inline double ku_x(const kr_arista *e, int t) { return kr_x_paso(e, t, KU_PASO); }
+static inline double ku_x(const kr_ctx *c, const kr_arista *e, int t) { return kr_x_paso(e, t, c->paso); }
 
 /* La arista se evalúa siempre desde su propia primera subfila, también cuando se comparte entre bandas. */
 static bool ku_lado(const ku_vertice *a, const ku_vertice *b, kr_arista *e) {
@@ -63,7 +73,7 @@ static bool ku_lado(const ku_vertice *a, const ku_vertice *b, kr_arista *e) {
 
 /* En la subfila t la arista cae a la izquierda de la superficie (-1), dentro (0) o a la derecha (1). */
 static inline int ku_lugar(const kr_ctx *c, const kr_arista *e, int t) {
-    const double x = ku_x(e, t);
+    const double x = ku_x(c, e, t);
     return x < 0.0 ? -1 : x > (double)c->w;
 }
 
@@ -90,8 +100,8 @@ static int ku_poner_lado(const kr_ctx *c, const kr_arista *e, int t, int l, floa
     }
     int u = e->u > 0 ? e->u : 0;
     if (u < t && ku_lugar(c, e, u)) u = t;
-    *x = (float)(kr_fijo(ku_x(e, u) * S) + 0.5);
-    if (e->v - u > 1) *d = (float)kr_fijo(e->dx * (KU_PASO * S));
+    *x = (float)(kr_fijo(ku_x(c, e, u) * S) + 0.5);
+    if (e->v - u > 1) *d = (float)kr_fijo(e->dx * (c->paso * S));
     return u;
 }
 
@@ -118,7 +128,7 @@ static void ku_poner(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const kr_arista
 /* Dos rectas solo pueden intercambiar el orden en la banda si tienen distinto orden en sus dos extremos.
  * El redondeo de los cortes de una banda muy estrecha se ve después, al marcar sus muestras. */
 static bool ku_banda(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const kr_arista *e, const kr_arista *f, int u, int v) {
-    const double d0 = ku_x(f, u) - ku_x(e, u), d1 = ku_x(f, v - 1) - ku_x(e, v - 1);
+    const double d0 = ku_x(c, f, u) - ku_x(c, e, u), d1 = ku_x(c, f, v - 1) - ku_x(c, e, v - 1);
     /* Los lados que se tocan se separan o se cruzan según el redondeo, que cambia con la ventana. Una banda tan
      * estrecha no tapa ninguna muestra. */
     if (fabs(d0) < KU_NADA && fabs(d1) < KU_NADA) return true;
@@ -201,7 +211,7 @@ static bool ku_contorno(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const bp_pt 
                     t->dispares = antes.dispares;
                     tr->n = pares;
                     if (!ku_apartar(&t->resto, pila + j, k - j)) return false;
-                } else if (ku_gordo(pila + j, k - j, (t->area - antes.area) * KU_PASO, (double)(t->cortes - antes.cortes) * KU_PASO)) {
+                } else if (ku_gordo(pila + j, k - j, (t->area - antes.area) * c->paso, (double)(t->cortes - antes.cortes) * c->paso)) {
                     ku_apartar(&t->gordos, pila + j, k - j);
                     for (int i = pares; i < tr->n; i++) tr->p[i].gorda = 1;
                     t->ngordas += tr->n - pares;
@@ -214,7 +224,7 @@ static bool ku_contorno(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const bp_pt 
             }
         } else {
             if (i == n) return false;
-            pila[k] = (ku_vertice){q, kr_acotar(ceil(KU_NSUB * q.y - 0.5), -KU_LEJOS, KU_LEJOS), mapa[h]};
+            pila[k] = (ku_vertice){q, kr_acotar(ceil((double)c->nsub * q.y - 0.5), -KU_LEJOS, KU_LEJOS), mapa[h]};
             mapa[h] = ++k;
         }
     }
@@ -295,14 +305,16 @@ static inline void ku_marcar_resto(const ku_resto *r, int t, uint8_t *q) {
     for (int k = r->ini[t]; k < r->ini[t + 1]; k++) ku_marcar(q, r->tiras[k].a, r->tiras[k].b);
 }
 
-/* Los intervalos de un bloque sin desfases en KU_JUNTAS subfilas. Primero sus máscaras y su sitio, en una
+/* Los intervalos de un bloque en KU_JUNTAS subfilas. Primero sus máscaras y su sitio, en una
  * pasada vectorial; luego las marcas. Las de parejas vecinas suelen caer unas encima de otras: van a saltos
  * por el bloque y alternan las subfilas, para no esperar a la escritura anterior.
+ * mas: los desfases de sus parejas, o NULL si no los hay.
  * todas: todas las parejas están activas. Las de relleno del bloque miden cero. */
 #define KU_JUNTAS 4
 #define KU_TANDAS 32
 typedef struct ku_corte { uint32_t pos, m; } ku_corte;      /* juntos: se leen de una vez */
-BP_X86_INTEGRAR static inline void ku_cortar(const kr_bloque *restrict b, uint8_t *restrict d, size_t salto, int t, bool todas) {
+static inline __attribute__((always_inline)) void ku_cortar(const kr_bloque *restrict b, const int *restrict mas,
+                                                            uint8_t *restrict d, size_t salto, int t, bool todas) {
     enum { CORTO = 25 };              /* con el desplazamiento dentro del octeto, cabe en 32 bits */
     const uint32_t largo = 1u << 31;  /* m y pos llevan entonces la longitud y la primera muestra */
     ku_corte v[KU_JUNTAS][KR_BLQ];
@@ -312,7 +324,9 @@ BP_X86_INTEGRAR static inline void ku_cortar(const kr_bloque *restrict b, uint8_
         ku_corte *restrict vs = v[s];
         for (int i = 0; i < KR_BLQ; i++) {
             const float dt = ts - b->ta[i];
-            float xa = BP_MASF(dt, b->da[i], b->xa[i]), xb = BP_MASF(dt, b->db[i], b->xb[i]);
+            const int da = mas ? mas[i] : 0;
+            const float sa = mas ? dt + (float)(da > 0 ? da : 0) : dt, sb = mas ? dt + (float)(da < 0 ? -da : 0) : dt;
+            float xa = BP_MASF(sa, b->da[i], b->xa[i]), xb = BP_MASF(sb, b->db[i], b->xb[i]);
             if (!todas) {
                 const bool activa = (dt >= 0.0f) & (ts < b->tb[i]);
                 xa = activa ? xa : 0.0f;
@@ -348,54 +362,52 @@ BP_X86_INTEGRAR static inline void ku_cortar(const kr_bloque *restrict b, uint8_
             }
 }
 static void ku_bloque(const kr_bloque *b, uint8_t *d, size_t salto, int t, bool todas) {
-    for (int s = 0; s < KU_NSUB; s += KU_JUNTAS)
-        if (todas) ku_cortar(b, d + (size_t)s * salto, salto, t + s, true);
-        else ku_cortar(b, d + (size_t)s * salto, salto, t + s, false);
+    for (int s = 0; s < KU_TIRA; s += KU_JUNTAS)
+        if (todas) ku_cortar(b, NULL, d + (size_t)s * salto, salto, t + s, true);
+        else ku_cortar(b, NULL, d + (size_t)s * salto, salto, t + s, false);
 }
 BP_X86_VERSION_512(void, ku_bloque, (const kr_bloque *b, uint8_t *d, size_t salto, int t, bool todas), (b, d, salto, t, todas))
+static void ku_bloque_mas(const kr_bloque *b, const int *mas, uint8_t *d, size_t salto, int t) {
+    for (int s = 0; s < KU_TIRA; s += KU_JUNTAS) ku_cortar(b, mas, d + (size_t)s * salto, salto, t + s, false);
+}
+BP_X86_VERSION_512(void, ku_bloque_mas, (const kr_bloque *b, const int *mas, uint8_t *d, size_t salto, int t), (b, mas, d, salto, t))
 
 /* Octetos de una subfila, con una palabra de guarda. */
 static inline size_t ku_salto(const kr_ctx *c) { return (size_t)c->ws / 8 + 8; }
 
-static void ku_fila(const kr_ctx *c, int y, uint8_t *d, uint16_t *cnt) {
-    const int t0 = y * KU_NSUB, np = 1 << (c->ls - 3);
+/* Suma en cnt lo marcado en las KU_TIRA subfilas que empiezan en t0. */
+static void ku_tira_contar(const kr_ctx *c, int t0, uint8_t *d, uint32_t *cnt) {
+    const int np = 1 << (c->ls - 3);
     const size_t salto = ku_salto(c);
-    memset(d, 0, salto * KU_NSUB);
+    memset(d, 0, salto * KU_TIRA);
     for (int j = 0; j < c->nblq; j++) {
         const kr_tramo *m = &c->tm[j];
-        if (t0 >= m->hi || t0 + KU_NSUB <= m->lo) continue;
+        if (t0 >= m->hi || t0 + KU_TIRA <= m->lo) continue;
         const kr_bloque *b = &c->blq[j];
         if (m->tipo == KR_DOS) {
-            BP_X86_FN_512(ku_bloque)(b, d, salto, t0, t0 >= m->lo2 && t0 + KU_NSUB <= m->hi2);
+            BP_X86_FN_512(ku_bloque)(b, d, salto, t0, t0 >= m->lo2 && t0 + KU_TIRA <= m->hi2);
         } else {
-            const int n = kr_llenas(c, j, m->tipo);
-            const int *dt = c->desfases + (j - c->fin[KR_DOS]) * KR_BLQ;
-            for (int s = 0; s < KU_NSUB; s++) {
-                const float ts = (float)(t0 + s);
-                uint8_t *q = d + (size_t)s * salto;
-                for (int i = 0; i < n; i++) {
-                    if (ts < b->ta[i] || ts >= b->tb[i]) continue;
-                    const float t = ts - b->ta[i];
-                    const float sa = t + (float)(dt[i] > 0 ? dt[i] : 0), sb = t + (float)(dt[i] < 0 ? -dt[i] : 0);
-                    const int a = (int)BP_MASF(sa, b->da[i], b->xa[i]), z = (int)BP_MASF(sb, b->db[i], b->xb[i]);
-                    ku_marcar(q, (uint32_t)a, (uint32_t)z);
-                }
-            }
+            BP_X86_FN_512(ku_bloque_mas)(b, c->desfases + (j - c->fin[KR_DOS]) * KR_BLQ, d, salto, t0);
         }
     }
-    for (int s = 0; c->resto && s < KU_NSUB; s++) ku_marcar_resto(c->resto, t0 + s, d + (size_t)s * salto);
-    BP_X86_FN_512(ku_contar)(d, salto, c->w, np, KU_NSUB, cnt);
-    kr_pintar_fila(c, cnt, KU_NSUB, y);
+    for (int s = 0; c->resto && s < KU_TIRA; s++) ku_marcar_resto(c->resto, t0 + s, d + (size_t)s * salto);
+    BP_X86_FN_512(ku_contar)(d, salto, c->w, np, KU_TIRA, cnt);
 }
 
 static void ku_obrero(void *arg, int k) {
     kr_ctx *c = (kr_ctx *)arg;
     uint8_t *d = (uint8_t *)(c->mem + (size_t)k * c->tam);
-    uint16_t *cnt = (uint16_t *)(void *)(d + ku_salto(c) * KU_NSUB);
+    uint32_t *cnt = (uint32_t *)(void *)(d + ku_salto(c) * KU_TIRA);
+    uint16_t *pix = (uint16_t *)(void *)(cnt + c->w);
+    int baja = 0;
+    while (c->nsub << c->ls >> baja > KU_CUENTA_MAX) baja++;
     for (;;) {
         const int y = atomic_fetch_add_explicit(&c->fila, 1, memory_order_relaxed);
         if (y >= c->y1) return;
-        ku_fila(c, y, d, cnt);
+        memset(cnt, 0, (size_t)c->w * sizeof(*cnt));
+        for (int s = 0; s < c->nsub; s += KU_TIRA) ku_tira_contar(c, y * c->nsub + s, d, cnt);
+        for (int x = 0; x < c->w; x++) pix[x] = (uint16_t)(cnt[x] >> baja);
+        kr_pintar_fila(c, pix, c->nsub >> baja, y);
     }
 }
 
@@ -461,10 +473,73 @@ static int ku_giro_de(const bp_path *path, int nt) {
     return (area > 0.0) - (area < 0.0);
 }
 
+/* Lo que cuesta un trazado en la página entera, se vea lo que se vea: la suma de las alturas de sus aristas entre las filas y0 e y1, que
+ * son las de la página. sueltos: los puntos de los subtrayectos que no son rectángulos de ejes, hasta pasar de KU_SUELTOS. */
+typedef struct ku_coste { const bp_path *path; bp_mat m; double y0, y1; int trozos; double alto[KR_TROZOS_MAX]; int sueltos[KR_TROZOS_MAX]; } ku_coste;
+/* ¿Es un rectángulo de ejes? Lo son todos los que el intérprete puede dejar fuera. */
+static bool ku_caja(const bp_pt *p, int n) {
+    if (n > KU_SUELTOS) return false;
+    for (int j = 0; j < n; j++) {
+        const bp_pt *q = &p[j + 1 == n ? 0 : j + 1];
+        if (!(fabs(q->x - p[j].x) < 1e-9 || fabs(q->y - p[j].y) < 1e-9)) return false;
+    }
+    return true;
+}
+static void ku_costar(void *arg, int k) {
+    ku_coste *g = (ku_coste *)arg;
+    const bp_path *path = g->path;
+    const bp_mat m = g->m;
+    const int fin = (int)((int64_t)path->sub_len * (k + 1) / g->trozos);
+    double alto = 0.0;
+    int sueltos = 0;
+    for (int i = (int)((int64_t)path->sub_len * k / g->trozos); i < fin; i++) {
+        const int n = BP_SUB_COUNT(&path->subs[i]);
+        const bp_pt *p = path->pts + path->subs[i].start;
+        if (n < 3) continue;
+        if (sueltos <= KU_SUELTOS && !ku_caja(p, n)) sueltos += n <= KU_SUELTOS ? n : KU_SUELTOS + 1;
+        double antes = bp_clampd(BP_AFIN(m.b, p[n - 1].x, m.d, p[n - 1].y, m.f), g->y0, g->y1);
+        for (int j = 0; j < n; j++) {
+            const double y = bp_clampd(BP_AFIN(m.b, p[j].x, m.d, p[j].y, m.f), g->y0, g->y1);
+            alto += fabs(y - antes);
+            antes = y;
+        }
+    }
+    g->alto[k] = alto;
+    g->sueltos[k] = sueltos;
+}
+/* Las líneas por fila del trazado, y lo que gastan, que sale de *cupo; 0 si lleva las de siempre. Pide lo mismo que bp_path_caro, pero
+ * con la página entera, con los rectángulos que el intérprete no ha añadido porque no se ven (cajas_alto) y con lo que suben y bajan las
+ * curvas, no sus vértices (curvas_alto). Cada intervalo está entre dos aristas, y marcar uno cuesta parecido con cualquier ancho: el
+ * gasto es la mitad de la suma de las alturas, por línea.
+ * Un trazado de rectángulos, o de ellos y un polígono pequeño, lleva las de siempre: según lo que se vea de él, el intérprete puede
+ * pintarlo sin pasar por aquí. */
+#define KU_JUSTO 1e-6             /* de más o de menos: una figura regular puede caer justo en el límite, y el redondeo cambia con la ventana */
+static int ku_lineas(const bp_path *path, bp_mat m, double y0, double y1, double *cupo, int nt) {
+    ku_coste g = {.path = path, .m = m, .y0 = y0, .y1 = y1, .trozos = path->sub_len < KR_TROZOS_MAX ? path->sub_len : KR_TROZOS_MAX};
+    /* Con menos aristas que esas no llega. La curva exacta sube algo más que sus vértices, y si va resumida no se sabe cuántos tiene. */
+    const int64_t puntos = (int64_t)path->pt_len + 4 * (int64_t)path->faltan_cajas;
+    if (g.trozos <= 0 || !(y1 > y0) || (!path->resumida && puntos < (path->con_curvas ? KRIPTA_KR_MIN_ACT / 2 : KRIPTA_KR_MIN_ACT))) return 0;
+    bp_p_repartir(ku_costar, &g, g.trozos, nt);
+    double alto = path->curvas_alto + (path->faltan_cajas ? path->cajas_alto : 0.0);
+    int64_t sueltos = path->con_curvas ? KU_SUELTOS + 1 : 0; /* cuántos vértices le quedan depende de lo que se vea */
+    for (int k = 0; k < g.trozos; k++) {
+        alto += g.alto[k];
+        sueltos += g.sueltos[k];
+    }
+    if (sueltos <= KU_SUELTOS || !(alto >= (double)KRIPTA_KR_MIN_ACT * (y1 - y0) * (1.0 - KU_JUSTO))) return 0;
+    int n = KU_NSUB_MAX;
+    while (n > KU_NSUB_MIN && !(0.5 * alto * (double)n * (1.0 - KU_JUSTO) <= *cupo)) n /= 2;
+    if (n == KU_NSUB_MIN) return 0;
+    *cupo -= 0.5 * alto * (double)n;
+    return n;
+}
+
 static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
+    if (c.nsub < KU_NSUB_MIN) c.nsub = KU_NSUB_MIN;
+    c.paso = 1.0 / (double)c.nsub;
     int ls = KU_LS;
     while (c.w > KU_CELDAS_MAX >> ls) ls--;
-    kr_medidas(&c, h * KU_NSUB, ls);
+    kr_medidas(&c, h * c.nsub, ls);
     c.es_union = true;
     c.ntr = (int)((total - 1) / KR_TROZO + 1);
     if (c.ntr > KR_TROZOS_MAX) c.ntr = KR_TROZOS_MAX;
@@ -513,9 +588,10 @@ static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
     /* Si los intervalos pasan de media de un doceavo de píxel cuesta menos el barrido por diferencias,
      * que solo visita los dos extremos. */
     if (ok && area * 12.0 > (double)cortes) ok = false;
-    /* Los intervalos anchos no necesitan subcolumnas tan finas, y con menos se marcan de una vez. */
+    /* Los intervalos anchos no necesitan subcolumnas tan finas, y con menos se marcan de una vez. Con más subfilas no bajan: el
+     * ancho medio cambia en una ventana a la que el trazado llega sin los subcaminos que no se ven. */
     int menos = 0;
-    while (c.ls - menos > KRIPTA_KR_LS && area * (double)(1 << (c.ls - menos)) > (double)cortes * KU_MEDIA) menos++;
+    while (c.nsub == KU_NSUB_MIN && c.ls - menos > KRIPTA_KR_LS && area * (double)(1 << (c.ls - menos)) > (double)cortes * KU_MEDIA) menos++;
     if (ok && menos) {
         const float f = 1.0f / (float)(1 << menos);
         for (int k = 0; k < c.ntr; k++)
@@ -532,13 +608,13 @@ static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
     if (ok) {
         if (c.resto) ku_quitar_gordas(&c, tareas);
         ku_unicas(&c);
-        c.desfases = (int *)malloc(((size_t)dispares + 1) * sizeof(int));
-        ok = c.desfases && kr_ordenar(&c, KU_NSUB, nt, &mem_blq);
+        c.desfases = (int *)calloc((size_t)dispares + KR_BLQ, sizeof(int)); /* bloques enteros: los de relleno, a cero */
+        ok = c.desfases && kr_ordenar(&c, c.nsub, nt, &mem_blq);
     }
     for (int k = 0; c.tr && k < c.ntr; k++) free(c.tr[k].p);
     for (int k = 0; k < c.ntr; k++) { free(tareas[k].resto.e); free(tareas[k].gordos.e); }
     if (ok && c.resto && c.resto->t1 > c.resto->t0) {
-        const int a = c.resto->t0 / KU_NSUB, b = (c.resto->t1 + KU_NSUB - 1) / KU_NSUB;
+        const int a = c.resto->t0 / c.nsub, b = (c.resto->t1 + c.nsub - 1) / c.nsub;
         if (a < c.y0) c.y0 = a;
         if (b > c.y1) c.y1 = b;
     }
@@ -547,7 +623,7 @@ static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
     if (ok && c.y0 < c.y1) {
         if (nt > c.y1 - c.y0) nt = c.y1 - c.y0;
         atomic_init(&c.fila, c.y0);
-        c.tam = (ku_salto(&c) * KU_NSUB + ((size_t)c.w + 1) * sizeof(uint16_t) + 63) & ~(size_t)63;
+        c.tam = (ku_salto(&c) * KU_TIRA + (size_t)c.w * (sizeof(uint32_t) + sizeof(uint16_t)) + 63) & ~(size_t)63;
         c.mem = (char *)malloc((size_t)nt * c.tam);
         ok = c.mem != NULL;
         if (ok) bp_p_repartir(ku_obrero, &c, nt, nt);

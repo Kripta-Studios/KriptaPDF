@@ -4771,9 +4771,9 @@ static void bp_caja_viva(const uint8_t *m, int w, int c[4]) {
 
 #include "kripta_relleno_junta.inc"
 
-static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
-                          const bp_val *resources, const bp_gstate *gs, bp_path *path,
-                          bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth);
+static void bp_paint_fill_fino(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                               const bp_val *resources, const bp_gstate *gs, bp_path *path,
+                               bool even_odd, bp_mat base_ctm, bp_surface *surf, int lineas, int num_threads, int depth);
 
 /* El relleno de la orden en curso, si junta con el anterior. */
 static bool bp_pintar_junta(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
@@ -4790,9 +4790,9 @@ static bool bp_pintar_junta(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         float suyo[3];
         memcpy(suyo, g->fill_rgb, sizeof(suyo));
         g->ctm = bp_mat_identity();
-        bp_paint_fill(doc, arena, rc, fc, resources, g, &mas, false, base_ctm, surf, num_threads, depth);
+        bp_paint_fill_fino(doc, arena, rc, fc, resources, g, &mas, false, base_ctm, surf, 0, num_threads, depth);
         memcpy(g->fill_rgb, rgb, sizeof(rgb));
-        bp_paint_fill(doc, arena, rc, fc, resources, g, &orilla, false, base_ctm, surf, num_threads, depth);
+        bp_paint_fill_fino(doc, arena, rc, fc, resources, g, &orilla, false, base_ctm, surf, 0, num_threads, depth);
         memcpy(g->fill_rgb, suyo, sizeof(suyo));
         g->ctm = ctm;
     }
@@ -4801,9 +4801,9 @@ static bool bp_pintar_junta(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     return junta;
 }
 
-static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
-                          const bp_val *resources, const bp_gstate *gs, bp_path *path,
-                          bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
+static void bp_paint_fill_fino(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                               const bp_val *resources, const bp_gstate *gs, bp_path *path,
+                               bool even_odd, bp_mat base_ctm, bp_surface *surf, int lineas, int num_threads, int depth) {
     bp_path_asentar(path);
     if (path->pt_len <= 0) {
         /* Solo cajas que no se ven. Si en la página entera la pinta K0, que cierra el lote de recortes, aquí también se cierra; si va al
@@ -4825,7 +4825,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_ld_sin_lote(surf, depth); /* como K0 con lo que no va al lote de C1 */
         interior = bp_ld_ante_patron(surf, depth, gs, path, caja);
         if (!interior && bp_ld_mano_empezar(&mano, gs, surf, depth, caja)) {
-            bp_paint_fill(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, num_threads, depth);
+            bp_paint_fill_fino(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, lineas, num_threads, depth);
             bp_ld_mano_acabar(&mano);
             return;
         }
@@ -4838,7 +4838,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_path_init(&toda);
         bp_path_rect(&toda, 0.0, 0.0, surf->w, surf->h);
         g.ctm = bp_mat_identity();
-        bp_paint_fill(doc, arena, rc, fc, resources, &g, &toda, false, base_ctm, surf, num_threads, depth);
+        bp_paint_fill_fino(doc, arena, rc, fc, resources, &g, &toda, false, base_ctm, surf, 0, num_threads, depth);
         bp_path_free(&toda);
         return;
     }
@@ -4853,7 +4853,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         a70_reg *a70r = a70_tls;
         if (a70_try_fill(a70r, gs, path, even_odd, surf, num_threads)) return;
         a70_direct_begin(a70r);
-        bp_paint_fill(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, num_threads, depth);
+        bp_paint_fill_fino(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, lineas, num_threads, depth);
         a70_direct_end(a70r);
         return;
     }
@@ -4868,8 +4868,8 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
             int caja[4];
             bp_caja_ruta(path, gs->ctm, surf->w, surf->h, caja);
             if (!gs->smask_dict && bp_ld_mano_empezar(&mano, gs, surf, depth, caja)) { /* uno que solo sabe pintar bp_rast_fill_path */
-                bp_rast_fill_path(path, gs->ctm, even_odd, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, gs->bm,
-                                  gs->clip_mask, surf, num_threads);
+                bp_rast_fill_path_fino(path, gs->ctm, even_odd, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, gs->bm,
+                                  gs->clip_mask, surf, lineas, num_threads);
                 bp_ld_mano_acabar(&mano);
                 return;
             }
@@ -5041,9 +5041,9 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         bp_caja_poner(srgba, npx, surf->w, caja, transparente, num_threads);
         bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
-        bp_rast_fill_path(path, gs->ctm, even_odd,
+        bp_rast_fill_path_fino(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
-                          BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
+                          BP_BM_NORMAL, gs->clip_mask, &ts, lineas, num_threads);
         float *propia;
         const float *lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf, caja,
                                             num_threads, depth, &propia);
@@ -5051,10 +5051,26 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         free(propia);
         free(srgba);
     } else {
-        bp_rast_fill_path(path, gs->ctm, even_odd,
+        bp_rast_fill_path_fino(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
-                          gs->bm, gs->clip_mask, surf, num_threads);
+                          gs->bm, gs->clip_mask, surf, lineas, num_threads);
     }
+}
+
+/* Las líneas por fila de un relleno muy denso se deciden aquí, antes de nada, solo en el contenido de la página: se interpreta en orden y
+ * una vez, y los formularios, los patrones, las máscaras y el texto se guardan y se reutilizan. Con el trazado y la página enteros, se vea
+ * lo que se vea: así no dependen de los hilos, de lo guardado, de la ventana ni de las páginas anteriores. */
+static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                          const bp_val *resources, const bp_gstate *gs, bp_path *path,
+                          bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
+    int lineas = 0;
+    if (depth == 0 && gs->fill_cs != BP_CS_PATTERN && gs->fill_alpha > 1e-7f) {
+        bp_path_asentar(path);
+        lineas = bp_rast_lineas(path, gs->ctm, even_odd, bp_c1_entera[1], bp_c1_entera[3], num_threads);
+        path->caro = lineas > 0;
+    }
+    bp_paint_fill_fino(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, lineas, num_threads, depth);
+    path->caro = false; /* el mismo trazado como recorte, como siempre */
 }
 
 /* Las filas [y0, y1) de la máscara clip de un patrón: el alfa de rgba, que empieza en la fila y0, con lo que deja el recorte. En lim, la
@@ -5994,20 +6010,20 @@ static void bp_gs_hondos_liberar(bp_gs_hondos *h) {
 /* Tolerancia (BP_APLANADO_PX) y, con surf, vista de las curvas del contenido con el estado gs en la superficie surf: la de surf
  * ampliada 2 px por el antialias más lo que el trazo puede sobresalir de la ruta (media anchura por el límite de
  * inglete, o 1,5 por las puntas cuadradas). Con guiones, con todos los vértices: la longitud de lo que cae fuera mueve los guiones
- * de dentro. */
-static double bp_curva_parametros(const bp_gstate *gs, const bp_surface *surf, double px, bool *con_vista, bp_vista *v) {
+ * de dentro. Las filas de la página, solo en su contenido (depth 0): lo demás no lleva más líneas (bp_paint_fill). */
+static double bp_curva_parametros(const bp_gstate *gs, const bp_surface *surf, int depth, double px, bool *con_vista, bp_vista *v) {
     *con_vista = surf != NULL;
     if (*con_vista) {
         const double trazo = 0.5 * fabs(gs->line_width) * bp_mat_norma(gs->ctm) * fmax(gs->miter_limit, 1.5), m = 2.0 + trazo;
         *v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m, trazo, gs->dash_len > 0,
-                        bp_vt.w > 0 && gs->fill_cs == BP_CS_PATTERN};
+                        bp_vt.w > 0 && gs->fill_cs == BP_CS_PATTERN, depth ? 0.0 : bp_c1_entera[1], depth ? 0.0 : bp_c1_entera[3]};
     }
     return bp_aplanado(gs->ctm, px);
 }
 
 /* Anota en path->curvas la curva que sigue al punto actual, sin aplanarla. false si la ruta no es solo un `m` y curvas
  * por aplanar, si ya hay BP_CURVAS_MAX o si el estado ha cambiado desde la primera: va como siempre. */
-static bool bp_curva_anotar(bp_path *path, const bp_gstate *gs, const bp_surface *surf, double x1, double y1, double x2,
+static bool bp_curva_anotar(bp_path *path, const bp_gstate *gs, const bp_surface *surf, int depth, double x1, double y1, double x2,
                             double y2, double x3, double y3) {
     bp_curvas *q = path->curvas;
     if (!q || path->sub_len != 1 || path->pt_len != 1 || BP_SUB_CLOSED(&path->subs[0])) return false;
@@ -6015,7 +6031,7 @@ static bool bp_curva_anotar(bp_path *path, const bp_gstate *gs, const bp_surface
         q->n = 0;
         q->pt_len = 1;
         q->p[0] = path->pts[0];
-        q->tol = bp_curva_parametros(gs, surf, BP_APLANADO_PX, &q->con_vista, &q->vista);
+        q->tol = bp_curva_parametros(gs, surf, depth, BP_APLANADO_PX, &q->con_vista, &q->vista);
         q->ctm = gs->ctm;
         q->grosor = gs->line_width;
         q->inglete = gs->miter_limit;
@@ -6055,7 +6071,7 @@ static bool bp_curva_en_pagina(const bp_path *path, const bp_gstate *gs, const b
 
 /* Bézier del contenido (c, v, y) en la ruta, con la CTM de gs y para la superficie surf: tolerancia BP_APLANADO_PX,
  * o BP_APLANADO_PX_HOLGADO si la ruta ya tiene BP_RUTA_PUNTOS_FINOS puntos. */
-static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_surface *surf, double x1, double y1,
+static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_surface *surf, int depth, double x1, double y1,
                                 double x2, double y2, double x3, double y3) {
     if (!path->curva_fuera) path->curva_fuera = bp_curva_en_pagina(path, gs, surf, (const double[3]){x1, x2, x3}, (const double[3]){y1, y2, y3});
     if (!path->ondula) {
@@ -6063,11 +6079,11 @@ static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_sur
         const double a = m->b * path->cur_x + m->d * path->cur_y, b = m->b * x1 + m->d * y1, c = m->b * x2 + m->d * y2, d = m->b * x3 + m->d * y3;
         path->ondula = !((a <= b && b <= c && c <= d) || (a >= b && b >= c && c >= d));
     }
-    if (bp_curva_anotar(path, gs, surf, x1, y1, x2, y2, x3, y3)) return;
+    if (bp_curva_anotar(path, gs, surf, depth, x1, y1, x2, y2, x3, y3)) return;
     bool con_vista;
     bp_vista v;
     double px = path->pt_len < BP_RUTA_PUNTOS_FINOS ? BP_APLANADO_PX : BP_APLANADO_PX_HOLGADO;
-    double tol = bp_curva_parametros(gs, surf, px, &con_vista, &v);
+    double tol = bp_curva_parametros(gs, surf, depth, px, &con_vista, &v);
     bp_path_cubic(path, x1, y1, x2, y2, x3, y3, tol, con_vista ? &v : NULL);
 }
 
@@ -6330,7 +6346,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
     switch (op_code) {
     case BP_OP1('c'):
         if (n_ops >= 6) {
-            bp_contenido_cubica(path, gs, surf,
+            bp_contenido_cubica(path, gs, surf, depth,
                                 bp_op_num(ops, n_ops, n_ops - 6, 0.0),
                                 bp_op_num(ops, n_ops, n_ops - 5, 0.0),
                                 bp_op_num(ops, n_ops, n_ops - 4, 0.0),
@@ -6341,7 +6357,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
         break;
     case BP_OP1('v'):
         if (n_ops >= 4) {
-            bp_contenido_cubica(path, gs, surf,
+            bp_contenido_cubica(path, gs, surf, depth,
                                 path->cur_x, path->cur_y,
                                 bp_op_num(ops, n_ops, n_ops - 4, 0.0),
                                 bp_op_num(ops, n_ops, n_ops - 3, 0.0),
@@ -6353,7 +6369,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
         if (n_ops >= 4) {
             double x3 = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
             double y3 = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
-            bp_contenido_cubica(path, gs, surf,
+            bp_contenido_cubica(path, gs, surf, depth,
                                 bp_op_num(ops, n_ops, n_ops - 4, 0.0),
                                 bp_op_num(ops, n_ops, n_ops - 3, 0.0),
                                 x3, y3, x3, y3);
@@ -6963,6 +6979,7 @@ static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double
         const int k = abs(recorrido) - 1;
         const double altos = recorrido != 1 && recorrido != -3 && ((k ^ (k >> 1)) & 1) != (recorrido < 0) ? 2.0 : 1.0;
         b[4] = (una ? 0.0 : b[4]) + (lejos ? INFINITY : altos * (y1 - y0));
+        path->cajas_alto = (una ? 0.0 : path->cajas_alto) + 2.0 * (y1 - y0);
         path->faltan_cajas++;
         bp_path_fuera(path, dx0, dy0, dx1, dy1);
         path->cajas_sin_ver = bp_huella(path->cajas_sin_ver ^ (uint64_t)path->sub_len ^ (uint64_t)(recorrido + 8) << 32, u, 4 * sizeof(*u));
@@ -11917,6 +11934,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             bp_mat band_ctm = base_ctm;
             band_ctm.f -= (double)y0;
             bp_c1_pagina_de(&page, band_ctm, opts, wpx, hpx, y0);
+            bp_cupo.densos = bp_densos_pagina; /* cada banda interpreta la página entera */
             bp_vt.w = 0;
             bp_surface bsurf = {wpx, bh, rgba_f, false, NULL, 0.0f};
             bp_arena band_arena;

@@ -2518,7 +2518,7 @@ static bool c1_como_en_pagina(const bp_curvas *q, bp_mat ctm, const double g[4],
     bp_mat_apply(ctm, q->p[0].x, q->p[0].y, &x, &y);
     if (x > g[0] + 1.0 && x < g[2] - 1.0 && y > g[1] + 1.0 && y < g[3] - 1.0 && (c[2] - c[0] > 10.0 || c[3] - c[1] > 10.0)) return false;
     const double m = -q->vista.x0;
-    const bp_vista v = {q->vista.ctm, g[0] - m, g[1] - m, g[2] + m, g[3] + m, q->vista.borde, q->vista.entera, false};
+    const bp_vista v = {q->vista.ctm, g[0] - m, g[1] - m, g[2] + m, g[3] + m, q->vista.borde, q->vista.entera, false, q->vista.fila0, q->vista.fila1};
     bp_path_move(t, q->p[0].x, q->p[0].y);
     for (int i = 0; i < q->n; i++) {
         const bp_pt *d = &q->p[3 * i + 1];
