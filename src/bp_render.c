@@ -1066,8 +1066,9 @@ static int bp_form_ficha(const bp_doc *doc, const bp_form_falta *f) {
 /* Algo no se dibuja por lo que tiene por fuera: está a esa profundidad, o es un patrón, una máscara o una letra Type 3 que se lleva a sí mismo. La
  * textura del formulario que lo lleva depende de dónde se dibujó, y no lo dice: con las rehechas entre las más nuevas quedaban otras al volver a la
  * página, y salía distinta. Desde aquí, en ese documento se quedan en su sitio. Cuando se guarda una de esas ya está marcado: se acaba después de lo
- * que lleva dentro. */
+ * que lleva dentro. Y las que lo llevan dentro solo valen para esta página (bp_cupo.usos): en otra, o al repetirla, saldrían de otro nivel. */
 static void bp_form_cortar(bp_doc *doc) {
+    bp_cupo.usos++;
     __atomic_store_n(&doc->form_cortados, true, __ATOMIC_RELAXED);
 }
 

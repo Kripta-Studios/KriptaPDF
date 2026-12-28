@@ -348,11 +348,10 @@ static void torre(int niveles, int colores, int copias, size_t memoria, bool pat
 
 /* Tres formularios que se llevan unos a otros y a sí mismos: se cortan a los 48 niveles, y la textura guardada no dice en cuál empezó. Al volver a la
  * página quedan unas u otras según cuáles se expulsaron; tienen que quedar las mismas, con uno y con ocho hilos. */
-static void ciclo(int hilos) {
+static void ciclo(int hilos, int lado) {
 #define CICLO "/Type /XObject /Subtype /Form /Resources 5 0 R /BBox "
 #define PON(contenido, caja) pdf_flujo(&p, contenido, sizeof(contenido) - 1, "%s", CICLO caja)
-    enum { LADO = 1000 };
-    const size_t bytes = (size_t)LADO * LADO * 4;
+    const size_t bytes = (size_t)lado * (size_t)lado * 4;
     uint8_t *a = (uint8_t *)malloc(bytes), *b = (uint8_t *)malloc(bytes);
     if (!a || !b) exit(2);
     pdf p = {0};
@@ -368,10 +367,10 @@ static void ciclo(int hilos) {
     PON(".2 .37 .45 rg 28 43 32 54 re f /M gs .75 .1 .4 rg 1 28 m 18 81 l 80 60 l f", "[8 -2 110 107]");
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
-    dibujar(d, 0, LADO, LADO, hilos, a);
+    dibujar(d, 0, lado, lado, hilos, a);
     for (int vez = 2; vez <= 3; vez++) {
-        dibujar(d, 0, LADO, LADO, hilos, b);
-        COMPROBAR(memcmp(a, b, bytes) == 0, "formularios que se llevan a sí mismos, %d hilos: sale distinta la vez %d", hilos, vez);
+        dibujar(d, 0, lado, lado, hilos, b);
+        COMPROBAR(memcmp(a, b, bytes) == 0, "formularios que se llevan a sí mismos a %d, %d hilos: sale distinta la vez %d", lado, hilos, vez);
     }
     bp_close(d);
     pdf_liberar(&p);
@@ -648,7 +647,9 @@ int main(void) {
     torre(100, 100, 5, 0, false, 1);
     torre(12, 100, 6, (size_t)200 << 20, false, 1);
     for (int h = 1; h <= 8; h *= 2) torre(12, 300, 32, 0, true, h);
-    ciclo(1);
-    ciclo(8);
+    ciclo(1, 1000);
+    ciclo(1, 600);
+    ciclo(8, 1000);
+    ciclo(8, 600);
     return resultado("formularios_repetidos");
 }
