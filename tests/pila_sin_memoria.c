@@ -2,7 +2,7 @@
 /* Con la memoria virtual agotada no se cae (Kripta Studios): la pila del hilo principal de Linux crece según se usa, y con ulimit -v
  * puede no poder; y en un hilo con poca puede no haber para otro que tenga de sobra. Se abre un PDF, se deja un poco más de memoria de la
  * que ya se usa y se pide todo lo que se le puede pedir, un proceso por cada poco más. Puede dar error, pero no caer; y cuando sobra
- * memoria, sale bien. */
+ * memoria, sale bien. También con otro hilo del programa que gasta lo que queda y lo suelta, sin parar, mientras se dibuja. */
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define ANALIZADOR 1
 #elif defined(__has_feature)
@@ -15,6 +15,7 @@
 
 #if defined(__linux__) && !defined(ANALIZADOR)
 #include <pthread.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -73,6 +74,30 @@ static int pedir(const pdf *p, long kb, int caso) {
     return q.r;
 }
 
+static void *gastar(void *arg) {
+    enum { TROZO = 64 << 10, TROZOS = 256 };
+    static void *t[TROZOS];
+    for (;;) {
+        int n = 0;
+        while (n < TROZOS && (t[n] = mmap(NULL, TROZO, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) != MAP_FAILED) n++;
+        while (n > 0) munmap(t[--n], TROZO);
+    }
+    return arg;
+}
+/* Con el documento abierto y el tope puesto, y el otro hilo gastando: 0 o 1, como pedir_todo. */
+static int pedir_gastando(const pdf *p, long kb) {
+    static uint8_t im[LADO * LADO * 4];
+    char err[128];
+    bp_doc *d = bp_open_memory((const uint8_t *)p->t.b, p->t.n, err, sizeof(err));
+    if (!d) return 1;
+    pthread_t h;
+    if (pthread_create(&h, NULL, gastar, NULL) != 0) return 3;
+    acotar(kb);
+    bp_render_opts o = {0};
+    o.num_threads = 1;
+    return bp_render_page(d, 0, LADO, LADO, &o, im) != 0;
+}
+
 int main(void) {
     pdf p = {0};
     pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R >>");
@@ -99,6 +124,15 @@ int main(void) {
             bien += WIFEXITED(e) && WEXITSTATUS(e) == 0;
             error += WIFEXITED(e) && WEXITSTATUS(e) == 1;
         }
+    }
+    for (int i = 0; i < 200; i++) {
+        fflush(stdout);
+        const pid_t h = fork();
+        if (h == 0) _exit(pedir_gastando(&p, 2048 + 64 * (i % 100)));
+        int e = 0;
+        if (h < 0 || waitpid(h, &e, 0) != h) return 2;
+        COMPROBAR(WIFEXITED(e) && WEXITSTATUS(e) <= 1, "gastando otro hilo, vuelta %d: señal %d, salida %d", i, WIFSIGNALED(e) ? WTERMSIG(e) : 0,
+                  WIFEXITED(e) ? WEXITSTATUS(e) : -1);
     }
     printf("pila_sin_memoria: %d bien y %d con error\n", bien, error);
     COMPROBAR(pedir(&p, 1 << 20, 3) == 0, "con 1 GB de más, da error");

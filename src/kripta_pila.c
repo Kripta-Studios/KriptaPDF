@@ -24,9 +24,8 @@ static void bp_pila_limites(uintptr_t *fondo, uintptr_t *alto) {
 static void bp_pila_mirar(void) {}
 static bool bp_pila_crecer(size_t n) { return n > 0; }
 #elif defined(__linux__)
-#include <alloca.h>
+#include <signal.h>
 #include <stdio.h>
-#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -56,38 +55,25 @@ size_t bp_sitio_libre(void) {
     return leido && tope > ocupa ? (size_t)(tope - ocupa) : 0;
 }
 
-/* Toca todas las páginas de los n bytes de debajo, de arriba abajo, y la pila crece hasta ahí. */
-static __attribute__((noinline)) void bp_pila_tocar(size_t n) {
-    volatile char *p = (volatile char *)alloca(n);
-    for (size_t i = n; i > 4096; i -= 4096) p[i - 1] = 0;
-    p[0] = 0;
-}
-
 static _Thread_local bool bp_pila_tope; /* es el hilo principal y hay tope de memoria virtual */
 static void bp_pila_mirar(void) {
     struct rlimit r;
     bp_pila_tope = getrlimit(RLIMIT_AS, &r) == 0 && r.rlim_cur != RLIM_INFINITY && syscall(SYS_gettid) == (long)getpid();
 }
 
-/* Solo puede faltar en el hilo principal y con tope de memoria virtual: los demás la tienen entera desde que se crean. Que el sistema
- * no la deje crecer no se puede preguntar, solo caerse: se mira antes si cabe algo más en otro sitio. Entre medias, otro hilo puede
- * gastarlo; para eso es lo que se pide de más. */
+/* Solo puede faltar en el hilo principal y con tope de memoria virtual: los demás la tienen entera desde que se crean. Si es el programa
+ * quien toca lo que no puede crecer, se cae. Si es el sistema, al escribir ahí lo que se le ha preguntado, la pila crece igual y, si no
+ * puede, la llamada da error. No hay nada entre comprobarlo y tenerlo: otro hilo no puede gastar ese sitio. */
 static bool bp_pila_crecer(size_t n) {
     static _Thread_local uintptr_t hasta; /* hasta dónde ha crecido ya: no vuelve atrás */
     const uintptr_t aqui = (uintptr_t)__builtin_frame_address(0);
     if (!bp_pila_tope || (hasta != 0 && aqui - n >= hasta)) return true;
-    const uintptr_t pagina = (uintptr_t)sysconf(_SC_PAGESIZE);
-    unsigned char una;
-    if (mincore((void *)((aqui - n) & ~(pagina - 1u)), (size_t)pagina, &una) == 0) { /* ya existe: no hay que pedir nada */
-        hasta = aqui - n;
-        return true;
+    const uintptr_t pagina = (uintptr_t)sysconf(_SC_PAGESIZE), abajo = (aqui - n) & ~(pagina - 1u);
+    if (syscall(SYS_rt_sigprocmask, SIG_BLOCK, NULL, (void *)abajo, (size_t)(_NSIG / 8)) != 0) { /* qué señales están paradas; no cambia nada */
+        bp_reserva_falto();
+        return false;
     }
-    const size_t prueba = n + (n < (size_t)256 << 10 ? n : (size_t)256 << 10);
-    void *p = mmap(NULL, prueba, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) { bp_reserva_falto(); return false; }
-    munmap(p, prueba);
-    bp_pila_tocar(n);
-    hasta = aqui - n;
+    hasta = abajo;
     return true;
 }
 #else
