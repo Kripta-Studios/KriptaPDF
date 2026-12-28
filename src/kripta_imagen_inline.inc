@@ -228,6 +228,21 @@ static bool bp_inl_hay_ei(const uint8_t *p, const uint8_t *end) {
     return end - p >= 2 && p[0] == 'E' && p[1] == 'I' && (end - p == 2 || bp_inl_blanco(p[2]) || bp_inl_delim(p[2]));
 }
 
+/* Tramos que se miran sin saber si servirán: si no encajan ha sido en vano, y la imagen siguiente puede volver a pasar por los mismos. */
+#define BP_INL_TRAMOS 512u
+
+/* Hasta el primer EI que podría acabar unos datos RunLength: buscándolo no se acaba antes. */
+static size_t bp_inl_primer_ei(const uint8_t *de, const uint8_t *end) {
+    for (const uint8_t *e = de; end - e > 2 && (e = (const uint8_t *)memchr(e, 'E', (size_t)(end - e))) != NULL && end - e > 2; e++)
+        if (e[1] == 'I' && (e == de || bp_inl_blanco(e[-1]) || e[-1] == 128) && (bp_inl_blanco(e[2]) || bp_inl_delim(e[2]))) return (size_t)(e - de);
+    return (size_t)(end - de);
+}
+
+/* Hasta dónde se mira: igual con el contenido entero en memoria que leído por trozos. */
+static const uint8_t *bp_inl_vista(const bp_inl_rd *r) {
+    return (size_t)(*r->pend - *r->pp) > BP_INL_VENTANA ? *r->pp + BP_INL_VENTANA : *r->pend;
+}
+
 /* Bytes que son datos seguro, aunque lleven dentro un EI, porque el filtro dice cuánto ocupan sus tramos y todos encajan; 0 si no se sabe o no
  * encajan (cortados, por ejemplo): entonces se busca EI sin contar con ellos. RunLengthDecode (7.4.5): dan como mucho los tam bytes de la
  * imagen y detrás va EI. FlateDecode: bloques guardados sin comprimir (RFC 1951, 3.2.4), la suma de comprobación, que puede faltar, y EI. DCTDecode: los
@@ -235,9 +250,13 @@ static bool bp_inl_hay_ei(const uint8_t *p, const uint8_t *end) {
 static size_t bp_inl_seguros(bp_inl_rd *r, bp_inl_fin fin, size_t tam) {
     if (fin == BP_INL_RL && tam > 0) {
         bp_inl_asegurar(r, tam > BP_INL_VENTANA ? BP_INL_VENTANA : 2u * tam + 256u);
-        const uint8_t *const de = *r->pp, *const end = *r->pend;
-        size_t sale = 0;
+        const uint8_t *const de = *r->pp, *const end = bp_inl_vista(r);
+        size_t sale = 0, tramos = 0, tope = 4u * BP_INL_TRAMOS;
         for (const uint8_t *p = de; p < end;) {
+            if (++tramos > tope) { /* más, en proporción a lo que ocupa como poco si no encajan */
+                if (tope > 4u * BP_INL_TRAMOS) return 0;
+                tope += 16u * bp_inl_primer_ei(de, end) + 1u;
+            }
             const int c = *p;
             if (c == 128 && bp_inl_hay_ei(p + 1, end)) return (size_t)(p + 1 - de);
             if (sale == tam && bp_inl_hay_ei(p, end)) return (size_t)(p - de); /* sin su fin */
@@ -252,8 +271,9 @@ static size_t bp_inl_seguros(bp_inl_rd *r, bp_inl_fin fin, size_t tam) {
         if (*r->pend - de < 8 || (de[0] & 0x0F) != 8 || (de[0] * 256 + de[1]) % 31 != 0 || (de[1] & 0x20) || (de[2] & 6)) return 0;
         bp_inl_asegurar(r, BP_INL_VENTANA);
         de = *r->pp;
-        const uint8_t *const end = *r->pend;
-        for (const uint8_t *p = de + 2; end - p >= 5 && !(*p & 6);) {
+        const uint8_t *const end = bp_inl_vista(r);
+        unsigned tramos = 0;
+        for (const uint8_t *p = de + 2; end - p >= 5 && !(*p & 6) && tramos < BP_INL_TRAMOS; tramos++) {
             const size_t n = (size_t)p[1] | (size_t)p[2] << 8, no = (size_t)p[3] | (size_t)p[4] << 8;
             const bool ultimo = *p & 1;
             if ((n ^ no) != 0xFFFFu || (size_t)(end - p) < n + 7) return 0;
@@ -264,8 +284,9 @@ static size_t bp_inl_seguros(bp_inl_rd *r, bp_inl_fin fin, size_t tam) {
         bp_inl_asegurar(r, 2);
         if (*r->pend - *r->pp < 2 || (*r->pp)[0] != 0xFF || (*r->pp)[1] != 0xD8) return 0;
         bp_inl_asegurar(r, BP_INL_VENTANA);
-        const uint8_t *const de = *r->pp, *const end = *r->pend;
-        for (const uint8_t *p = de + 2; end - p >= 4 && p[0] == 0xFF;) {
+        const uint8_t *const de = *r->pp, *const end = bp_inl_vista(r);
+        unsigned tramos = 0;
+        for (const uint8_t *p = de + 2; end - p >= 4 && p[0] == 0xFF && tramos < BP_INL_TRAMOS; tramos++) {
             if (p[1] == 0xFF) { /* relleno */
                 p++;
                 continue;
