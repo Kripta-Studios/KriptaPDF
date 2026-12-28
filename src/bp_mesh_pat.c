@@ -487,6 +487,7 @@ static void *bp_sh23_worker(void *arg) {
     const int n_comps = j->cs->n_comps;
     const float (*lut)[3] = j->rgb_lut;
     const bool opaque_normal = (!j->clip_mask && j->alpha >= 0.9999f && j->bm == BP_BM_NORMAL);
+    const bool directo = j->alpha >= 0.9999f && j->bm == BP_BM_NORMAL && !surf->premul; /* donde el recorte deja pasar todo, es poner su color */
     const int ini = j->px1 > 0 ? j->px0 : 0, fin = j->px1 > 0 ? j->px1 : w;
 
     if (j->sh_type == 2) {
@@ -537,7 +538,7 @@ static void *bp_sh23_worker(void *arg) {
                     bp_sh_func_eval(j->fn, t, comps, n_comps);
                     bp_cs_to_rgb(j->cs, comps, &cr, &cg, &cb);
                 }
-                if (opaque_normal) {
+                if (opaque_normal || (directo && ca >= 0.9999f)) {
                     float *dp = &surf->rgba[(size_t)idx * 4u];
                     dp[0] = cr; dp[1] = cg; dp[2] = cb; dp[3] = 1.0f;
                 } else {
@@ -586,7 +587,7 @@ static void *bp_sh23_worker(void *arg) {
                     }
                     float cr, cg, cb;
                     bp_sh23_lut_sample(lut, sv, &cr, &cg, &cb);
-                    if (opaque_normal) {
+                    if (opaque_normal || (directo && ca >= 0.9999f)) {
                         float *dp = &surf->rgba[(size_t)idx * 4u];
                         dp[0] = cr; dp[1] = cg; dp[2] = cb; dp[3] = 1.0f;
                     } else {
@@ -687,7 +688,7 @@ static void *bp_sh23_worker(void *arg) {
                     bp_sh_func_eval(j->fn, t, comps, n_comps);
                     bp_cs_to_rgb(j->cs, comps, &cr, &cg, &cb);
                 }
-                if (opaque_normal) {
+                if (opaque_normal || (directo && ca >= 0.9999f)) {
                     float *dp = &surf->rgba[(size_t)idx * 4u];
                     dp[0] = cr; dp[1] = cg; dp[2] = cb; dp[3] = 1.0f;
                 } else {
