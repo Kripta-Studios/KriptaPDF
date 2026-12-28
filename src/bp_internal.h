@@ -1232,6 +1232,7 @@ static inline bool bp_pagina_a_medias(void) {
 typedef struct bp_inicio bp_inicio;
 bp_inicio *bp_inicio_abrir(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t minimo);
 bool bp_inicio_hasta(bp_doc *doc, bp_inicio *h, size_t n);
+bool bp_inicio_de_una(bp_doc *doc, bp_inicio *h, size_t n);
 const uint8_t *bp_inicio_datos(const bp_inicio *h, size_t *len);
 uint8_t *bp_inicio_cerrar(bp_doc *doc, bp_inicio *h, size_t *len);
 
@@ -1350,6 +1351,8 @@ void kripta_cal_leer(bp_doc *doc, bp_arena *arena, const bp_val *cs, kripta_cal 
 const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs);
 /* Lo mismo con uno de cuatro tintas. */
 const kripta_cmyk_perfil *kripta_icc_tintas(bp_doc *doc, bp_arena *arena, const bp_val *cs);
+/* Un color suelto con ese perfil, sin preparar los demás; false si no lo hay. Sin cmyk, solo dice si lo hay. */
+bool kripta_icc_tintas_rgb(bp_doc *doc, bp_arena *arena, const bp_val *cs, const float cmyk[4], float rgb[3]);
 void kripta_icc_liberar(struct kripta_icc *t);
 void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]); /* entran sus componentes (la primera si es CalGray) y sale RGB */
 /* Lo mismo con las dos curvas en tablas, para las muestras de una imagen: a menos de una décima de nivel de 8 bits. */

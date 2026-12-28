@@ -226,7 +226,7 @@ static bp_cs_kind bp_classify_cs(bp_doc *doc, bp_arena *arena, bp_val *cs_val, b
                 bp_val *nv = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "N");
                 int64_t n = bp_val_int(nv, 3);
                 if (n == 4) {
-                    if (kripta_icc_tintas(doc, arena, cs_val)) *out_obj = cs_val;
+                    if (kripta_icc_tintas_rgb(doc, arena, cs_val, NULL, NULL)) *out_obj = cs_val;
                     return BP_CS_CMYK;
                 }
                 if (kripta_icc_cal(doc, arena, cs_val)) { *out_obj = cs_val; return n == 1 ? BP_CS_CALGRAY : BP_CS_CALRGB; }
@@ -263,10 +263,9 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
     case BP_CS_CMYK: {
         if (n_comps >= 4) {
-            const kripta_cmyk_perfil *perfil = cs_obj ? kripta_icc_tintas(doc, arena, cs_obj) : NULL;
             const float tintas[4] = {(float)comps[0], (float)comps[1], (float)comps[2], (float)comps[3]};
-            if (perfil) kripta_cmyk_perfil_rgb(perfil, tintas, out_rgb);
-            else bp_cmyk_to_rgb((float)comps[0], (float)comps[1], (float)comps[2], (float)comps[3], out_rgb);
+            if (!cs_obj || !kripta_icc_tintas_rgb(doc, arena, cs_obj, tintas, out_rgb))
+                bp_cmyk_to_rgb((float)comps[0], (float)comps[1], (float)comps[2], (float)comps[3], out_rgb);
         }
         break;
     }
