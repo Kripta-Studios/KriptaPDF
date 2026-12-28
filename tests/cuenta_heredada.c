@@ -195,6 +195,37 @@ static void tope_de_pixeles(void) {
     pdf_liberar(&p);
 }
 
+/* Formularios que se llaman unos a otros, cuatro capas con tres llamadas cada uno: con un color distinto en cada llamada de la página, las
+ * texturas no caben en la caché y rehacer una es rehacer las que lleva dentro. Se llega al tope antes que con copias sueltas, que con esos
+ * píxeles no llegarían, y cae siempre en la misma. */
+static void unos_dentro_de_otros(void) {
+    enum { ANCHO = 24, CAPAS = 4, LLAMADAS = 80 };
+    pdf p = {0};
+    texto t = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources 5 0 R >>");
+    for (int i = 0; i < LLAMADAS; i++) poner(&t, "%.2f %.2f %.2f rg /F%d Do\n", COLOR(i), (CAPAS - 1) * ANCHO + i % ANCHO);
+    pdf_contenido(&p, t.b);
+    free(t.b);
+    t = (texto){0};
+    poner(&t, "<< /XObject <<");
+    for (int i = 0; i < CAPAS * ANCHO; i++) poner(&t, " /F%d %d 0 R", i, 6 + i);
+    poner(&t, " >> >>");
+    pdf_objeto(&p, "%s", t.b);
+    free(t.b);
+    for (int i = 0; i < CAPAS * ANCHO; i++) {
+        t = (texto){0};
+        poner(&t, "%d %d 9 9 re f", i * 37 % 190, i * 71 % 190);
+        for (int k = 0; i >= ANCHO && k < 3; k++) poner(&t, " /F%d Do", (i / ANCHO - 1) * ANCHO + (i * 7 + k * 5) % ANCHO);
+        pdf_flujo(&p, t.b, t.n, "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 5 0 R");
+        free(t.b);
+    }
+    pdf_acabar(&p);
+    siempre_igual("unos dentro de otros", &p, 0, 1, 200, 1u);
+    siempre_igual("unos dentro de otros, caché pequeña", &p, (size_t)150 << 20, 1, 200, 1u);
+    pdf_liberar(&p);
+}
+
 /* La ventana de una página gasta del tope de la página entera: sus cuatro cuartos salen como ella, sin llegar al tope y pasándolo. */
 static void ventanas(int n, int lado) {
     const int medio = lado / 2;
@@ -222,6 +253,7 @@ int main(void) {
     suelto_y_dentro();
     colores_a_todos_los_tamanos();
     tope_de_pixeles();
+    unos_dentro_de_otros();
     ventanas(160, 600);
     ventanas(1100, 200);
     return resultado("cuenta_heredada");

@@ -24,12 +24,16 @@
  *
  * El de los píxeles se cuenta en páginas: con uno fijo, los mismos formularios perdían el color al dibujar la página más grande. Y crece con
  * lo que la página trae escrito (bp_her_medida): cien llamadas de cien colores son cien veces el trabajo de una, como cien rellenos, pero un
- * árbol de formularios que se llaman unos a otros lo multiplica con cada nivel sin escribir casi nada. */
+ * árbol de formularios que se llaman unos a otros lo multiplica con cada nivel sin escribir casi nada. Ahí, además, las texturas no caben
+ * en la caché, y rehacer una es rehacer las que lleva dentro: eso no se cobra, que depende de la caché, así que lo que costaría una vez sale
+ * de lo que crece (bp_hc_rehacer). Al mínimo no le quita nada. */
 #define BP_HER_COSTE(bytes) (5e4 + 64.0 * (double)(bytes))
 #define BP_HER_TRABAJO 1000000000
 #define BP_HER_PAGINAS 1024       /* como mucho; una por byte escrito */
 #define BP_HER_PX_MAX 9.5e8       /* y los píxeles de todas: unos segundos en el peor caso, por grande que sea la página */
 #define BP_HER_PX_MIN 62500000    /* además: en una página pequeña también caben */
+#define BP_HER_DENTRO 3           /* texturas en una lista, con ella: las que pasen de ahí también se cuentan en píxeles (bp_hc_rehacer) */
+#define BP_HER_NS_PIXEL 16        /* lo leído, si no cabe en la ampliación, también cuenta en ese tope: sin ella es el de siempre */
 #define BP_HER_FORMULARIOS 8      /* los que se miran de los que llama la página, que puede llevarlo todo dentro de uno */
 enum {
     BP_HC_FILAS = 65536,  /* con la tabla llena también se deja de heredar */
@@ -66,6 +70,7 @@ static _Thread_local struct {
     int n, cabe, n_usos, caben, abiertos;
     int suma;         /* de las listas de todas las filas */
     int64_t gastado, px;
+    int64_t rehacer;  /* de todas las filas */
     unsigned listas;
     unsigned veces;   /* cuántos de bp_cupo.usos son de aquí */
     bp_hc_marco m[BP_HC_MARCOS];
@@ -110,19 +115,23 @@ static int *bp_hc_cubo(const bp_her_pago *p, bool igual) {
     return igual ? &bp_hc.cubo[BP_HC_CUBOS + (bp_hc_mezcla(h, p->lista) >> 32) % BP_HC_CUBOS] : &bp_hc.cubo[(h >> 32) % BP_HC_CUBOS];
 }
 
+/* Los píxeles que costaría rehacer la textura p por las que lleva dentro, como si fueran de su tamaño. */
+static int64_t bp_hc_rehacer(const bp_her_pago *p) { return p->n > BP_HER_DENTRO ? (int64_t)(p->n - BP_HER_DENTRO) * p->w * p->h : 0; }
+
 /* La última fila se quita. */
 static void bp_hc_quitar(void) {
     bp_hc_fila *f = &bp_hc.f[--bp_hc.n];
     *bp_hc_cubo(&f->p, false) = f->sig;
     *bp_hc_cubo(&f->p, true) = f->sig_igual;
     bp_hc.suma -= f->p.n;
+    bp_hc.rehacer -= bp_hc_rehacer(&f->p);
     bp_her_lista_soltar(f->lista);
 }
 
 static void bp_hc_pagina(void) {
     while (bp_hc.n > 0) bp_hc_quitar();
     bp_hc.n_usos = bp_hc.abiertos = bp_hc.suma = 0;
-    bp_hc.gastado = bp_hc.px = 0;
+    bp_hc.gastado = bp_hc.px = bp_hc.rehacer = 0;
 }
 
 static void bp_hc_soltar(void) {
@@ -163,11 +172,13 @@ static void bp_her_medida(bp_doc *doc, bp_arena *arena, const bp_page_resolved *
     bp_cupo.her_px = (int64_t)fmin(paginas * w * h / parte, BP_HER_PX_MAX);
 }
 
-static bool bp_hc_pasado(int64_t gastado, int64_t px, int n, int suma) {
-    return gastado >= BP_HER_TRABAJO || px >= bp_cupo.her_px + BP_HER_PX_MIN || n >= BP_HC_FILAS || suma >= BP_HC_SUMA;
+static bool bp_hc_pasado(int64_t gastado, int64_t px, int64_t rehacer, int n, int suma) {
+    const int64_t crece = rehacer < bp_cupo.her_px ? bp_cupo.her_px - rehacer : 0;
+    const int64_t leido = gastado / BP_HER_NS_PIXEL > crece ? gastado / BP_HER_NS_PIXEL - crece : 0;
+    return gastado >= BP_HER_TRABAJO || px + leido >= crece + BP_HER_PX_MIN || n >= BP_HC_FILAS || suma >= BP_HC_SUMA;
 }
 
-static bool bp_her_agotado(void) { return bp_hc_pasado(bp_hc.gastado, bp_hc.px, bp_hc.n, bp_hc.suma); }
+static bool bp_her_agotado(void) { return bp_hc_pasado(bp_hc.gastado, bp_hc.px, bp_hc.rehacer, bp_hc.n, bp_hc.suma); }
 
 static bp_hc_marco *bp_hc_dentro(void) { return bp_hc.abiertos > 0 ? &bp_hc.m[bp_hc.abiertos - 1] : NULL; }
 
@@ -238,6 +249,7 @@ static int bp_hc_nueva(const bp_her_pago *p) {
     int *cubo = bp_hc_cubo(p, false), *igual = bp_hc_cubo(p, true);
     bp_hc.f[bp_hc.n] = (bp_hc_fila){*p, NULL, *cubo, *igual, -1, 0u};
     bp_hc.suma += p->n;
+    bp_hc.rehacer += bp_hc_rehacer(p);
     *cubo = *igual = bp_hc.n;
     return bp_hc.n++;
 }
@@ -360,7 +372,7 @@ static bool bp_hc_toca(const bp_form_cache_entry *e) { return e->agotada < 0 || 
 static bool bp_hc_vale(const bp_form_cache_entry *e) {
     const bp_her_lista *l = e->lista;
     if (!l || bp_hc_buscar(&l->p[l->n - 1], true) >= 0) return true;
-    int64_t gastado = bp_hc.gastado, px = bp_hc.px;
+    int64_t gastado = bp_hc.gastado, px = bp_hc.px, rehacer = bp_hc.rehacer;
     int n = bp_hc.n, suma = bp_hc.suma;
     for (int i = 0; i < l->n; i++) {
         if (bp_hc_buscar(&l->p[i], true) >= 0) continue;
@@ -369,7 +381,8 @@ static bool bp_hc_vale(const bp_form_cache_entry *e) {
             px += l->p[i].px;
         }
         suma += l->p[i].n;
-        if (bp_hc_pasado(gastado, px, ++n, suma)) return false;
+        rehacer += bp_hc_rehacer(&l->p[i]);
+        if (bp_hc_pasado(gastado, px, rehacer, ++n, suma)) return false;
     }
     return true;
 }
