@@ -7773,16 +7773,6 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
     for (;;) {
         uint32_t op_code = 0;
-        if (prog) {
-            if (prog_i == prog->n) break;
-            op_code = prog->orden[prog_i] & 0xffffffu;
-            n_ops = (int)(prog->orden[prog_i++] >> 24);
-            for (int k = 0; k < n_ops; k++) {
-                ops[k].kind = TOK_NUM;
-                ops[k].u.num = *prog_num++;
-            }
-            goto dispatch_op;
-        }
         if (p < fast_end && (*p == ' ' || *p == '\n')) p++;
         while (p < fast_end && (bp_cc[*p] & BP_CC_WS)) p++;
         if (p < fast_end) {
@@ -7946,6 +7936,16 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         }
 
     slow_tok:;
+        if (prog) { /* sin bytes que leer, siempre se llega aquí: mirarlo arriba lo pagaría cada número de los demás contenidos */
+            if (prog_i == prog->n) break;
+            op_code = prog->orden[prog_i] & 0xffffffu;
+            n_ops = (int)(prog->orden[prog_i++] >> 24);
+            for (int k = 0; k < n_ops; k++) {
+                ops[k].kind = TOK_NUM;
+                ops[k].u.num = *prog_num++;
+            }
+            goto dispatch_op;
+        }
         bp_op_val tok = bp_next_token_cr(&p, &end, cr, &tb, op);
         BP_TOPES();
         if (tok.kind == TOK_NONE) {
