@@ -4,9 +4,45 @@
  * fuera, nada. Un relleno en el mismo recorte sigue saliendo con lo que cubre, y un recorte vacío no deja pintar. */
 #include "prueba.h"
 
+extern unsigned bp_ld_vaciados;
+
 enum { LADO = 400, CASOS = 8 };
 static uint8_t px[LADO * LADO * 4], ocho[LADO * LADO * 4];
 static int gris(int x, int y) { return px[4 * (y * LADO + x)]; }
+
+/* Las rayas van a la lista del lienzo como lo demás: una tabla entera no la vacía con cada una, y sale igual con varios hilos. También con un
+ * relleno delante y otro detrás en su mismo recorte, que se cortan con la máscara: la raya, no, y se sigue viendo. */
+static void en_la_lista(bool rellenos) {
+    enum { L = 800, N = 600 }; /* con menos de 512 x 512 píxeles no hay lista */
+    static uint8_t una[L * L * 4], otra[L * L * 4];
+    const char *const relleno = rellenos ? ".95 g 0 0 800 800 re f " : "";
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << >> >>", L, L);
+    texto t = {0};
+    poner(&t, "0.95 g 0 0 %d %d re f ", L, L);
+    for (int i = 0; i < N; i++) {
+        const double x = 20 + 30.7 * (i % 25), y = 20 + 30.7 * (i / 25);
+        poner(&t, "q %.2f %.2f 25 .3 re W n %s0 0 .9 RG .6 w %.2f %.2f m %.2f %.2f l S %sQ ", x, y, relleno, x, y + .3, x + 25, y + .3, relleno);
+        poner(&t, "q %.2f %.2f 25 25 re W n .2 g %.2f %.2f 9 9 re f Q ", x, y, x + 6, y + 8);
+    }
+    pdf_contenido(&p, t.b);
+    free(t.b);
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 8; hilos *= 2) {
+        bp_doc *d = pdf_abrir(&p);
+        bp_ld_vaciados = 0;
+        uint8_t *const sale = hilos == 1 ? una : otra;
+        dibujar(d, 0, L, L, hilos, sale);
+        long azul = 0;
+        for (int i = 0; i < L * L; i++) azul += sale[4 * i + 2] - sale[4 * i];
+        COMPROBAR(azul >= (long)N * 25 * 40, "tabla %d: las rayas apenas se ven con %d hilos (%ld)", rellenos, hilos, azul);
+        COMPROBAR(bp_ld_vaciados == 0, "tabla %d: la lista se vacía %u veces con %d hilos", rellenos, bp_ld_vaciados, hilos);
+        COMPROBAR(memcmp(una, sale, sizeof(una)) == 0, "tabla %d: distinta con %d hilos", rellenos, hilos);
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
 
 /* Una tabla con cada borde pintado dos veces, recortado a la mitad de su grosor: cada ventana, igual que su trozo de la página. */
 static void ventanas(void) {
@@ -136,5 +172,7 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&p);
+    en_la_lista(false);
+    en_la_lista(true);
     return resultado("recorte_fino");
 }

@@ -8335,6 +8335,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 #if defined(KRIPTA_GU1)
             bp_bg1_lienzo *bg1 = hecho ? NULL : bp_bg1_activo(surf, depth);
             if (bg1) {
+                if (tg != gs) { /* ya está cortada a su recorte: con él aplazado, a la lista sin él (bp_ld_ante) */
+                    bg1->rec = NULL;
+                    bg1->visto = gs->aplazado;
+                }
                 /* GU1: con el lienzo pendiente, el trazo que V4G aceptaría va al lienzo; si no, se vacía y sigue como sin él: en un
                  * formulario, que no guarda trazos, el primero puede empezar una serie de rectas (kripta_trazo_trama.inc). */
                 hecho = (pending_clip == 0 && !tg->smask_dict && path.pt_len > 0 &&
