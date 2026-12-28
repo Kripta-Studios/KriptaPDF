@@ -186,7 +186,7 @@ if(PROJECT_IS_TOP_LEVEL)
             imagen_linea filtro_desconocido capas_recorte texturas_al_acabar type3_patron relleno_trazo caja_sin_area
             cff_predefinidos codigo_sin_nombre tounicode_identidad jpeg_progresivo clave_color jpeg_cortado
             lienzo_fuera trazo_un_objeto sombreado_caja imagen_ampliada imagen_azar imagen_enorme imagen_recorte
-            tope_imagenes mallas5 pila_honda grupos_recursos limites_estado limites_repetidos recorte_sombreado
+            tope_imagenes mallas5 mallas_muchas pila_honda grupos_recursos limites_estado limites_repetidos recorte_sombreado
             horizonte programas_fuente type3_faltas cmap_incrustado cmap_predefinido texto_modos texto_diminuto
             trazo_fino_alfa trazo_vuelta trazos_ejes guiones_finos patron_fundido patron_rejilla capas_estado
             anot_banderas anot_dibujadas tipo4_hondo mallas_banderas perfil_icc devicen_tintas estructura fax_eol

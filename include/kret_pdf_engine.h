@@ -93,7 +93,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 void bp_hide_field_values(bp_doc *doc, int hide);
 
 /* 1 if the last bp_render_page of the calling thread ran out of memory and its page may not be as it should, whether it returned
- * 0 or an error; 0 otherwise. Drawing the page again later, with more memory, may give a better result. */
+ * 0 or an error, or if a mesh shading (types 4, 6 and 7) went over the engine's limits and part of it is missing; 0 otherwise. After
+ * running out of memory, drawing the page again later, with more, may give a better result. */
 int bp_render_incomplete(void);
 
 /* Text extraction & search */

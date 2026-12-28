@@ -20,13 +20,15 @@
  * compartidas no se pintan dos veces) y el centro del píxel; color interpolado en el espacio del sombreado
  * (o t) y pasado a RGB por píxel, salvo si los tres vértices son iguales. Composición con alfa, modo de
  * fusión y recorte: el sombreado es un solo objeto (11.4.2), y donde sus triángulos se pisan solo cuenta el último, así
- * que si no es opaco se pinta aparte y se compone una vez. Topes: 2^22 triángulos y 2^28 píxeles visitados por sombreado.
+ * que si no es opaco se pinta aparte y se compone una vez. Topes por sombreado: BP_MALLA_MAX_TRI triángulos, y BP_MALLA_MAX_VISTOS
+ * píxeles recorridos si además los de sus cajas pasan de BP_MALLA_MAX_PIX; lo que no cabe no se pinta, y la página queda señalada (bp_pintura_dudosa).
  * Con /Function (y todas las del tipo 5) se recorre dos veces: la primera cuenta los píxeles y mira entre qué valores va t. Con función, si son muchos, el color sale
  * de una tabla de BP_MALLA_TABLA valores de t que se llena según hace falta: así una malla que se pisa muchas veces no evalúa
  * una función cara en cada píxel. Depende solo de la malla y no de lo que lleve gastado la página. */
 
-#define BP_MALLA_MAX_TRI   (1u << 22)
-#define BP_MALLA_MAX_PIX   (1ull << 28)
+#define BP_MALLA_MAX_TRI   (1u << 24) /* 2^13 parches de los que más se parten */
+#define BP_MALLA_MAX_VISTOS (1ull << 27) /* centros de píxel dentro de cada triángulo, y uno por fila que no tenga: nunca más que los de su caja */
+#define BP_MALLA_MAX_PIX   (1ull << 28) /* píxeles de las cajas holgadas. En el tipo 5, si no cabe, la pinta otro */
 #define BP_MALLA_MAX_COMPS BP_CS_MAX_COMPS
 #define BP_MALLA5_MAX_TRI  (1u << 19)
 #define BP_MALLA_TABLA     16385 /* si t va de 0 a 1, los saltos en 1/2, 1/4, 3/8... caen en uno de los valores */
@@ -70,7 +72,8 @@ typedef struct {
     int nc;                   /* componentes por vértice (1 con función) */
     int n_out;                /* componentes que da la función (los del espacio) */
     uint32_t tri;
-    uint64_t pix, tope;       /* píxeles de las cajas de los triángulos, y los que se admiten */
+    uint64_t pix, tope;       /* píxeles de las cajas holgadas de los triángulos, y los que se admiten */
+    uint64_t vistos;          /* los de dentro: una tira fina e inclinada tiene una caja grande y casi ninguno */
     bool lleno;
     bool cuenta;              /* no se pinta: solo se cuenta, y t0 y t1 se abren */
     double t0, t1;            /* t va de t0 a t1 */
@@ -215,7 +218,7 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         m->t1 = fmax(m->t1, fmax(a->c[0], fmax(b->c[0], c->c[0])));
         return;
     }
-    /* Lo que cuesta se cuenta con la caja holgada; se recorren solo los centros de píxel que caben en la del triángulo. */
+    /* Se recorren solo los centros de píxel que caben en la del triángulo. */
     const int64_t medio = BP_MALLA_FIJO / 2;
     if (mnx > medio && (mnx - medio + BP_MALLA_FIJO - 1) / BP_MALLA_FIJO > x0) x0 = (mnx - medio + BP_MALLA_FIJO - 1) / BP_MALLA_FIJO;
     if (mny > medio && (mny - medio + BP_MALLA_FIJO - 1) / BP_MALLA_FIJO > y0) y0 = (mny - medio + BP_MALLA_FIJO - 1) / BP_MALLA_FIJO;
@@ -223,6 +226,10 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
     if ((mxx - medio) / BP_MALLA_FIJO + 1 < x1) x1 = (mxx - medio) / BP_MALLA_FIJO + 1;
     if ((mxy - medio) / BP_MALLA_FIJO + 1 < y1) y1 = (mxy - medio) / BP_MALLA_FIJO + 1;
     if (x0 >= x1 || y0 >= y1) return;
+    if (m->vistos >= BP_MALLA_MAX_VISTOS && m->pix > BP_MALLA_MAX_PIX) {
+        m->lleno = true;
+        return;
+    }
     if (m->aparte) bp_malla_pisar(m, (int)x0, (int)y0, (int)x1, (int)y1);
     int64_t pcx = x0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2, pcy = y0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2;
     bp_malla_ar e0, e1, e2; /* frente a a (b->c), frente a b (c->a), frente a c (a->b) */
@@ -249,10 +256,12 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
             w1 += s * e1.dx;
             w2 += s * e2.dx;
         }
-        bool dentro = false;
+        int64_t desde = x;
+        bool dentro = x1 - x0 > 16; /* tras el salto, si el primero queda fuera es por una arista que no crece: en la fila no hay ninguno */
         for (; x < x1; x++, w0 += e0.dx, w1 += e1.dx, w2 += e2.dx) {
             if (w0 < u0 || w1 < u1 || w2 < u2) {
                 if (dentro) break; /* cada fila de un triángulo es un solo tramo */
+                desde = x + 1;
                 continue;
             }
             dentro = true;
@@ -271,6 +280,7 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
             }
             bp_composite_pixel(m->surf, idx, r, g, bb, al, m->bm);
         }
+        m->vistos += x > desde ? (uint64_t)(x - desde) : 1u;
         e0.e += e0.dy;
         e1.e += e1.dy;
         e2.e += e2.dy;
@@ -422,7 +432,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     memset(&m, 0, sizeof(m));
     m.doc = doc;
     m.surf = surf;
-    m.tope = BP_MALLA_MAX_PIX;
+    m.tope = tipo == 5 ? BP_MALLA_MAX_PIX : UINT64_MAX;
     if (tipo == 5 && !has_fn) { /* una que se repinta muchas veces no vale lo que cuesta el color de cada píxel */
         const uint64_t hoja = (uint64_t)surf->w * (uint64_t)surf->h * BP_MALLA5_CAPAS + BP_MALLA5_MAX_TRI;
         if (hoja < m.tope) m.tope = hoja;
@@ -593,6 +603,7 @@ fin:
         }
     }
     bp_cupo.trabajo += (int64_t)(len + m.pix);
+    if (tipo != 5 && m.lleno) bp_pintura_dudosa();
     free(ts.rgba);
     free(m.tabla);
     free(filas);
