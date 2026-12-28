@@ -199,6 +199,8 @@ struct bp_kf_fuente {
     bool con_tablas;      /* lleva alguno */
     bool unicode_por_cid; /* unicode va por CID y no por código (kf_unicode_de_cid) */
     bool unicode_prestado; /* unicode es de la caché del documento */
+    uint8_t asia;         /* de una sustituta de Asia oriental: su escritura más 1; lo que su cara no tiene se busca en otras (kf_otra_cara) */
+    uint8_t estilo_asia;  /* y la cara que pide el PDF (kf_cara), y 16 veces el estilo de kf_asia */
     uint8_t por_glifo;    /* de una sustituta: qué se hace con un código sin Unicode, KF_SIN_GLIFO y siguientes */
     int n_padre;          /* con un CMap predefinido: cuántos rangos de cmap son del CMap del que parte */
     uint16_t *c2g; /* /CIDToGIDMap en flujo */
@@ -283,6 +285,11 @@ struct bp_kf_cache {
     kf_indice prog_ind; /* número de objeto del flujo -> posición en progs */
     size_t bytes;
     size_t bytes_instr; /* lo que guardan, o guardarían, las fuentes que ejecutan instrucciones */
+    kf_indice letras; /* letra que no tiene su cara -> en qué otra de Asia está y con qué glifo (kf_otra_cara) */
+    uint8_t *sin_cara; /* un bit por letra: no está en ninguna cara de Asia */
+    unsigned latinas;  /* un bit por cara latina en la que ya se ha buscado alguna */
+    struct kf_orden *orden[16]; /* las caras de Asia en las que se busca, por escritura y estilo (kf_letra_sitio) */
+    const char *dir;  /* la carpeta de fuentes, para buscarlas */
     kf_rangos de_cid[KF_N_COLECCIONES]; /* CID -> Unicode de las colecciones de Adobe (kf_unicode_de_cid) */
     size_t tablas;     /* los de los CMap de las fuentes que llevan uno predefinido, que no cuentan en bytes */
     _Atomic size_t bytes_planos; /* los de todos los programas, para el tope */
@@ -2002,7 +2009,8 @@ static const struct {
     {KF_LIN "truetype/wqy/wqy-zenhei.ttc", KF_SANS, {0, 0, 0, 0}},
     {KF_LIN "truetype/wqy/wqy-microhei.ttc", KF_SANS, {0, 0, 0, 0}},
     {KF_LIN "wqy-zenhei/wqy-zenhei.ttc", KF_SANS, {0, 0, 0, 0}},
-    {KF_LIN "truetype/droid/DroidSansFallbackFull.ttf", KF_SANS, {0, 0, 0, 0}},
+    {KF_LIN "truetype/droid/DroidSansFallbackFull.ttf", KF_SANS, {0, 0, 0, 0}}, /* sin latinas ni coreano, que está en la otra */
+    {"/usr/share/fonts-droid-fallback/truetype/DroidSansFallback.ttf", KF_SANS, {-1, -1, -1, 0}},
 };
 enum { KF_N_CARAS_ASIA = sizeof(kf_asia) / sizeof(kf_asia[0]) };
 
@@ -2031,16 +2039,33 @@ static int kf_asia_de_unicode(const kf_rangos *t) {
     return escritura;
 }
 
-/* La cara del sistema para esa escritura: la del estilo de `cara` si la hay, si no la de su forma y si no otra. Se
- * busca también, por su nombre, en la carpeta de fuentes de quien llama. NULL si no hay ninguna. */
-static kf_prog *kf_prog_asia(struct bp_kf_cache *c, const char *dir, int escritura, const char *nombre, int cara) {
+/* ¿Pide kf_asia[k] ese estilo? 0, el mismo; 1, la misma forma; 2, otra. */
+static int kf_asia_va(int k, int estilo) {
+    const int e = kf_asia[k].estilo;
+    return e == estilo ? 0 : (e & ~KF_NEGRITA) == (estilo & ~KF_NEGRITA) ? 1 : 2;
+}
+
+/* El estilo de kf_asia que pide una fuente con ese nombre y esa cara (kf_cara). */
+static int kf_asia_estilo(const char *nombre, int cara) {
     static const char *const gotica[] = {"Gothic", NULL}, *const palo[] = {"Hei", "Gulim", "Dotum", NULL};
     static const char *const serifa[] = {"Mincho", "HeiseiMin", "KozMin", "Ryumin", "Ming", "Song", "Sung", "SimSun", "Kai",
                                          "Batang", "Myung", "Myeong", NULL};
-    static const uint32_t muestra[KF_N_ASIA] = {0x3042, 0x56FD, 0x570B, 0xD55C};
     const bool con_serifa = !kf_alguna(nombre, gotica) &&
                             (kf_alguna(nombre, serifa) || (!kf_alguna(nombre, palo) && (cara & ~3) == KF_SERIF));
-    const int estilo = (con_serifa ? KF_SERIF : KF_SANS) | (cara & KF_NEGRITA);
+    return (con_serifa ? KF_SERIF : KF_SANS) | (cara & KF_NEGRITA);
+}
+
+/* En `ruta`, el fichero de kf_asia[k]: el suyo o, si suelto, el que se llame igual en la carpeta dir. */
+static bool kf_asia_ruta(char ruta[1024], const char *dir, int k, bool suelto) {
+    const char *f = kf_asia[k].fichero;
+    const int l = suelto ? snprintf(ruta, 1024, "%s%s", dir, strrchr(f, '/')) : snprintf(ruta, 1024, "%s", f);
+    return l > 0 && l < 1024;
+}
+
+/* La cara del sistema para esa escritura: la de ese estilo si la hay, si no la de su forma y si no otra. Se
+ * busca también, por su nombre, en la carpeta de fuentes de quien llama. NULL si no hay ninguna. */
+static kf_prog *kf_prog_asia(struct bp_kf_cache *c, const char *dir, int escritura, int estilo) {
+    static const uint32_t muestra[KF_N_ASIA] = {0x3042, 0x56FD, 0x570B, 0xD55C};
     const uint64_t clave = ((uint64_t)1 << 32) + 64u + 16u * (uint64_t)escritura + (uint64_t)estilo; /* tras kf_prog_times */
     kf_prog *p;
     if (kf_prog_ya(c, clave, &p)) return p;
@@ -2048,13 +2073,8 @@ static kf_prog *kf_prog_asia(struct bp_kf_cache *c, const char *dir, int escritu
     if (!p) return NULL;
     for (int busca = dir == kf_dir_sistema ? 3 : 0; busca < 6; busca++) { /* antes en esa carpeta que en las del sistema */
         for (int k = 0; k < KF_N_CARAS_ASIA; k++) {
-            const int e = kf_asia[k].estilo;
-            const int va = e == estilo ? 0 : (e & ~KF_NEGRITA) == (estilo & ~KF_NEGRITA) ? 1 : 2;
-            if (kf_asia[k].cara[escritura] < 0 || va != busca % 3) continue;
-            const char *f = kf_asia[k].fichero;
             char ruta[1024];
-            const int l = busca < 3 ? snprintf(ruta, sizeof(ruta), "%s%s", dir, strrchr(f, '/')) : snprintf(ruta, sizeof(ruta), "%s", f);
-            if (l <= 0 || (size_t)l >= sizeof(ruta)) continue;
+            if (kf_asia[k].cara[escritura] < 0 || kf_asia_va(k, estilo) != busca % 3 || !kf_asia_ruta(ruta, dir, k, busca < 3)) continue;
             p->cara = kf_asia[k].cara[escritura];
             if (kf_prog_fichero(c, p, ruta, KF_MAX_COLECCION)) {
                 if (kf_tt_por_unicode(p->fp, muestra[escritura]) > 0) return kf_prog_acabar(c, p, clave);
@@ -2064,6 +2084,114 @@ static kf_prog *kf_prog_asia(struct bp_kf_cache *c, const char *dir, int escritu
         }
     }
     return kf_prog_acabar(c, p, clave);
+}
+
+/* --- la letra que no tiene la cara elegida --- */
+/* kf_asia[k] por su cara de la escritura e, abierta una vez por documento. Con c->mu tomado, como kf_letra_sitio. */
+static kf_prog *kf_asia_abrir(struct bp_kf_cache *c, int k, int e) {
+    const uint64_t clave = ((uint64_t)1 << 32) + 2048u + (uint64_t)(k * KF_N_ASIA + e); /* tras las de kf_prog_sistema */
+    kf_prog *p;
+    if (kf_prog_ya(c, clave, &p)) return p;
+    p = kf_prog_nuevo(c, 0);
+    if (!p) return NULL;
+    p->cara = kf_asia[k].cara[e];
+    for (int suelto = c->dir != kf_dir_sistema; suelto >= 0 && !p->fp && !p->sin_memoria; suelto--) {
+        char ruta[1024];
+        if (kf_asia_ruta(ruta, c->dir, k, suelto)) kf_prog_fichero(c, p, ruta, KF_MAX_COLECCION);
+    }
+    return kf_prog_acabar(c, p, clave);
+}
+
+/* Las caras de Asia que hay, en el orden en que se busca en ellas: antes las de la escritura, por su estilo, luego las demás y al final las
+ * otras de cada fichero. Se abren según hacen falta: sig es la siguiente posición que mirar (kf_asia_sitio). */
+typedef struct kf_orden {
+    int n, sig;
+    struct {
+        const kf_prog *p;
+        int sitio;
+    } cara[KF_N_CARAS_ASIA * KF_N_ASIA];
+} kf_orden;
+
+/* k * KF_N_ASIA + e de la posición t, de 9 * KF_N_CARAS_ASIA * KF_N_ASIA, de ese orden; -1 si en ella no hay nada nuevo. */
+static int kf_asia_sitio(int escritura, int estilo, int t) {
+    const int busca = t / (KF_N_CARAS_ASIA * KF_N_ASIA), k = t / KF_N_ASIA % KF_N_CARAS_ASIA, e = t % KF_N_ASIA;
+    const int8_t *const cara = kf_asia[k].cara;
+    const bool suya = cara[escritura] >= 0;
+    if (cara[e] < 0 || kf_asia_va(k, estilo) != busca % 3 || (busca < 6 && suya != (busca < 3))) return -1;
+    int una = suya ? escritura : 0, igual = 0;
+    while (cara[una] < 0) una++;
+    while (cara[igual] != cara[e]) igual++; /* una cara que vale para varias escrituras se abre una vez */
+    if (igual < e || (cara[e] == cara[una]) != (busca < 6)) return -1;
+    return k * KF_N_ASIA + e;
+}
+
+/* En qué cara de Asia está u: (1 + su sitio) << 16 | glifo; 0 si no la tiene ninguna, que no depende de f, y -1 si faltó memoria. */
+static int kf_letra_sitio(struct bp_kf_cache *c, const bp_kf_fuente *f, uint32_t u) {
+    const int escritura = f->asia - 1, estilo = f->estilo_asia >> 4;
+    const unsigned reservas = bp_reserva_faltas();
+    const int faltas = c->faltas;
+    kf_orden **const po = &c->orden[4 * escritura + (estilo & KF_NEGRITA ? 1 : 0) + (estilo & KF_SERIF ? 2 : 0)];
+    if (!*po && !(*po = (kf_orden *)calloc(1, sizeof(**po)))) return -1;
+    kf_orden *const o = *po;
+    for (int i = 0;; i++) {
+        for (; i == o->n && o->sig < 9 * KF_N_CARAS_ASIA * KF_N_ASIA; o->sig++) {
+            const int s = kf_asia_sitio(escritura, estilo, o->sig);
+            const kf_prog *p = s >= 0 ? kf_asia_abrir(c, s / KF_N_ASIA, s % KF_N_ASIA) : NULL;
+            if (bp_reserva_faltas() != reservas || c->faltas != faltas) return -1;
+            if (!p) continue;
+            o->cara[o->n].p = p;
+            o->cara[o->n++].sitio = s;
+        }
+        if (i == o->n) return 0;
+        const int gid = kf_tt_por_unicode(o->cara[i].p->fp, u);
+        if (gid > 0) return (1 + o->cara[i].sitio) << 16 | gid;
+    }
+}
+
+/* ¿Deja tinta y significa lo mismo en cualquier fuente? No los espacios, los de control ni los de uso privado. */
+enum { KF_FIN_LETRAS = 0xF0000 }; /* detrás, solo uso privado */
+static bool kf_letra_visible(uint32_t u) {
+    if (u <= 0x20 || (u >= 0x7F && u <= 0xA0) || (u >= 0x2000 && u <= 0x200F) || (u >= 0x2028 && u <= 0x202F) || (u >= 0x205F && u <= 0x206F)) return false;
+    return u != 0xAD && u != 0x3000 && u != 0xFEFF && !(u >= 0xD800 && u <= 0xF8FF) && !(u >= 0xFFF0 && u <= 0xFFFF) && u < KF_FIN_LETRAS;
+}
+
+/* La cara de donde se saca la letra u, que la de f no tiene, y su glifo en *gid; NULL si no la tiene ninguna. Las de Europa, antes de la
+ * latina; las demás, antes de las de Asia. No depende de qué se haya dibujado antes. Lo que se busca en Asia no se olvida, tampoco lo que
+ * no está: un PDF que repite miles de letras sin cara las busca una vez. Con *falta, de quien va por delante, no abre nada: si aún no se
+ * sabe lo deja en true. Pide el cerrojo de la caché, que va antes que el de un programa: quien llama no puede tener ninguno. */
+static kf_prog *kf_otra_cara(const bp_kf_fuente *f, uint32_t u, int *gid, bool *falta) {
+    struct bp_kf_cache *const c = f->prog->doc;
+    const unsigned reservas = bp_reserva_faltas();
+    const int cara = f->estilo_asia & 15;
+    kf_prog *p = NULL;
+    *gid = 0;
+    pthread_mutex_lock(&c->mu);
+    for (int vez = 0; vez < 2 && *gid <= 0; vez++) {
+        if ((vez == 0) == (u < 0x2000)) {
+            if (falta && !(c->latinas >> cara & 1)) {
+                *falta = true;
+                break;
+            }
+            p = kf_sustituto(c, c->dir, cara);
+            if (bp_reserva_faltas() == reservas) c->latinas |= 1u << cara;
+            *gid = p ? kf_tt_por_unicode(p->fp, u) : 0;
+        } else if (!c->sin_cara || !(c->sin_cara[u >> 3] >> (u & 7) & 1)) {
+            const uint64_t clave = (uint64_t)f->asia << 32 | (uint64_t)(f->estilo_asia >> 4) << 24 | u; /* asia no es 0 */
+            int v = kf_indice_buscar(&c->letras, clave);
+            if (v < 0 && falta) {
+                *falta = true;
+                break;
+            }
+            if (v < 0 && (v = kf_letra_sitio(c, f, u)) > 0) (void)kf_indice_poner(&c->letras, clave, v); /* si no cabe, se vuelve a buscar */
+            if (v == 0 && !c->sin_cara) c->sin_cara = (uint8_t *)calloc(KF_FIN_LETRAS / 8, 1);
+            if (v == 0 && c->sin_cara) c->sin_cara[u >> 3] |= (uint8_t)(1u << (u & 7));
+            p = v > 0 ? kf_asia_abrir(c, ((v >> 16) - 1) / KF_N_ASIA, ((v >> 16) - 1) % KF_N_ASIA) : NULL;
+            *gid = p ? v & 0xFFFF : 0;
+        }
+    }
+    pthread_mutex_unlock(&c->mu);
+    if (*gid <= 0) p = NULL, *gid = 0;
+    return p;
 }
 
 /* La fuente de un Tf que no lleva a ningún diccionario de fuente válido: Helvetica, como PDFium. */
@@ -2144,7 +2272,9 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     kf_prog *prog = (ff && ff->type == BP_VAL_STREAM) ? kf_prog_de(c, doc, arena, ff, pista) : NULL;
     bool sustituta = !prog, la_suya = false;
     int por_glifo = KF_SIN_GLIFO;
-    int cara_asia = -1; /* la cara pedida, si puede acabar siendo de Asia oriental por lo que diga /ToUnicode */
+    int asia = -1, estilo_asia = 0;
+    c->dir = dir;
+    bool puede_asia = false; /* puede acabar siendo de Asia oriental por lo que diga /ToUnicode */
     if (sustituta && !compuesta) prog = kf_prog_simbolos(c, doc, arena, fd);
     if (!prog) {
         const int cara = kf_cara(doc, arena, compuesta ? cidf : fd, desc);
@@ -2156,11 +2286,14 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
         if (prog && compuesta && kfp_cmap(prog->fp, 3, 1, 0) < 0) prog = NULL; /* se busca por Unicode: ha de tenerlo */
         if (prog && compuesta) por_glifo = KF_SU_GLIFO;
         if (!prog && compuesta) {
-            cara_asia = cara;
+            puede_asia = true;
             const int e = kf_asia_de_orden(bp_dict_get_resolved(
                 doc, arena, bp_dict_get_resolved(doc, arena, cidf, "CIDSystemInfo"), "Ordering"));
-            if (e >= 0) prog = kf_prog_asia(c, dir, e, kf_nombre(doc, arena, cidf), cara);
-            if (prog) cara_asia = -1;
+            estilo_asia = kf_asia_estilo(kf_nombre(doc, arena, cidf), cara);
+            if (e >= 0) prog = kf_prog_asia(c, dir, e, estilo_asia);
+            estilo_asia = estilo_asia << 4 | cara;
+            asia = e;
+            if (prog) puede_asia = false;
         }
         if (!prog) prog = kf_sustituto(c, dir, cara);
         const char *nm = kf_nombre(doc, arena, compuesta ? cidf : fd);
@@ -2184,15 +2317,18 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     const size_t antes = c->bytes;
     if (compuesta) kf_cargar_compuesta(c, doc, arena, fd, cidf, f, tipo2);
     if (tipo2 && kf_cid_es_glifo(doc, arena, cidf)) f->por_glifo = (uint8_t)por_glifo;
-    if (cara_asia >= 0) {
+    if (puede_asia) {
         const int e = kf_asia_de_unicode(&f->unicode);
-        kf_prog *q = e >= 0 ? kf_prog_asia(c, dir, e, kf_nombre(doc, arena, cidf), cara_asia) : NULL;
+        kf_prog *q = e >= 0 ? kf_prog_asia(c, dir, e, estilo_asia >> 4) : NULL;
+        if (e >= 0) asia = e;
         if (q) {
             f->prog = q;
             kfp_matriz(q->fp, f->fm);
             if (f->por_glifo) f->por_glifo = KF_GLIFO_CORE; /* ya no es Arial: por el Unicode del glifo */
         }
     }
+    f->asia = (uint8_t)(asia + 1);
+    f->estilo_asia = (uint8_t)estilo_asia;
     if (!compuesta) kf_cargar_simple(doc, arena, fd, desc, f, es_tt);
     /* cada diccionario lee su CMap, su /W y su /W2 aunque los comparta con otros: cuentan en el tope */
     const size_t rangos = ((size_t)f->cmap.n + (size_t)f->notdef.n + (size_t)f->unicode.n) * sizeof(kf_rango);
@@ -2534,6 +2670,9 @@ void bp_kf_cache_liberar(struct bp_kf_cache *c) {
     kf_indice_liberar(&c->fallan[0]);
     kf_indice_liberar(&c->fallan[1]);
     kf_indice_liberar(&c->prog_ind);
+    kf_indice_liberar(&c->letras);
+    free(c->sin_cara);
+    for (int i = 0; i < 16; i++) free(c->orden[i]);
     for (int i = 0; i < c->n_progs; i++) kf_prog_liberar(c->progs[i]);
     free(c->progs);
     kf_taller_liberar(atomic_load_explicit(&c->taller, memory_order_relaxed));
@@ -2889,7 +3028,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
         if (dy) *dy = 0.0;
         return;
     }
-    const kfp_fuente *fp = f->prog->fp;
+    const kfp_fuente *const fp = f->prog->fp;
     double tam = fabs(e->tam) < 1e9 ? e->tam : 0.0;
     double th = fabs(e->th) < 1e6 ? e->th : 1.0;
     double tc = fabs(e->tc) < 1e9 ? e->tc : 0.0, tw = fabs(e->tw) < 1e9 ? e->tw : 0.0;
@@ -2898,7 +3037,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
     bp_mat fm = {f->fm[0], f->fm[1], f->fm[2], f->fm[3], f->fm[4], f->fm[5]};
     double plano = bp_aplanado(e->ctm, BP_APLANADO_PX);
     /* la parte lineal de glifo -> usuario y de glifo -> lienzo es la misma para todos los que no se estrechan */
-    const bp_mat lin = bp_mat_mul(bp_mat_mul(fm, (bp_mat){tam * th, 0.0, 0.0, tam, 0.0, 0.0}), e->tm), lin_px = bp_mat_mul(lin, e->ctm);
+    bp_mat lin = bp_mat_mul(bp_mat_mul(fm, (bp_mat){tam * th, 0.0, 0.0, tam, 0.0, 0.0}), e->tm), lin_px = bp_mat_mul(lin, e->ctm);
     const double mg = e->margen + 2.0;
     if (pinta) {
         bp_mat td = bp_mat_mul(e->tm, e->ctm);
@@ -2914,7 +3053,8 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
         pthread_mutex_unlock(&f->prog->mu);
         memo->prog = f->prog;
     }
-    if (!memo) pthread_mutex_lock(&f->prog->mu);
+    kf_prog *prog = f->prog; /* el de la letra, casi siempre el de f; otro solo sin memo (kf_otra_cara) */
+    if (!memo) pthread_mutex_lock(&prog->mu);
     kf_tanda tanda;
     tanda.n = 0;
     int64_t puntos = ruta ? ruta->pt_len : 0; /* los de la ruta más los de la tanda pendiente */
@@ -2923,7 +3063,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
         int gid;
         double w0;
         bool espacio = false;
-        uint32_t cid = 0;
+        uint32_t cid = 0, u = 0;
         const kf_vert *vert = NULL;
         bool por_numero = false; /* gid sale de kf_tt_por_cid */
         if (!f->compuesta) {
@@ -2935,7 +3075,6 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
             uint32_t cod = 0;
             int n = kf_sig_cid(f, bytes, len, pos, &cod, &cid, &espacio);
             pos += (size_t)n;
-            uint32_t u = 0;
             if (f->sustituta && f->unicode_por_cid) {
                 gid = kf_rango_buscar(&f->unicode, cid, 4, &u) ? kf_tt_por_unicode(fp, u & ~KF_GIRA) : 0;
                 if (u & KF_GIRA) gid = kfp_vertical(fp, gid);
@@ -2973,22 +3112,40 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
         }
         if (hubo) *hubo = true;
         if (pinta && puntos >= BP_KF_MAX_PUNTOS) pinta = false;
+        const bool otra = gid == 0 && pinta && f->asia && kf_letra_visible(u & ~KF_GIRA);
+        if (otra || prog != f->prog) {
+            if (tanda.n > 0) kf_tanda_poner(&tanda, ruta); /* sin el cerrojo, sus contornos se pueden soltar */
+            pthread_mutex_unlock(&prog->mu);
+            kf_prog *const q = otra ? kf_otra_cara(f, u & ~KF_GIRA, &gid, e->falta) : NULL;
+            const kf_prog *const antes = prog;
+            prog = q ? q : f->prog;
+            pthread_mutex_lock(&prog->mu);
+            if (e->falta && *e->falta) break;
+            if (q && (u & KF_GIRA)) gid = kfp_vertical(q->fp, gid);
+            if (prog != antes) {
+                double m[6];
+                kfp_matriz(prog->fp, m);
+                fm = (bp_mat){m[0], m[1], m[2], m[3], m[4], m[5]};
+                lin = bp_mat_mul(bp_mat_mul(fm, (bp_mat){tam * th, 0.0, 0.0, tam, 0.0, 0.0}), e->tm);
+                lin_px = bp_mat_mul(lin, e->ctm);
+            }
+        }
         if (pinta || w0 < 0.0) {
             bool temporal = false;
-            const bool cabe = gid >= 0 && gid < f->prog->n_glifos;
-            kf_glifo *g = cabe ? __atomic_load_n(&f->prog->g[gid], __ATOMIC_ACQUIRE) : NULL;
+            const bool cabe = gid >= 0 && gid < prog->n_glifos;
+            kf_glifo *g = cabe ? __atomic_load_n(&prog->g[gid], __ATOMIC_ACQUIRE) : NULL;
             if (g && g->coste > KF_CARA && e->pagina && (!e->falta || __atomic_load_n(&g->pagina, __ATOMIC_RELAXED) != e->pagina)) g = NULL;
             if (!g && cabe && e->falta) {
                 *e->falta = true;
                 break;
             }
             if (!g) {
-                if (memo) pthread_mutex_lock(&f->prog->mu);
-                g = kf_glifo_de(f->prog, gid, &temporal);
-                if (memo) pthread_mutex_unlock(&f->prog->mu);
+                if (memo) pthread_mutex_lock(&prog->mu);
+                g = kf_glifo_de(prog, gid, &temporal);
+                if (memo) pthread_mutex_unlock(&prog->mu);
             }
             if (w0 < 0.0) /* sin /Widths: el avance del programa */
-                w0 = (g && g->avance >= 0.0f) ? (double)g->avance * f->fm[0] : 0.0;
+                w0 = (g && g->avance >= 0.0f) ? (double)g->avance * fm.a : 0.0;
             if (pinta && g && g->n_ops > 0 && !(f->sustituta && gid == 0)) { /* sin glifo en la sustituta */
                 /* glifo -> texto (con tamaño, escala, subida y la pluma) -> usuario */
                 double ox = tx, oy = ty + subida;
@@ -2999,7 +3156,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
                 /* una letra más ancha que lo que avanza en el PDF (una Arial Narrow servida con Arial) se estrecha
                  * hasta caber: si no, se monta en la siguiente. Si es la cara que se pide, unos anchos casi iguales son
                  * redondeo u otra versión de ella, y se deja como es */
-                const double av = f->estrechar && !f->vertical ? (double)g->avance * f->fm[0] : 0.0;
+                const double av = f->estrechar && !f->vertical ? (double)g->avance * fm.a : 0.0;
                 const double estrecha = w0 > 0.0 && av > w0 + 0.001 && !(f->la_suya && w0 >= 0.98 * av) ? w0 / av : 1.0;
                 bp_mat par = {tam * th * estrecha, 0.0, 0.0, tam, ox, oy};
                 bp_mat gm = bp_mat_mul(bp_mat_mul(fm, par), e->tm);
@@ -3029,9 +3186,9 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
                     bool ap_temporal = false;
                     const kf_plano *ap = memo ? (const kf_plano *)memo->plano[gid % BP_KF_MEMO] : NULL;
                     if (!ap || !kf_plano_es(ap, gid, (const double[5]){gm.a, gm.b, gm.c, gm.d, plano})) {
-                        if (memo) pthread_mutex_lock(&f->prog->mu);
-                        ap = kf_plano_de(f->prog, gid, g, gm, plano, &ap_temporal);
-                        if (memo) pthread_mutex_unlock(&f->prog->mu);
+                        if (memo) pthread_mutex_lock(&prog->mu);
+                        ap = kf_plano_de(prog, gid, g, gm, plano, &ap_temporal);
+                        if (memo) pthread_mutex_unlock(&prog->mu);
                         if (memo && ap && !ap_temporal) memo->plano[gid % BP_KF_MEMO] = ap;
                     }
                     if (ap) puntos += ap->n_pts;
@@ -3058,7 +3215,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
         }
     }
     if (tanda.n > 0) kf_tanda_poner(&tanda, ruta);
-    if (!memo) pthread_mutex_unlock(&f->prog->mu);
+    if (!memo) pthread_mutex_unlock(&prog->mu);
     if (!(fabs(tx) < 1e15)) tx = 0.0;
     if (!(fabs(ty) < 1e15)) ty = 0.0;
     if (dx) *dx = tx;

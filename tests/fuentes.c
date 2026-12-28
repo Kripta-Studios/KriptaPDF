@@ -27,10 +27,13 @@
  * 15. Letras japonesas sin incrustar: salen de la cara japonesa, por la colección de sus CID (Japan1) o, si no la dicen, por
  *     lo que diga /ToUnicode; una fuente que solo lleva a letras latinas no la usa. También los CID que el CMap horizontal de
  *     UTF-16 no menciona: las formas verticales y los que solo están en el de UCS-2.
+ *     La letra que esa cara no tiene sale de otra: la A, de la latina; las demás, de las otras de Asia oriental.
  * 16. Una CIDFontType2 sin incrustar, de colección Identity y sin /ToUnicode, o con uno que no dice nada de ese código: el CID es
  *     el número del glifo en la cara que se llama como ella, y en Arial, el que tiene en Arial aunque la cara numere de otra
  *     forma. Nada, si la cara es otra, si la colección no es ésa, si hay /CIDToGIDMap o si no hay tal glifo.
+ * 17. Lo que cuestan las letras que no tiene ninguna cara: se buscan una vez, aunque sean muchas y se repitan.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
+#include "coste.h"
 #include "prueba.h"
 
 enum { LADO = 100, NPAG = 27 };
@@ -355,6 +358,7 @@ static void asia_sin_incrustar(void) {
         {"STHeiti Light.ttc", 0x0041, 0x752856FD},
         {"msjh.ttc", 0x570B2550, 0},
         {"AppleSDGothicNeo.ttc", 0xD55C3001, 0},
+        {"msgothic.ttc", 0x2FE0, 0}, /* no es ningún carácter: no lo tiene ninguna cara del sistema */
         {"Arial.ttf", 0x0041, 0},
         {"arial.ttf", 0x0041, 0},
         {"LiberationSans-Regular.ttf", 0x0041, 0},
@@ -375,6 +379,8 @@ static void asia_sin_incrustar(void) {
         {"MHei", "UniCNS-UCS2-H", "CNS1", "2550", NULL},         /* su CID no está en UniCNS-UTF16-H */
         {"HYGoThic", "Identity-H", "Korea1", "1F78", NULL},      /* la coma, en su forma vertical ('vert') */
         {"SimHei", "UniGB-UTF16-H", "GB1", "7528", NULL},        /* su CID es también el del radical 2F64 */
+        {"HYGoThic", "Identity-H", "Korea1", "0022", NULL},      /* la A, que su cara no tiene: de la latina */
+        {"SimHei", "Identity-H", "Identity", "0007", "2 beginbfchar <0007> <2FE0> <0008> <56FD> endbfchar"}, /* de una japonesa */
     };
     enum { N = sizeof(pag) / sizeof(pag[0]), NF = sizeof(ficheros) / sizeof(ficheros[0]) };
     for (int i = 0; i < NF; i++) {
@@ -420,6 +426,54 @@ static void asia_sin_incrustar(void) {
     bp_close(d);
     pdf_liberar(&p);
     for (int i = 0; i < NF; i++) remove(ficheros[i].nombre);
+}
+
+/* Segundos de CPU, los mejores de tres, de una página que escribe quince veces 40.000 letras y otras 40.000, las mismas (otras = 4) o no
+ * (5: es el plano de Unicode, sin asignar, así que no las tiene ninguna cara). */
+static double letras_sin_cara(int otras) {
+    enum { LETRAS = 40000, VECES = 15 };
+    static uint8_t px[LADO * LADO * 4];
+    char c[128];
+    texto t = {0};
+    pdf p = {0};
+    pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf_objeto(&p, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    for (int i = 0; i < VECES; i++) anadir(&t, " 4 0 R 5 0 R", 12);
+    anadir(&t, "", 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [%s] /Resources << /Font << /F4 6 0 R /F5 9 0 R >> >> >>",
+               (const char *)t.b);
+    for (int k = 0; k < 2; k++) {
+        t.n = 0;
+        anadir(&t, c, (size_t)snprintf(c, sizeof(c), "BT /F%d 1 Tf 10 50 Td <", k ? otras : 4));
+        for (int i = 0; i < LETRAS; i++) anadir(&t, c, (size_t)snprintf(c, sizeof(c), "%04X", i));
+        anadir(&t, "> Tj ET", 7);
+        pdf_flujo(&p, t.b, t.n, "%s", "");
+    }
+    for (int plano = 4; plano < 6; plano++) {
+        const int o = plano == 4 ? 6 : 9;
+        pdf_objeto(&p, "<< /Type /Font /Subtype /Type0 /BaseFont /SimHei /Encoding /Identity-H /DescendantFonts [%d 0 R] /ToUnicode %d 0 R >>", o + 1, o + 2);
+        pdf_objeto(&p, "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SimHei /DW 0 /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>");
+        t.n = 0;
+        anadir(&t, c, (size_t)snprintf(c, sizeof(c), "1 begincodespacerange <0000> <FFFF> endcodespacerange\n"));
+        for (int i = 0; i < LETRAS; i += 128) {
+            const unsigned u = (unsigned)(plano - 1) * 0x10000u + (unsigned)i; /* sin los 0x10000 de UTF-16 */
+            anadir(&t, c, (size_t)snprintf(c, sizeof(c), "1 beginbfrange <%04X> <%04X> <%04X%04X> endbfrange\n", i, i + 127, 0xD800u + (u >> 10), 0xDC00u + (u & 1023u)));
+        }
+        pdf_flujo(&p, t.b, t.n, "%s", "");
+    }
+    free(t.b);
+    pdf_acabar(&p);
+    double mejor = 1e9;
+    for (int vez = 0; vez < 3; vez++) {
+        bp_doc *d = pdf_abrir(&p);
+        const double t0 = cpu_s();
+        dibujar(d, 0, LADO, LADO, 1, px);
+        const double dt = cpu_s() - t0;
+        if (dt < mejor) mejor = dt;
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+    return mejor;
 }
 
 /* La caja es el glifo 1 y la letra A en todas las caras. */
@@ -598,6 +652,9 @@ int main(void) {
     pdf_liberar(&p);
     sin_incrustar();
     asia_sin_incrustar();
+    const double mismas = letras_sin_cara(4), otras = letras_sin_cara(5);
+    COMPROBAR(ANALIZADOR || otras < 4.0 * mismas + 0.1, "80.000 letras sin cara: %.3f s, y %.3f si son 40.000", otras, mismas);
+    printf("letras_sin_cara: %.3f y %.3f s\n", mismas, otras);
     por_numero();
     sin_cara();
     por_unicode();
