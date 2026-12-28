@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Imágenes en línea BI ... ID ... EI (ISO 32000-1, 8.9.7). Kripta Studios, 2026-12-20.
- * Incluido por bp_render.c después de bp_skip_inline_image.
+ * Incluido por bp_render.c.
  *
- * Lectura byte a byte a través de bp_inl_rd, que pide más datos al lector de contenido cuando hace falta
+ * Se lee a través de bp_inl_rd, que pide más datos al lector de contenido cuando hace falta
  * (bp_cr_refill puede mover el búfer: aquí nunca se guardan punteros a él, todo se copia).
  *   1. Diccionario: de BI hasta el operador ID (fuera de cadenas), como mucho BP_INL_DICT_MAX bytes.
  *   2. Un espacio en blanco tras ID (CR LF cuenta como uno).
  *   3. Datos: si el diccionario da /L (o /Length) o, sin filtros, el tamaño se calcula de W, H, BPC y los
  *      componentes, se leen esos bytes y se comprueba que siga EI; si no, se busca EI tras un blanco o tras el
- *      fin de los datos (bp_inl_buscar_ei), seguido de blanco, delimitador o fin, y de texto que parezca contenido
- *      (no binario). Tope BP_INL_DATOS_MAX.
+ *      fin de los datos (bp_inl_buscar_ei), fuera de los tramos que el filtro da por datos (bp_inl_medir), seguido de blanco,
+ *      delimitador o fin, y de algo que parezca contenido (no binario). Tope BP_INL_DATOS_MAX.
  *   4. Claves y nombres abreviados (tabla 93: BPC CS D DP F H IM I W L; G RGB CMYK I AHx A85 LZW Fl RL CCF DCT)
  *      a los nombres de un XObject imagen; un /CS con nombre que no sea de dispositivo se busca en
  *      /Resources /ColorSpace.
@@ -56,6 +56,29 @@ static bool bp_inl_put(bp_inl_buf *b, int c) {
     }
     b->d[b->n++] = (uint8_t)c;
     return true;
+}
+
+/* n bytes seguidos. */
+static void bp_inl_poner(bp_inl_buf *b, const uint8_t *p, size_t n) {
+    if (b->roto || n == 0) return;
+    if (n > b->max - b->n) {
+        b->roto = true;
+        return;
+    }
+    if (n > b->cap - b->n) {
+        size_t nc = b->cap ? b->cap * 2 : 256;
+        if (nc < b->n + n) nc = b->n + n;
+        if (nc > b->max) nc = b->max;
+        uint8_t *nd = (uint8_t *)realloc(b->d, nc);
+        if (!nd) {
+            b->roto = true;
+            return;
+        }
+        b->d = nd;
+        b->cap = nc;
+    }
+    memcpy(b->d + b->n, p, n);
+    b->n += n;
 }
 
 static inline bool bp_inl_blanco(int c) {
@@ -114,15 +137,49 @@ static bool bp_inl_leer_dict(bp_inl_rd *r, bp_inl_buf *db) {
     }
 }
 
-/* ¿Parece contenido lo que sigue a un EI candidato? Mira hasta 32 bytes sin consumirlos: deben ser texto. */
-static bool bp_inl_sigue_texto(const uint8_t *p, const uint8_t *end) {
-    size_t n = (size_t)(end - p);
-    if (n > 32) n = 32;
-    for (size_t i = 0; i < n; i++) {
-        uint8_t c = p[i];
-        if (!(c >= 32 && c < 127) && c != 9 && c != 10 && c != 12 && c != 13) return false;
+static inline bool bp_inl_texto(int c) {
+    return (c >= 32 && c < 127) || (c != 0 && bp_inl_blanco(c));
+}
+
+/* ¿Parece contenido lo que sigue a un EI candidato? Mira hasta 32 bytes sin consumirlos. Tienen que ser texto, salvo dentro de cadenas, nombres
+ * y comentarios, donde cabe cualquier byte (7.3.4.2, 7.3.5 y 7.2.3): con uno que no lo sea, para no tomar los datos por contenido, tiene que
+ * verse también un operador. Lo que va tras el ID de otra imagen en línea ya no se mira. */
+static bool bp_inl_sigue_contenido(const uint8_t *p, const uint8_t *end) {
+    if (end - p > 32) end = p + 32;
+    bool raro = false, orden = false, otra = false;
+    while (p < end) {
+        const uint8_t c = *p;
+        if (c == '(') {
+            for (int prof = 0; p < end; p++) {
+                raro |= !bp_inl_texto(*p);
+                if (*p == '\\' && p + 1 < end) raro |= !bp_inl_texto(*++p);
+                else if (*p == '(') prof++;
+                else if (*p == ')' && --prof == 0) break;
+            }
+            p++;
+        } else if (c == '%') {
+            for (; p < end && *p != '\n' && *p != '\r'; p++) raro |= !bp_inl_texto(*p);
+        } else if (!bp_inl_texto(c)) {
+            return false;
+        } else if (bp_inl_blanco(c) || (bp_inl_delim(c) && c != '/')) {
+            p++;
+        } else {
+            const uint8_t *const de = p;
+            bool letras = c != '/';
+            for (; p < end && (p == de || (!bp_inl_blanco(*p) && !bp_inl_delim(*p))); p++) {
+                if (!bp_inl_texto(*p)) {
+                    if (c != '/') return false;
+                    raro = true;
+                }
+                letras &= (*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || *p == '*' || *p == '\'' || *p == '"';
+            }
+            if (!letras || p - de > 3) continue;
+            orden = true;
+            if (otra && p - de == 2 && de[0] == 'I' && de[1] == 'D') return true;
+            otra |= p - de == 2 && de[0] == 'B' && de[1] == 'I';
+        }
     }
-    return true;
+    return orden || !raro;
 }
 
 /* Cómo acaban los datos según su primer filtro. */
@@ -132,13 +189,14 @@ typedef enum bp_inl_fin {
     BP_INL_A85,        /* ASCII85Decode: en «~>» */
     BP_INL_RL,         /* RunLengthDecode: en un byte 128 */
     BP_INL_DCT,        /* DCTDecode: en FF D9 */
+    BP_INL_FLATE,
     BP_INL_COMPRIMIDO, /* los demás binarios */
 } bp_inl_fin;
 
 static bp_inl_fin bp_inl_fin_de(bp_doc *doc, bp_arena *arena, const bp_val *d) {
     static const struct { const char *nombre; bp_inl_fin fin; } tab[] = {
         {"AHx", BP_INL_HEX}, {"ASCIIHexDecode", BP_INL_HEX}, {"A85", BP_INL_A85}, {"ASCII85Decode", BP_INL_A85},
-        {"Fl", BP_INL_COMPRIMIDO}, {"FlateDecode", BP_INL_COMPRIMIDO}, {"LZW", BP_INL_COMPRIMIDO},
+        {"Fl", BP_INL_FLATE}, {"FlateDecode", BP_INL_FLATE}, {"LZW", BP_INL_COMPRIMIDO},
         {"LZWDecode", BP_INL_COMPRIMIDO}, {"RL", BP_INL_RL}, {"RunLengthDecode", BP_INL_RL},
         {"CCF", BP_INL_COMPRIMIDO}, {"CCITTFaxDecode", BP_INL_COMPRIMIDO}, {"DCT", BP_INL_DCT},
         {"DCTDecode", BP_INL_DCT},
@@ -151,32 +209,115 @@ static bp_inl_fin bp_inl_fin_de(bp_doc *doc, bp_arena *arena, const bp_val *d) {
     return BP_INL_CRUDO;
 }
 
+/* Los tramos que el filtro da por datos, según se leen: un EI de dentro no acaba la imagen. */
+typedef struct bp_inl_tramos {
+    bp_inl_fin fin;
+    int paso;         /* bytes leídos de la cabecera del tramo; -1: ya no se sabe */
+    size_t salta;     /* bytes seguros que faltan */
+    unsigned v;       /* los de la cabecera */
+    bool ultimo, acabado; /* acabado: el filtro ha dicho su fin */
+} bp_inl_tramos;
+
+/* Entra c, que no está en un tramo. RunLengthDecode: cada tramo dice cuánto ocupa (7.4.5). DCTDecode: los segmentos de antes de
+ * la primera pasada. FlateDecode: los bloques guardados sin comprimir (RFC 1951, 3.2.4), que pueden llevar texto; a partir de uno
+ * comprimido no se sigue. */
+static void bp_inl_medir(bp_inl_tramos *t, int c) {
+    if (t->paso < 0 || t->acabado) return;
+    if (t->fin == BP_INL_RL) {
+        if (c == 128) t->acabado = true;
+        else t->salta = c < 128 ? (size_t)c + 1 : 1;
+        return;
+    }
+    const int k = t->paso++;
+    t->v = t->v << 8 | (unsigned)c;
+    if (t->fin == BP_INL_DCT) {
+        if (k == 0 || k == 2) {
+            if (c != 0xFF) t->paso = -1;
+        } else if (k == 1) {
+            if (c != 0xD8) t->paso = -1;
+        } else if (k == 3) {
+            if (c == 0xFF) t->paso = 3; /* relleno */
+            else if (c < 0xC0 || c == 0xDA || (c >= 0xD0 && c <= 0xD9)) t->paso = -1;
+        } else if (k == 5) {
+            const size_t n = t->v & 0xFFFFu;
+            t->paso = n >= 2 ? 2 : -1;
+            if (n > 2) t->salta = n - 2;
+        }
+        return;
+    }
+    if (k == 1) { /* la cabecera de zlib (RFC 1950) */
+        if ((t->v & 0x0F00u) != 0x0800u || (t->v & 0xFFFFu) % 31u != 0 || (c & 0x20)) t->paso = -1;
+    } else if (k == 2) {
+        if (c & 6) t->paso = -1;
+        t->ultimo = c & 1;
+    } else if (k == 6) {
+        const unsigned n = (t->v >> 24 & 0xFFu) | (t->v >> 8 & 0xFF00u), no = (t->v >> 8 & 0xFFu) | (t->v << 8 & 0xFF00u);
+        t->paso = n == (~no & 0xFFFFu) ? 2 : -1;
+        if (t->paso > 0) t->salta = n;
+        t->acabado = t->paso > 0 && n == 0 && t->ultimo; /* detrás, la suma de comprobación */
+    }
+}
+
 /* Paso 3 sin longitud conocida: copia en *pb hasta EI, y lo consume. Delante de EI va un blanco, pero los datos con filtro
  * saben dónde acaban: detrás de su fin puede ir pegado. En ASCII85, «EI» y los delimitadores también son datos: hasta su
  * fin, solo vale un EI entre blancos. */
 static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
     int prev = -1, antes = -1;
-    bool acabado = false; /* ya ha salido «~>» */
+    bool acabado = false; /* ya ha salido «~>», o «>» */
+    bp_inl_tramos t = {.fin = fin, .paso = fin == BP_INL_RL || fin == BP_INL_DCT || fin == BP_INL_FLATE ? 0 : -1};
     for (;;) {
-        int c = bp_inl_get(r);
-        if (c < 0) return false;
-        if (c == '>' && prev == '~') acabado = true;
+        size_t n = (size_t)(*r->pend - *r->pp);
+        while (n < 40 && r->cr && !r->cr->eof) { /* lo que se mira por delante */
+            const size_t habia = n;
+            bp_cr_refill(r->cr, r->pp, r->pend);
+            if ((n = (size_t)(*r->pend - *r->pp)) == habia) break;
+        }
+        /* De una vez, lo que queda del tramo o lo que hay hasta la E siguiente (o el «>», si acaba en él). */
+        if (t.salta > 0) {
+            if (n > t.salta) n = t.salta;
+            t.salta -= n;
+            t.acabado = t.salta == 0 && t.ultimo;
+        } else if (fin == BP_INL_HEX || fin == BP_INL_A85) {
+            const uint8_t *const p = *r->pp;
+            size_t k = 0;
+            while (k < n && p[k] != 'E' && p[k] != '>') k++;
+            n = k;
+        } else if (t.paso < 0 || t.acabado) {
+            const uint8_t *const e = n > 0 ? (const uint8_t *)memchr(*r->pp, 'E', n) : NULL;
+            if (e) n = (size_t)(e - *r->pp);
+        } else {
+            n = 0;
+        }
+        if (n > 0) {
+            bp_inl_poner(pb, *r->pp, n);
+            *r->pp += n;
+            antes = n > 1 ? (*r->pp)[-2] : prev;
+            prev = (*r->pp)[-1];
+            continue;
+        }
+        if (*r->pp >= *r->pend) return false;
+        const int c = *(*r->pp)++;
+        const uint8_t *const p = *r->pp;
+        const size_t hay = (size_t)(*r->pend - p);
+        /* A una RunLengthDecode le puede faltar el fin: el blanco de delante de EI no es la cabecera de un tramo. */
+        const bool falta = fin == BP_INL_RL && bp_inl_blanco(c) && hay >= 2 && p[0] == 'E' && p[1] == 'I' &&
+                           (hay == 2 || bp_inl_blanco(p[2]));
+        if (falta) t.paso = -1;
+        const bool ya = t.acabado || acabado;
+        if (t.paso >= 0) bp_inl_medir(&t, c);
+        if (c == '>' && (fin == BP_INL_HEX || (fin == BP_INL_A85 && prev == '~'))) acabado = true;
         const bool blanco = prev < 0 || bp_inl_blanco(prev);
-        const bool binario = fin == BP_INL_COMPRIMIDO || (fin == BP_INL_RL && prev == 128) || (fin == BP_INL_DCT && prev == 0xD9 && antes == 0xFF);
+        const bool binario = fin == BP_INL_COMPRIMIDO || fin == BP_INL_FLATE || (fin == BP_INL_RL && prev == 128) ||
+                             (fin == BP_INL_DCT && prev == 0xD9 && antes == 0xFF);
         if (c == 'E' && (blanco || binario || (prev == '>' && (fin == BP_INL_HEX || antes == '~'))) &&
-            bp_inl_peek(r) == 'I') {
-            (*r->pp)++;
-            int d = bp_inl_peek(r);
+            hay > 0 && p[0] == 'I') {
+            const int d = hay > 1 ? p[1] : -1;
             const bool entre_blancos = fin == BP_INL_A85 ? !acabado : !blanco && binario;
-            if (d < 0 || ((bp_inl_blanco(d) || (bp_inl_delim(d) && !entre_blancos)) && bp_inl_sigue_texto(*r->pp, *r->pend))) {
+            if (d < 0 || ((bp_inl_blanco(d) || (bp_inl_delim(d) && !entre_blancos)) && (ya || bp_inl_sigue_contenido(p + 1, *r->pend)))) {
+                (*r->pp)++;
                 if (pb->n > 0 && prev >= 0 && blanco) pb->n--; /* el blanco antes de EI */
                 return true;
             }
-            bp_inl_put(pb, 'E');
-            bp_inl_put(pb, 'I');
-            antes = 'E';
-            prev = 'I';
-            continue;
         }
         bp_inl_put(pb, c);
         antes = prev;
@@ -187,10 +328,12 @@ static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
 /* Paso 3 con longitud: lee n bytes; luego blancos y EI. Si EI no está ahí, sigue buscándolo (los datos
  * leídos se quedan como están: la longitud declarada manda). */
 static bool bp_inl_leer_n(bp_inl_rd *r, bp_inl_buf *pb, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        int c = bp_inl_get(r);
-        if (c < 0) return false;
-        bp_inl_put(pb, c);
+    while (n > 0) {
+        if (bp_inl_peek(r) < 0) return false;
+        const size_t hay = (size_t)(*r->pend - *r->pp), k = hay < n ? hay : n;
+        bp_inl_poner(pb, *r->pp, k);
+        *r->pp += k;
+        n -= k;
     }
     int c;
     while ((c = bp_inl_peek(r)) >= 0 && bp_inl_blanco(c)) (*r->pp)++;
@@ -237,7 +380,11 @@ static bp_val *bp_inl_cs(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const b
         if (!strcmp(n, "G") || !strcmp(n, "DeviceGray")) return bp_inl_nombre(arena, "DeviceGray");
         if (!strcmp(n, "RGB") || !strcmp(n, "DeviceRGB")) return bp_inl_nombre(arena, "DeviceRGB");
         if (!strcmp(n, "CMYK") || !strcmp(n, "DeviceCMYK")) return bp_inl_nombre(arena, "DeviceCMYK");
-        bp_val *r = bp_res_lookup(rc, doc, arena, resources, "ColorSpace", n);
+        bp_val *r = rc ? bp_res_lookup(rc, doc, arena, resources, "ColorSpace", n) : NULL;
+        if (!rc && resources && resources->type == BP_VAL_DICT) {
+            const bp_val *todos = bp_dict_get_resolved(doc, arena, resources, "ColorSpace");
+            if (todos && todos->type == BP_VAL_DICT) r = bp_dict_get_resolved(doc, arena, todos, n);
+        }
         return r ? r : cs;
     }
     if (cs->type == BP_VAL_ARRAY && cs->u.arr.len >= 1) {
@@ -359,7 +506,14 @@ static size_t bp_inl_tam_crudo(bp_doc *doc, bp_arena *arena, const bp_val *d) {
             !strcmp(nom, "Separation")) comps = 1;
         else if (!strcmp(nom, "DeviceRGB") || !strcmp(nom, "CalRGB") || !strcmp(nom, "Lab")) comps = 3;
         else if (!strcmp(nom, "DeviceCMYK")) comps = 4;
-        else return 0;
+        else {
+            const bp_val *de = cs->type == BP_VAL_ARRAY && cs->u.arr.len >= 2 ? bp_resolve(doc, arena, cs->u.arr.items[1]) : NULL;
+            int64_t cuantos = 0;
+            if (de && de->type == BP_VAL_ARRAY && !strcmp(nom, "DeviceN")) cuantos = de->u.arr.len;
+            else if (de && de->type == BP_VAL_STREAM && !strcmp(nom, "ICCBased")) cuantos = bp_val_int(bp_dict_get_resolved(doc, arena, de->u.stream.dict, "N"), 0);
+            if (cuantos < 1 || cuantos > 32) return 0;
+            comps = (int)cuantos;
+        }
     }
     uint64_t fila = ((uint64_t)w * (uint64_t)comps * (uint64_t)bpc + 7u) / 8u;
     uint64_t total = fila * (uint64_t)h;
@@ -407,23 +561,30 @@ static bool bp_inl_pintar(const bp_gstate *gs, const bp_surface *surf) {
     return false;
 }
 
-/* BI: lee la imagen en línea que empieza en *pp (justo tras BI), deja *pp tras EI y la pinta. */
-static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
-                               const bp_val *resources, const bp_gstate *gs, bp_surface *surf,
-                               int num_threads, int depth, bp_mat base_ctm,
-                               const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
-    bp_inl_rd r = {pp, pend, cr};
+/* ¿Sigue EI, tras los blancos que haya, a los n bytes siguientes? Si no se tienen todos, o son muchos blancos, se supone que sí. */
+static bool bp_inl_llega(const bp_inl_rd *r, size_t n) {
+    const uint8_t *p = *r->pp, *const end = *r->pend;
+    if ((size_t)(end - p) < n) return r->cr && !r->cr->eof;
+    p += n;
+    for (int k = 0; p < end && bp_inl_blanco(*p); p++)
+        if (++k > 64) return true;
+    if (end - p < 2) return r->cr && !r->cr->eof;
+    return p[0] == 'E' && p[1] == 'I';
+}
+
+/* Lee la imagen en línea que empieza en r (justo tras BI) hasta pasar su EI: *dict, su diccionario, o NULL; en pb, sus datos. false: no acaba. */
+static bool bp_inl_leer(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp_val *resources, bp_inl_rd *r, bp_val **sale, bp_inl_buf *pb) {
+    const uint8_t **const pp = r->pp;
     bp_inl_buf db = {NULL, 0, 0, BP_INL_DICT_MAX, false};
-    bp_inl_buf pb = {NULL, 0, 0, BP_INL_DATOS_MAX, false};
     bp_inl_put(&db, '<');
     bp_inl_put(&db, '<');
-    if (!bp_inl_leer_dict(&r, &db)) {
+    if (!bp_inl_leer_dict(r, &db)) {
         free(db.d);
-        return;
+        return false;
     }
-    int c = bp_inl_peek(&r);
+    int c = bp_inl_peek(r);
     if (c >= 0 && bp_inl_blanco(c)) (*pp)++;
-    if (c == '\r' && bp_inl_peek(&r) == '\n') (*pp)++; /* CR LF es un solo fin de línea */
+    if (c == '\r' && bp_inl_peek(r) == '\n') (*pp)++; /* CR LF es un solo fin de línea */
     bp_val *dict = NULL;
     if (!db.roto && bp_inl_put(&db, ' ') && bp_inl_put(&db, '>') && bp_inl_put(&db, '>')) {
         size_t pos = 0;
@@ -441,10 +602,30 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
     size_t n = 0;
     if (dict) {
         int64_t l = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Length"), -1);
-        if (l > 0 && (uint64_t)l <= BP_INL_DATOS_MAX) n = (size_t)l;
+        if (l > 0 && (uint64_t)l <= BP_INL_DATOS_MAX && bp_inl_llega(r, (size_t)l)) n = (size_t)l;
         else n = bp_inl_tam_crudo(doc, arena, dict);
     }
-    bool ok = n > 0 ? bp_inl_leer_n(&r, &pb, n) : bp_inl_buscar_ei(&r, &pb, bp_inl_fin_de(doc, arena, dict));
+    *sale = dict;
+    return n > 0 ? bp_inl_leer_n(r, pb, n) : bp_inl_buscar_ei(r, pb, bp_inl_fin_de(doc, arena, dict));
+}
+
+/* Pasa *pp, que está justo tras BI, a detrás de su EI. */
+static void bp_saltar_imagen_linea(bp_doc *doc, bp_arena *arena, const bp_val *resources, const uint8_t **pp, const uint8_t *end) {
+    bp_inl_rd r = {pp, &end, NULL};
+    bp_inl_buf nada = {NULL, 0, 0, 0, false};
+    bp_val *dict;
+    (void)bp_inl_leer(doc, arena, NULL, resources, &r, &dict, &nada);
+}
+
+/* BI: lee la imagen en línea que empieza en *pp (justo tras BI), deja *pp tras EI y la pinta. */
+static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                               const bp_val *resources, const bp_gstate *gs, bp_surface *surf,
+                               int num_threads, int depth, bp_mat base_ctm,
+                               const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
+    bp_inl_rd r = {pp, pend, cr};
+    bp_inl_buf pb = {NULL, 0, 0, BP_INL_DATOS_MAX, false};
+    bp_val *dict = NULL;
+    const bool ok = bp_inl_leer(doc, arena, rc, resources, &r, &dict, &pb);
     if (ok && dict && !pb.roto && pb.n > 0 && bp_inl_pintar(gs, surf)) {
         bp_val stm;
         memset(&stm, 0, sizeof(stm));

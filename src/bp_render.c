@@ -1806,6 +1806,7 @@ static inline bool bp_c1_en_la_orilla(double x0, double y0, double x1, double y1
     return x1 > e[0] && x0 < e[2] && y1 > e[1] && y0 < e[3] &&
            (x1 <= e[0] + 1.0 || x0 >= e[2] - 1.0 || y1 <= e[1] + 1.0 || y0 >= e[3] - 1.0);
 }
+static void bp_saltar_imagen_linea(bp_doc *doc, bp_arena *arena, const bp_val *resources, const uint8_t **pp, const uint8_t *end); /* kripta_imagen_inline.inc */
 #include "kripta_ventana.inc" /* las decisiones de un formulario, con la página entera aunque se dibuje por ventanas */
 #include "kripta_formulario_hoja.inc"
 
@@ -5701,47 +5702,6 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx 
         return;
     }
     bp_kf_dibujar(doc, gs, rel, bytes, len, surf, depth);
-}
-
-/* ==================== Inline Image Skipping ==================== */
-
-static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
-    const uint8_t *p = *pp;
-    const uint8_t *end = *pend;
-    /* Scan key-value pairs until "ID" operator */
-    bp_tok_buf dummy;
-    bp_tok_buf_init(&dummy);
-    char op[32];
-    for (;;) {
-        bp_op_val tok = bp_next_token_cr(&p, &end, cr, &dummy, op);
-        if (tok.kind == TOK_NONE) break;
-        bp_tok_buf_reset(&dummy);
-        if (tok.kind == TOK_OP && tok.op_code == BP_OP2('I', 'D')) {
-            if (p >= end && cr && !cr->eof) bp_cr_refill(cr, &p, &end);
-            /* Single whitespace byte separates ID from binary data */
-            if (p < end && bp_is_ws(*p)) p++;
-            /* Scan forward for (whitespace | end of ASCII data) + "EI" + (whitespace|delim|EOF) */
-            uint8_t prev_b = ' ';
-            for (;;) {
-                if (p + 2 >= end && cr && !cr->eof) {
-                    if (p > *pp) prev_b = p[-1];
-                    bp_cr_refill(cr, &p, &end);
-                }
-                if (p + 2 > end) { p = end; break; }
-                uint8_t b_before = (p > *pp && p != (cr ? cr->buf : *pp)) ? p[-1] : prev_b;
-                if ((bp_is_ws(b_before) || b_before == '>') && p[0] == 'E' && p[1] == 'I' &&
-                    (p + 2 == end || bp_is_ws(p[2]) || bp_is_delim(p[2]))) {
-                    p += 2;
-                    break;
-                }
-                prev_b = *p++;
-            }
-            break;
-        }
-    }
-    bp_tok_buf_free(&dummy);
-    *pp = p;
-    *pend = end;
 }
 
 #include "kripta_imagen_borde.inc"
@@ -12429,7 +12389,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                 }
             }
         } else if (strcmp(op, "BI") == 0) {
-            bp_skip_inline_image(&p, &end, NULL);
+            bp_saltar_imagen_linea(doc, arena, resources, &p, end);
         }
 
         n_ops = 0;

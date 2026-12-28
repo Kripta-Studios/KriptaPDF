@@ -519,10 +519,11 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
                     bp_vt_mirar(m, o, res, c, apuntar, false, tex, hereda, hondo + 1); /* en una hoja no hay otros */
                     m->fuera = fuera;
                 } else if (imagenes && bp_val_is_name(s, "Image") && !m->hay) m->hay = bp_ib_oblicua(c) && !bp_imagen_a_trozos(m->doc, m->arena, o);
-            } else if (l == 2 && memcmp(d + i0, "ID", 2) == 0) {
+            } else if (l == 2 && memcmp(d + i0, "BI", 2) == 0) {
                 m->hay = m->hay || (imagenes && bp_ib_oblicua(c));
-                for (i++; i + 3 < n && !(d[i] <= ' ' && d[i + 1] == 'E' && d[i + 2] == 'I' && d[i + 3] <= ' '); i++) {}
-                i += 3;
+                const uint8_t *p = d + i;
+                bp_saltar_imagen_linea(m->doc, m->arena, res, &p, d + n);
+                i = (size_t)(p - d);
             } else if (l == 2 && memcmp(d + i0, "sh", 2) == 0) {
                 m->hay = m->hay || (rec && bp_vt_rec_sombreado(rec));
             } else if (rec) {

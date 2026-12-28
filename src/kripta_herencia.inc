@@ -153,7 +153,7 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
         case BP_OP2('T', '*'): lee = BP_HER_TL; break;
         case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): lee = BP_HER_TEXTO; break;
         case BP_OP1('\''): case BP_OP1('"'): lee = BP_HER_TEXTO | BP_HER_TL; break;
-        case BP_OP2('B', 'I'): uniforme = false; lee = BP_HER_REL; bp_skip_inline_image(&p, &fin, NULL); break;
+        case BP_OP2('B', 'I'): uniforme = false; lee = BP_HER_REL; bp_saltar_imagen_linea(doc, arena, res, &p, fin); break;
         case BP_OP2('D', 'o'):
             uniforme = false;
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME)
