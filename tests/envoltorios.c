@@ -134,7 +134,7 @@ static pdf envolver(const texto *c, int envoltorio) {
         principio(&p, FLUJOS, "");
         size_t de = 0;
         for (int i = 0; i < FLUJOS; i++) {
-            size_t a = c->n * (size_t)(i + 1) / FLUJOS;
+            size_t a = (size_t)((uint64_t)c->n * (uint64_t)(i + 1) / FLUJOS);
             while (a > 0 && a < c->n && c->b[a - 1] != '\n') a++;
             if (a < de) a = de;
             if (i % 3 == 0) {
