@@ -10881,7 +10881,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             continue;
         }
         bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
-        const double *a = nums + cmd->arg_off;
+        const double *a = nums ? nums + cmd->arg_off : NULL; /* NULL: un tramo sin ningún número */
         int na = cmd->n_args;
 
 #if defined(KRIPTA_A2)
