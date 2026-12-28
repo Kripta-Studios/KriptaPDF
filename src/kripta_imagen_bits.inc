@@ -97,13 +97,7 @@ static inline void bp_bits_color(const bp_bits *t, uint32_t unos, uint32_t todo,
     memcpy(o, &c, sizeof(c));
 }
 
-/* El color de los píxeles que solo pisan ceros y el de los que solo pisan unos. */
-static void bp_bits_lisos(const bp_bits *t, float o[8]) {
-    bp_bits_color(t, 0, 1, 1.0f, o);
-    bp_bits_color(t, 1, 1, 1.0f, o + 4);
-}
-
-/* Un píxel de bp_render_normal_worker, que lleva también las giradas: el de centro (sx, sy), y su color en o.
+/* Un píxel de una imagen que puede estar girada: el de centro (sx, sy), y su color en o.
  * true si solo pisa ceros o solo unos. */
 static bool bp_bits_en(const bp_norm_worker_args *w, bp_bits_caja *caja, double sx, double sy, float *o) {
     bp_bits_eje *const x = &caja->x, *const y = &caja->y;
@@ -153,6 +147,54 @@ static bool bp_bits_en(const bp_norm_worker_args *w, bp_bits_caja *caja, double 
     const uint32_t todo = bp_bits_mide(x) * (uint32_t)(n * uno - y->falta0 - y->falta1);
     bp_bits_color(w->bits, suma, todo, bp_bits_inverso(todo), o);
     return false;
+}
+
+/* Las filas de w, píxel a píxel, como bp_render_normal_worker. Aparte: esas cuentas, en su bucle, encarecen las demás imágenes.
+ * Donde solo hay ceros o solo unos, por tramos; como en una trama casi no los hay, se prueba solo tras un píxel de un color. */
+static void bp_bits_giradas(const bp_norm_worker_args *w) {
+    const bp_image_info *info = w->info;
+    const bp_mat inv = w->inv_ctm;
+    const double dsx = inv.a * (double)info->img_w, dsy = -inv.b * (double)info->img_h;
+    const bool tramos = dsx > 0.05 && fabs(dsy) < 0.1 * dsx;
+    const double paso_x = w->step_x + 0.01, paso_y = w->step_y + 0.01; /* lo que puede moverse una caja al medirla en 1/256 de muestra, y algo más */
+    float lisos[8]; /* el color de los píxeles que solo pisan ceros y el de los que solo pisan unos */
+    bp_bits_color(w->bits, 0, 1, 1.0f, lisos);
+    bp_bits_color(w->bits, 1, 1, 1.0f, lisos + 4);
+    bp_bits_caja pisa = {0};
+    bp_pincel pincel;
+    bp_pincel_iniciar(&pincel, w->surf, info);
+    for (int dy = w->y_start; dy < w->y_end; dy++) {
+        const double py = (double)(dy + info->en_y) + 0.5;
+        const size_t fila = (size_t)dy * (size_t)w->surf->w;
+        bool prueba = tramos;
+        for (int dx = w->dx0; dx < w->dx1; dx++) {
+            double u, v;
+            bp_mat_apply(inv, (double)(dx + info->en_x) + 0.5, py, &u, &v);
+            if (w->dentro) {
+                if (!w->dentro[fila + (size_t)dx]) continue;
+                u = bp_clampd(u, 0.0, 1.0);
+                v = bp_clampd(v, 0.0, 1.0);
+            } else if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) {
+                continue;
+            }
+            const double sx = u * (double)info->img_w, sy = (1.0 - v) * (double)info->img_h;
+            int una = 0;
+            const int seguidos = prueba ? bp_area_tramo(w->raw, w->row_bytes, sx, sy, dsx, dsy, paso_x, paso_y, info->img_w, info->img_h, &una) : 0;
+            if (seguidos > 1) { /* cada uno, lo que daría bp_bits_en */
+                const float *l = lisos + 4 * una, sa = fminf(l[3], 1.0f) * w->alpha;
+                const int hasta = seguidos < w->dx1 - dx ? dx + seguidos : w->dx1;
+                for (int x = dx; sa > 0.0f && x < hasta; x++)
+                    if (!w->dentro || w->dentro[fila + (size_t)x]) bp_pincel_pixel(&pincel, (int)fila + x, l[0], l[1], l[2], sa, w->bm);
+                dx = hasta - 1;
+                continue;
+            }
+            float o[4];
+            prueba = bp_bits_en(w, &pisa, sx, sy, o) && tramos;
+            const float sa = o[3] * w->alpha;
+            if (sa > 0.0f) bp_pincel_pixel(&pincel, (int)fila + dx, o[0], o[1], o[2], sa, w->bm);
+        }
+    }
+    bp_pincel_vaciar(&pincel);
 }
 
 /* ==================== Las cajas de una máscara (bp_mask_fina) ==================== */
@@ -297,7 +339,10 @@ static void bp_bits_sumar_columnas(const bp_bits_trabajo *j, bp_bits_mesa *mesa,
     }
     for (int i = j->a; i < j->b; i++) {
         const bp_bits_eje *c = &j->cols[i];
-        if (c->n == 0) continue;
+        if (c->n == 0) { /* fuera de la imagen */
+            mesa->suma[i] = 0;
+            continue;
+        }
         const uint32_t *h = hasta + c->i0, *f = h + c->n;
         mesa->suma[i] = (f[0] - h[0]) * BP_BITS_UNO - (h[1] - h[0]) * (uint32_t)c->falta0 - (f[0] - f[-1]) * (uint32_t)c->falta1;
     }
