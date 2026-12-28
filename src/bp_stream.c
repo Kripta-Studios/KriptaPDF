@@ -1756,6 +1756,28 @@ static void bp_caja_vista(bp_mat inv, int dx0, int dy0, int dx1, int dy1, double
     for (int i = 0; i < 4; i++) caja[i] = c[i] > 0.0 ? (c[i] < 1.0 ? c[i] : 1.0) : 0.0;
 }
 
+/* Deja en info lo que dice img, descodificada de la imagen de dict: sus medidas y, si hace falta, su espacio (bp_jpx). */
+static void bp_jpx_info(bp_doc *doc, bp_arena *arena, const bp_val *dict, const kripta_jpx_img *img, bp_image_info *info) {
+    info->img_w = img->w;
+    info->img_h = img->h;
+    info->jpx_bits = img->bits;
+    if (!info->sin_cs && info->comps == img->comps) return;
+    info->comps = img->comps;
+    info->cs_type = img->comps == 1 ? BP_CS_GRAY : img->comps == 3 ? BP_CS_RGB : BP_CS_CMYK;
+    info->transformacion = NULL; /* la de Separation o DeviceN es para otras componentes */
+    info->sin_tinta = false;
+    info->cal.hay = false;
+    info->cal.tintas = NULL;
+    info->is_default_decode = true;
+    const bp_val *dec = bp_dict_get_resolved(doc, arena, dict, "Decode");
+    const bool hay = info->sin_cs && dec && dec->type == BP_VAL_ARRAY && dec->u.arr.len >= 2 * img->comps;
+    for (int c = 0; c < img->comps; c++) {
+        info->dmin[c] = hay ? bp_val_num(bp_resolve(doc, arena, dec->u.arr.items[2 * c]), 0.0) : 0.0;
+        info->dmax[c] = hay ? bp_val_num(bp_resolve(doc, arena, dec->u.arr.items[2 * c + 1]), 1.0) : 1.0;
+        if (info->dmin[c] != 0.0 || info->dmax[c] != 1.0) info->is_default_decode = false;
+    }
+}
+
 /* Unidades de trabajo de kripta_jpx.c por byte de lo que puede dar la página: son coeficientes por pasada, y una foto muy
  * poco comprimida gasta unas quince por muestra. */
 #define BP_JPX_POR_BYTE 2
@@ -1763,10 +1785,10 @@ static void bp_caja_vista(bp_mat inv, int dx0, int dy0, int dx1, int dy1, double
 /* Descodifica los n bytes JPXDecode de la imagen que describe info y la deja como sale: a 8 bits, con sus medidas (al
  * menos min_w x min_h si las tenía) y, si el PDF no da /ColorSpace o da uno con más componentes de las que hay, con su
  * espacio. Si alfa no es NULL, deja en *alfa la opacidad de /SMaskInData. Solo valen las muestras de caja (bp_caja_vista)
- * y sus vecinas. NULL si no se puede. */
-static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const uint8_t *datos, size_t n,
+ * y sus vecinas. En *gasto, lo que apunta a la página. false si no se puede. */
+static bool bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const uint8_t *datos, size_t n,
                        bp_image_info *info, uint32_t min_w, uint32_t min_h, const double caja[4], int hilos,
-                       uint8_t **alfa) {
+                       uint8_t **alfa, int64_t *gasto, kripta_jpx_img *sale) {
     const kripta_jpx_op op = {
         .min_w = min_w, .min_h = min_h, .comps = info->sin_cs ? 0 : info->comps,
         .indices = info->cs_type == BP_CS_INDEXED,
@@ -1776,31 +1798,14 @@ static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const u
         .mem = doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 4u < BP_DEC_FLUJO ? doc->mem_budget_bytes / 4u : BP_DEC_FLUJO
     };
     const int64_t queda = (int64_t)bp_dec_tope(doc) - __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
-    if (queda <= 0) return NULL;
+    if (queda <= 0) return false;
     int64_t trabajo = queda * BP_JPX_POR_BYTE;
     kripta_jpx_img img;
     const bool ok = kripta_jpx(datos, n, &op, &trabajo, &img);
-    __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, queda - trabajo / BP_JPX_POR_BYTE, __ATOMIC_RELAXED);
-    if (!ok) return NULL;
-    info->img_w = img.w;
-    info->img_h = img.h;
-    info->jpx_bits = img.bits;
-    if (info->sin_cs || info->comps != img.comps) {
-        info->comps = img.comps;
-        info->cs_type = img.comps == 1 ? BP_CS_GRAY : img.comps == 3 ? BP_CS_RGB : BP_CS_CMYK;
-        info->transformacion = NULL; /* la de Separation o DeviceN es para otras componentes */
-        info->sin_tinta = false;
-        info->cal.hay = false;
-        info->cal.tintas = NULL;
-        info->is_default_decode = true;
-        const bp_val *dec = bp_dict_get_resolved(doc, arena, dict, "Decode");
-        const bool hay = info->sin_cs && dec && dec->type == BP_VAL_ARRAY && dec->u.arr.len >= 2 * img.comps;
-        for (int c = 0; c < img.comps; c++) {
-            info->dmin[c] = hay ? bp_val_num(bp_resolve(doc, arena, dec->u.arr.items[2 * c]), 0.0) : 0.0;
-            info->dmax[c] = hay ? bp_val_num(bp_resolve(doc, arena, dec->u.arr.items[2 * c + 1]), 1.0) : 1.0;
-            if (info->dmin[c] != 0.0 || info->dmax[c] != 1.0) info->is_default_decode = false;
-        }
-    }
+    *gasto = queda - trabajo / BP_JPX_POR_BYTE;
+    __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, *gasto, __ATOMIC_RELAXED);
+    if (!ok) return false;
+    bp_jpx_info(doc, arena, dict, &img, info);
     if (alfa) *alfa = img.alfa;
     else free(img.alfa);
     if (img.alfa && img.premultiplicada) {
@@ -1813,7 +1818,8 @@ static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const u
             }
         }
     }
-    return img.px;
+    *sale = img;
+    return true;
 }
 
 /* ==================== Giant-Image Multi-Thread Streaming Fast Path ==================== */
@@ -5585,10 +5591,7 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
         mi.sin_cs = false; /* una componente, diga lo que diga */
         mi.comps = 1;
         mi.cs_type = BP_CS_GRAY;
-        uint8_t *px = bp_jpx(doc, arena, mask_stm->u.stream.dict, m.px, m.n, &mi, UINT32_MAX, UINT32_MAX, caja, hilos, NULL);
-        bp_muestras_soltar(&m);
-        if (!px) return false;
-        m = (bp_muestras){.px = px, .n = (size_t)mi.img_w * (size_t)mi.img_h};
+        if (!bp_muestras_jpx(doc, arena, mask_stm, &mi, UINT32_MAX, UINT32_MAX, caja, hilos, NULL, &m)) return false;
     }
     if (!use_stencil) { /* soft masks are single-component DeviceGray images */
         mi.is_mask = false;
@@ -7478,11 +7481,9 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         const bool entera = has_smask || has_colorkey || info.transformacion;
         const uint32_t min_w = !entera && pw < (double)BP_IMG_MAX_LADO ? (uint32_t)pw + 1u : UINT32_MAX;
         const uint32_t min_h = !entera && ph < (double)BP_IMG_MAX_LADO ? (uint32_t)ph + 1u : UINT32_MAX;
-        pixels = bp_jpx(doc, arena, dict, m.px, m.n, &info, min_w, min_h, vista, hilos, en_datos ? &alfa : NULL);
-        bp_muestras_soltar(&m);
-        if (!pixels) return -1;
-        m.px = pixels;
-        pixels_len = (size_t)info.img_w * (size_t)info.img_h * (size_t)info.comps;
+        if (!bp_muestras_jpx(doc, arena, img_stm, &info, min_w, min_h, vista, hilos, en_datos ? &alfa : NULL, &m)) return -1;
+        pixels = m.px;
+        pixels_len = m.n;
     }
 
     size_t row_bytes = ((size_t)info.img_w * (size_t)info.comps * (size_t)info.bpc + 7u) / 8u;

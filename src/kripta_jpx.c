@@ -2051,14 +2051,18 @@ static void kj_salida_banda(void *ctx, int k) {
 }
 
 /* Reduce la imagen mientras siga teniendo al menos min_w x min_h muestras o hasta que quepa en la cuota de memoria, y
- * apunta las medidas de los planos. false si no cabe. */
-static bool kj_medidas(kj_dec *d, const kripta_jpx_op *op, bool sin_reducir, int canales) {
+ * apunta las medidas de los planos y, en img, con qué min_w x min_h saldría igual. false si no cabe. */
+static bool kj_medidas(kj_dec *d, const kripta_jpx_op *op, bool sin_reducir, int canales, kripta_jpx_img *img) {
     int max = 32;
     for (int c = 0; c < d->nc; c++)
         if (d->par.cod[c].niveles < max) max = d->par.cod[c].niveles;
     const uint64_t iw = d->x1 - d->x0, ih = d->y1 - d->y0;
     int red = 0;
     while (!sin_reducir && red < max && (iw >> (red + 1)) >= op->min_w && (ih >> (red + 1)) >= op->min_h) red++;
+    img->hasta_w = red ? (uint32_t)(iw >> red) : UINT32_MAX;
+    img->hasta_h = red ? (uint32_t)(ih >> red) : UINT32_MAX;
+    img->mitad_w = !sin_reducir && red < max ? (uint32_t)(iw >> (red + 1)) : 0;
+    img->mitad_h = !sin_reducir && red < max ? (uint32_t)(ih >> (red + 1)) : 0;
     for (;; red++) {
         uint64_t bytes = 0, w = 0, h = 0;
         const uint64_t tw = d->tw < iw ? d->tw : iw, th = d->th < ih ? d->th : ih;
@@ -2176,7 +2180,7 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
     if (d->par.mct && d->nc >= 3 && (d->c[0].util || d->c[1].util || d->c[2].util))
         d->c[0].util = d->c[1].util = d->c[2].util = true;
 
-    if (!kj_medidas(d, op, op->indices || paleta, n_sal)) goto fin;
+    if (!kj_medidas(d, op, op->indices || paleta, n_sal, img)) goto fin;
     uint32_t w = 0, h = 0;
     for (int i = 0; i < n_sal; i++) {
         const int c = comp[can[i]];

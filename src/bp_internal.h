@@ -1147,6 +1147,8 @@ typedef struct kripta_jpx_img {
     int bits;              /* los que traía la primera componente */
     uint8_t *px, *alfa;    /* w x h x comps muestras y w x h de opacidad (o NULL), para free() */
     bool premultiplicada;
+    uint32_t hasta_w, hasta_h; /* con otro min_w x min_h sale lo mismo si no pasa de esto... */
+    uint32_t mitad_w, mitad_h; /* ...y no cabe aquí, que es cuando se reduce una vez más */
 } kripta_jpx_img;
 bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t *trabajo, kripta_jpx_img *img);
 

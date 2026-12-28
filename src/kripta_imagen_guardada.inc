@@ -3,7 +3,8 @@
  *
  * El logotipo de cada página, el fondo de unas diapositivas, la viñeta repetida o la imagen de una página que se dibuja por ventanas
  * se descodificaban cada vez. Ahora se guardan por documento, pero solo si se sabe que se repiten: porque ya se pintaron antes, o
- * porque el contenido que se va a ejecutar las nombra dos veces (bp_img_mirar). Un libro escaneado no guarda ninguna.
+ * porque el contenido que se va a ejecutar las nombra dos veces (bp_img_mirar). Un libro escaneado no guarda ninguna. El JPEG 2000,
+ * que cuesta mucho más de leer que de guardar, también a la primera si es pequeño (bp_muestras_jpx).
  *
  * Guardada o no, sale lo mismo: son las muestras del flujo, antes de convertir el color, y a la cuenta de la página se le apunta lo
  * que costaría descodificarlas (BP_DEC_POR_BYTE). Con la cuenta a medio gastar no se guarda nada, y se lee como siempre.
@@ -28,6 +29,11 @@ typedef struct bp_img_guardada {
     int w, h, ch;
     bool propias;
     int64_t de_pagina, de_imagenes; /* lo que cuesta en cada cuenta */
+    uint32_t min_w, min_h; /* de un JPEG 2000, lo que se pidió (kripta_jpx_op) y lo que salió (kripta_jpx_img) */
+    double caja[4];
+    bool indices;
+    int bits;
+    uint32_t hasta_w, hasta_h, mitad_w, mitad_h;
     uint64_t usada;
 } bp_img_guardada;
 
@@ -184,9 +190,13 @@ static void bp_img_clave(bp_img_guardada *k, const bp_val *stm, const bp_image_i
     k->tinta = info->transformacion != NULL;
 }
 
+/* La guardada a, ¿vale para b? */
 static bool bp_img_misma(const bp_img_guardada *a, const bp_img_guardada *b) {
     return a->num == b->num && a->off == b->off && a->len == b->len && a->mascara == b->mascara && a->clave == b->clave &&
-           a->comps == b->comps && a->cs == b->cs && a->tinta == b->tinta;
+           a->comps == b->comps && a->cs == b->cs && a->tinta == b->tinta && a->indices == b->indices &&
+           memcmp(a->caja, b->caja, sizeof(a->caja)) == 0 &&
+           (b->min_w == 0 ? a->hasta_w == 0 /* ninguna es JPEG 2000 */
+                          : b->min_w <= a->hasta_w && b->min_h <= a->hasta_h && (b->min_w > a->mitad_w || b->min_h > a->mitad_h));
 }
 
 /* La guardada que se leyó como k, o NULL. Con ig_mu. */
@@ -535,6 +545,68 @@ static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     if (vale && repetida && !bp_cuenta_perdida(doc) && (cogida ? !bp_reserva_a_medias() : bp_reserva_faltas() == reservas)) bp_img_guardar(doc, &k, m);
     if (vale) bp_img_pagar(c, (bp_img_pagada){.k = k, .n = mide, .mascara = mascara});
     return vale;
+}
+
+/* Cambia el flujo JPEG 2000 que hay en m, de la imagen stm, por sus muestras; lo demás, como en bp_jpx. false, y m vacía, si no se
+ * puede. Las que se piden otra vez igual (la misma parte y a la misma reducción) se guardan, y a la página se le apunta lo mismo que si se
+ * leyeran. A la primera, solo si caben en un octavo de lo que se puede guardar y sin quitar otra. */
+static bool bp_muestras_jpx(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_image_info *info, uint32_t min_w, uint32_t min_h,
+                            const double caja[4], int hilos, uint8_t **alfa, bp_muestras *m) {
+    const int num = stm->u.stream.obj_num;
+    const int64_t pagina = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
+    /* con la cuenta a medias, sale lo mismo que con ella a cero (bp_muestras_de) */
+    const bool vale = !alfa && num > 0 && !stm->u.stream.en_memoria && pagina >= 0 && pagina < (int64_t)(bp_dec_tope(doc) / 2u);
+    bp_img_guardada k;
+    bp_img_clave(&k, stm, info, false, false);
+    k.comps = info->sin_cs ? 0 : info->comps;
+    k.indices = info->cs_type == BP_CS_INDEXED;
+    k.min_w = min_w;
+    k.min_h = min_h;
+    uint32_t h = (uint32_t)num * 2654435761u ^ min_w * 40503u ^ min_h;
+    for (int i = 0; i < 4; i++) {
+        k.caja[i] = caja[i] + 0.0; /* -0 es 0 */
+        h = (h ^ (uint32_t)(k.caja[i] * 1048576.0)) * 16777619u;
+    }
+    const int pedida = -1 - (int)(h >> 1); /* no es el número de ningún objeto */
+    bp_img_guardada *g = NULL;
+    bool repetida = false;
+    int libres = 0;
+    size_t bytes = 0;
+    if (vale) {
+        pthread_mutex_lock(&doc->ig_mu);
+        g = bp_img_buscar(doc, &k);
+        int *visto = &doc->ig_vistas[h % BP_IMG_VISTAS];
+        repetida = *visto == pedida || doc->ig_vistas[(unsigned)num % BP_IMG_VISTAS] == num;
+        *visto = pedida;
+        for (int i = 0; i < BP_IMG_SITIOS; i++) libres += !doc->ig[i];
+        bytes = doc->ig_bytes;
+        if (g) {
+            __atomic_add_fetch(&g->usan, 1, __ATOMIC_RELAXED);
+            g->usada = ++doc->ig_veces;
+            doc->ig_aciertos++;
+        }
+        pthread_mutex_unlock(&doc->ig_mu);
+    }
+    if (g) {
+        __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, g->de_pagina, __ATOMIC_RELAXED);
+        bp_jpx_info(doc, arena, stm->u.stream.dict, &(kripta_jpx_img){.w = g->w, .h = g->h, .comps = g->ch, .bits = g->bits}, info);
+        bp_muestras_soltar(m);
+        return bp_img_dar(g, m);
+    }
+    const unsigned reservas = bp_reserva_faltas();
+    kripta_jpx_img img;
+    const bool sale = bp_jpx(doc, arena, stm->u.stream.dict, m->px, m->n, info, min_w, min_h, caja, hilos, alfa, &k.de_pagina, &img);
+    bp_muestras_soltar(m);
+    if (!sale) return false;
+    *m = (bp_muestras){.px = img.px, .n = (size_t)img.w * (size_t)img.h * (size_t)img.comps, .w = img.w, .h = img.h, .ch = img.comps};
+    k.bits = img.bits;
+    k.hasta_w = img.hasta_w;
+    k.hasta_h = img.hasta_h;
+    k.mitad_w = img.mitad_w;
+    k.mitad_h = img.mitad_h;
+    if (vale && (repetida || (libres > 0 && m->n + bytes <= bp_img_tope(doc) / 8u)) && k.de_pagina < (int64_t)(BP_DEC_MIN / 2u) &&
+        !bp_cuenta_perdida(doc) && bp_reserva_faltas() == reservas) bp_img_guardar(doc, &k, m);
+    return true;
 }
 
 static inline bool bp_img_blanco(uint8_t c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f' || c == 0; }
