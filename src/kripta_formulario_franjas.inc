@@ -675,8 +675,8 @@ static int bp_fj_aplazar(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_va
         free(datos);
         return 0;
     }
-    const double coste = her->cobrar ? BP_HER_COSTE(0, npx) + BP_HER_COSTE(n, 0) : 0.0;
-    if (coste > 0.0) bp_her_cobrar(coste);
+    const double coste = her->cobrar ? BP_HER_COSTE(0) + BP_HER_COSTE(n) : 0.0;
+    if (coste > 0.0) bp_her_cobrar(coste, (double)npx);
     bp_fj_textura *t = &R->aplazadas[R->naplazadas++];
     *t = (bp_fj_textura){.res = form_res, .datos = datos, .n = n, .duena = duena, .num = num,
                          .recursos = memchr(datos, '/', n) ? recursos : 0, .cw = cw, .ch = ch, .depth = depth,
@@ -827,7 +827,7 @@ static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
         bp_hc_cierre her = {NULL, (int8_t)(t->coste > 0.0 ? 0 : -1), true};
         if (t->coste > 0.0) {
             const bp_her_pago p = {t->num, t->recursos, t->cw, t->ch, t->contexto, t->muestras, {t->region[0], t->region[1], t->region[2], t->region[3]},
-                                   bp_hc_resumen(t->her.clave, t->her.n), 0, 0, 0};
+                                   bp_hc_resumen(t->her.clave, t->her.n), 0, 0, 0, 0};
             her.lista = bp_hc_suelta(p, t->coste);
             her.guardar = her.lista != NULL;
         }
@@ -890,7 +890,7 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
         }
         return NULL;
     }
-    if (bp_her_semilla && bp_her_semilla->cobrar) bp_her_cobrar(BP_HER_COSTE(0, (size_t)cw * (size_t)ch) + BP_HER_COSTE(flen, 0));
+    if (bp_her_semilla && bp_her_semilla->cobrar) bp_her_cobrar(BP_HER_COSTE(0) + BP_HER_COSTE(flen), (double)cw * ch);
     const int64_t rt_antes = bp_rt_cupo.pintura;
     bp_fj_rec R;
     memset(&R, 0, sizeof(R));

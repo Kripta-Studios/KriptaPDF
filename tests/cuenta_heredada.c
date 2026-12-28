@@ -132,8 +132,97 @@ static void suelto_y_dentro(void) {
     pdf_liberar(&p);
 }
 
+/* Página de 200 x 200 con n copias de un formulario, cada una de un color; son un grupo que pinta dos veces otro que hereda el suyo, o, con
+ * escrito, uno por copia con el color dentro, que no gasta de los topes. */
+static pdf copias(int n, bool escrito) {
+#define COLOR(i) (i) * 37 % 101 / 100.0, (i) * 53 % 101 / 100.0, 1.0 - (i) / 101 / 50.0 /* todos distintos */
+#define TRIANGULO "-60 -40 m 80 -45 l 10 75 l h f"
+#define CON_GRUPO "/Type /XObject /Subtype /Form /BBox [-110 -110 110 110] /Group << /S /Transparency /CS /DeviceRGB /I true >> "
+    pdf p = {0};
+    texto x = {0}, c = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    for (int i = 0; i < n; i++) {
+        poner(&c, "q .9 .1 -.1 .9 %d %d cm %.2f %.2f %.2f rg /F%d Do Q\n", 80 + i * 7 % 41, 80 + i * 11 % 41, COLOR(i), escrito ? i : 0);
+        if (escrito || i == 0) poner(&x, "/F%d %d 0 R ", i, 5 + i);
+    }
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << %s >> >> >>", x.b);
+    pdf_contenido(&p, c.b);
+    free(x.b);
+    free(c.b);
+    for (int i = 0; escrito && i < n; i++) {
+        x = (texto){0};
+        poner(&x, "%.2f %.2f %.2f rg q .8 0 0 .8 0 0 cm " TRIANGULO " 1 0 0 1 18 -10 cm " TRIANGULO " Q", COLOR(i));
+        pdf_flujo(&p, x.b, x.n, CON_GRUPO "/Resources << >>");
+        free(x.b);
+    }
+    if (!escrito) {
+        static const char dos[] = "q .8 0 0 .8 0 0 cm /H Do 1 0 0 1 18 -10 cm /H Do Q";
+        pdf_flujo(&p, dos, strlen(dos), CON_GRUPO "/Resources << /XObject << /H 6 0 R >> >>");
+        pdf_flujo(&p, TRIANGULO, strlen(TRIANGULO), "/Type /XObject /Subtype /Form /BBox [-110 -110 110 110] /Resources << >>");
+    }
+    pdf_acabar(&p);
+    return p;
+}
+
+/* El tope de los píxeles se cuenta en páginas: 160 copias de colores distintos salen con el suyo a cualquier tamaño, y no solo a los pequeños. */
+static void colores_a_todos_los_tamanos(void) {
+    static const int lados[] = {250, 500, 1100};
+    pdf p = copias(160, false), q = copias(160, true);
+    for (int k = 0; k < 3; k++) {
+        const int lado = lados[k];
+        uint8_t *a = (uint8_t *)malloc((size_t)lado * (size_t)lado * 4u), *b = (uint8_t *)malloc((size_t)lado * (size_t)lado * 4u);
+        if (!a || !b) exit(2);
+        sola(&p, 0, 0, lado, 1, a);
+        sola(&q, 0, 0, lado, 1, b);
+        int mal = 0;
+        for (size_t i = 0; i < (size_t)lado * (size_t)lado * 4u; i++) mal += abs((int)a[i] - (int)b[i]) > 24;
+        COMPROBAR(mal * 50 < lado * lado, "160 colores a %d: %d valores de otro color", lado, mal);
+        free(a);
+        free(b);
+    }
+    siempre_igual("160 colores", &p, 0, 1, 400, 0);
+    siempre_igual("160 colores, caché pequeña", &p, (size_t)150 << 20, 1, 400, 0);
+    pdf_liberar(&p);
+    pdf_liberar(&q);
+}
+
+/* Con muchas más copias se llega al tope de los píxeles, y cae en la misma. */
+static void tope_de_pixeles(void) {
+    enum { COPIAS = 1200 };
+    pdf p = copias(COPIAS, false);
+    siempre_igual("tope de píxeles", &p, 0, 1, 200, 1u);
+    siempre_igual("tope de píxeles, caché pequeña", &p, (size_t)150 << 20, 1, 200, 1u);
+    pdf_liberar(&p);
+}
+
+/* La ventana de una página gasta del tope de la página entera: sus cuatro cuartos salen como ella, sin llegar al tope y pasándolo. */
+static void ventanas(int n, int lado) {
+    const int medio = lado / 2;
+    static uint8_t todo[600 * 600 * 4], trozo[300 * 300 * 4];
+    if (lado > 600) exit(2);
+    pdf p = copias(n, false);
+    sola(&p, 0, 0, lado, 1, todo);
+    for (int k = 0; k < 4; k++) {
+        const int x0 = k % 2 * medio, y0 = k / 2 * medio;
+        bp_render_opts o = {.num_threads = 1 + k, .use_viewport = 1, .vx0 = x0 / (double)lado, .vx1 = (x0 + medio) / (double)lado,
+                            .vy0 = y0 / (double)lado, .vy1 = (y0 + medio) / (double)lado};
+        bp_doc *d = pdf_abrir(&p);
+        COMPROBAR(bp_render_page(d, 0, medio, medio, &o, trozo) == 0, "no dibuja la ventana %d", k + 1);
+        bp_close(d);
+        int mal = 0;
+        for (int y = 0; y < medio; y++)
+            for (int i = 0; i < medio * 4; i++) mal += abs((int)trozo[y * medio * 4 + i] - (int)todo[((y0 + y) * lado + x0) * 4 + i]) > 24;
+        COMPROBAR(mal * 50 < medio * medio, "%d copias, ventana %d: %d valores de otro color", n, k + 1, mal);
+    }
+    pdf_liberar(&p);
+}
+
 int main(void) {
     cache_pequena();
     suelto_y_dentro();
+    colores_a_todos_los_tamanos();
+    tope_de_pixeles();
+    ventanas(160, 600);
+    ventanas(1100, 200);
     return resultado("cuenta_heredada");
 }

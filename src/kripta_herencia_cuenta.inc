@@ -2,7 +2,7 @@
 /* Lo que gasta una página en formularios que heredan el estado de quien los llama (Kripta Studios, 2026-12-26). Incluido por bp_render.c
  * antes de la caché de texturas.
  *
- * Dibujar esos formularios tiene un tope por página, BP_HER_TRABAJO: pasado, no heredan. Qué formularios quedan a cada lado no puede
+ * Dibujar esos formularios tiene dos topes por página, uno de lectura y otro de píxeles: pasado uno, no heredan. Qué formularios quedan a cada lado no puede
  * depender de si una textura estaba guardada, se había expulsado o se ha vuelto a dibujar: eso cambia con los hilos y con lo que se
  * haya dibujado antes. Así que cada textura se paga una vez, la primera que la página la usa, esté guardada o no:
  *  - la página lleva la tabla de las que ya ha pagado, con lo que costó cada una sin contar las de dentro;
@@ -18,10 +18,19 @@
  * escribe una vez, al acabar la primera, y desde ahí se comparte. Escribirlas gasta del mismo tope, y las de una página no pasan de
  * BP_HC_SUMA: también esto sale del orden del documento, y no de los hilos. */
 
-/* Lo que cuestan los formularios de una página dibujados con estado heredado, en ns aproximados: uno cualquiera, por byte
- * de contenido y por píxel. Pasado el tope se dibujan sin heredar, que no depende de quién los llama y vuelve a salir de la caché. */
-#define BP_HER_COSTE(bytes, px) (5e4 + 64.0 * (double)(bytes) + 16.0 * (double)(px))
+/* Lo que cuestan los formularios de una página dibujados con estado heredado: leerlos, en ns aproximados (uno cualquiera y por byte de
+ * contenido), y los píxeles de sus texturas. Pasado cualquiera de los dos topes se dibujan sin heredar, que no depende de quién los llama
+ * y vuelve a salir de la caché.
+ *
+ * El de los píxeles se cuenta en páginas: con uno fijo, los mismos formularios perdían el color al dibujar la página más grande. Y crece con
+ * lo que la página trae escrito (bp_her_medida): cien llamadas de cien colores son cien veces el trabajo de una, como cien rellenos, pero un
+ * árbol de formularios que se llaman unos a otros lo multiplica con cada nivel sin escribir casi nada. */
+#define BP_HER_COSTE(bytes) (5e4 + 64.0 * (double)(bytes))
 #define BP_HER_TRABAJO 1000000000
+#define BP_HER_PAGINAS 1024       /* como mucho; una por byte escrito */
+#define BP_HER_PX_MAX 9.5e8       /* y los píxeles de todas: unos segundos en el peor caso, por grande que sea la página */
+#define BP_HER_PX_MIN 62500000    /* además: en una página pequeña también caben */
+#define BP_HER_FORMULARIOS 8      /* los que se miran de los que llama la página, que puede llevarlo todo dentro de uno */
 enum {
     BP_HC_FILAS = 65536,  /* con la tabla llena también se deja de heredar */
     BP_HC_SUMA = 524288,  /* y con tantas en las listas de todas las filas */
@@ -56,7 +65,7 @@ static _Thread_local struct {
     bp_hc_uso *usos;  /* las que usan las texturas abiertas: las de cada una, desde su marco y sin repetir */
     int n, cabe, n_usos, caben, abiertos;
     int suma;         /* de las listas de todas las filas */
-    int64_t gastado;
+    int64_t gastado, px;
     unsigned listas;
     unsigned veces;   /* cuántos de bp_cupo.usos son de aquí */
     bp_hc_marco m[BP_HC_MARCOS];
@@ -64,7 +73,7 @@ static _Thread_local struct {
 
 /* Para volver a un momento de la página. */
 typedef struct bp_hc_estado {
-    int64_t gastado;
+    int64_t gastado, px;
     int n, n_usos, abiertos;
     bp_hc_marco m;
 } bp_hc_estado;
@@ -113,7 +122,7 @@ static void bp_hc_quitar(void) {
 static void bp_hc_pagina(void) {
     while (bp_hc.n > 0) bp_hc_quitar();
     bp_hc.n_usos = bp_hc.abiertos = bp_hc.suma = 0;
-    bp_hc.gastado = 0;
+    bp_hc.gastado = bp_hc.px = 0;
 }
 
 static void bp_hc_soltar(void) {
@@ -127,7 +136,38 @@ static void bp_hc_soltar(void) {
     bp_hc.cabe = bp_hc.caben = 0;
 }
 
-static bool bp_her_agotado(void) { return bp_hc.gastado >= BP_HER_TRABAJO || bp_hc.n >= BP_HC_FILAS || bp_hc.suma >= BP_HC_SUMA; }
+/* Los bytes que trae escritos la página, sin descomprimir: su contenido y, si es corto, el de los formularios de sus /Resources. No hacen
+ * falta más de BP_HER_PAGINAS. */
+static double bp_her_escrito(bp_doc *doc, bp_arena *arena, const bp_page_resolved *pg) {
+    const bp_val *c = bp_dict_get_resolved(doc, arena, pg->page_dict, "Contents");
+    const bool varios = c && c->type == BP_VAL_ARRAY;
+    double n = c && c->type == BP_VAL_STREAM ? (double)c->u.stream.data_len : 0.0;
+    for (int i = 0; varios && i < c->u.arr.len && n < BP_HER_PAGINAS; i++) {
+        const bp_val *s = bp_resolve(doc, arena, c->u.arr.items[i]);
+        n += s && s->type == BP_VAL_STREAM ? (double)s->u.stream.data_len : 0.0;
+    }
+    const bp_val *x = n < BP_HER_PAGINAS && pg->resources ? bp_dict_get_resolved(doc, arena, pg->resources, "XObject") : NULL;
+    for (int i = 0; x && x->type == BP_VAL_DICT && i < x->u.dict.len && i < BP_HER_FORMULARIOS; i++) {
+        const bp_val *s = bp_resolve(doc, arena, x->u.dict.kvs[i].val);
+        const bool es = s && s->type == BP_VAL_STREAM && bp_val_is_name(bp_dict_get_resolved(doc, arena, s->u.stream.dict, "Subtype"), "Form");
+        n += es ? (double)s->u.stream.data_len : 0.0;
+    }
+    return n;
+}
+
+/* Va a dibujarse la página pg, de w x h píxeles, o la ventana de ella que diga opts, que gasta como la página entera. */
+static void bp_her_medida(bp_doc *doc, bp_arena *arena, const bp_page_resolved *pg, const bp_render_opts *opts, int w, int h) {
+    const bool hay = opts && opts->use_viewport && opts->vx1 > opts->vx0 && opts->vy1 > opts->vy0;
+    const double parte = hay ? fmin((opts->vx1 - opts->vx0) * (opts->vy1 - opts->vy0), 1.0) : 1.0;
+    const double paginas = fmin(bp_her_escrito(doc, arena, pg), BP_HER_PAGINAS);
+    bp_cupo.her_px = (int64_t)fmin(paginas * w * h / parte, BP_HER_PX_MAX);
+}
+
+static bool bp_hc_pasado(int64_t gastado, int64_t px, int n, int suma) {
+    return gastado >= BP_HER_TRABAJO || px >= bp_cupo.her_px + BP_HER_PX_MIN || n >= BP_HC_FILAS || suma >= BP_HC_SUMA;
+}
+
+static bool bp_her_agotado(void) { return bp_hc_pasado(bp_hc.gastado, bp_hc.px, bp_hc.n, bp_hc.suma); }
 
 static bp_hc_marco *bp_hc_dentro(void) { return bp_hc.abiertos > 0 ? &bp_hc.m[bp_hc.abiertos - 1] : NULL; }
 
@@ -148,15 +188,18 @@ static bool bp_her_queda(void) {
     return false;
 }
 
-static void bp_hc_gastar(int64_t c) {
+static void bp_hc_gastar(int64_t c, int64_t px) {
     if (bp_hc.gastado < BP_HER_TRABAJO) bp_hc.gastado += c;
+    if (bp_hc.px < bp_cupo.her_px + BP_HER_PX_MIN) bp_hc.px += px;
 }
 
-static void bp_her_cobrar(double coste) {
+static void bp_her_cobrar(double coste, double pixeles) {
     bp_hc_marco *m = bp_hc_depende();
     const int64_t c = coste < 2.0 * BP_HER_TRABAJO ? (int64_t)ceil(coste) : 2 * (int64_t)BP_HER_TRABAJO;
+    const int64_t px = (int64_t)ceil(fmin(pixeles, 1e15));
     if (m && m->clave.coste < BP_HER_TRABAJO) m->clave.coste += c;
-    if (!(m && m->pagada)) bp_hc_gastar(c);
+    if (m && m->clave.px < bp_cupo.her_px + BP_HER_PX_MIN) m->clave.px += px;
+    if (!(m && m->pagada)) bp_hc_gastar(c, px);
 }
 
 /* La fila de la textura p; con igual, además con la misma lista. -1: no la hay. */
@@ -269,12 +312,12 @@ static bp_hc_cierre bp_hc_cerrar(int recursos) {
             s += bp_hc_mezcla(bp_hc_cual(q), q->lista);
         }
         m.clave.recursos = recursos;
-        m.clave.lista = bp_hc_mezcla(s, (uint64_t)m.clave.coste);
+        m.clave.lista = bp_hc_mezcla(bp_hc_mezcla(s, (uint64_t)m.clave.coste), (uint64_t)m.clave.px);
         fila = bp_hc_buscar(&m.clave, true);
         if (fila < 0 || !bp_hc.f[fila].lista) {
             bp_her_lista *l = bp_hc_escribir(&m.clave, m.desde);
             if (l && fila < 0) {
-                if (!m.pagada) bp_hc_gastar((int64_t)BP_HC_ANOTAR * m.clave.n);
+                if (!m.pagada) bp_hc_gastar((int64_t)BP_HC_ANOTAR * m.clave.n, 0);
                 fila = bp_hc_nueva(&m.clave);
             }
             if (fila >= 0) bp_hc.f[fila].lista = l;
@@ -295,10 +338,11 @@ static bp_hc_cierre bp_hc_cerrar(int recursos) {
     return c;
 }
 
-/* La lista de una textura que no usa otras y ha costado eso: la que saldría de cerrarla. */
+/* La lista de una textura que no usa otras y ha costado eso, y sus píxeles: la que saldría de cerrarla. */
 static bp_her_lista *bp_hc_suelta(bp_her_pago p, double coste) {
     p.coste = (int64_t)ceil(coste);
-    p.lista = bp_hc_mezcla(0, (uint64_t)p.coste);
+    p.px = (int64_t)p.w * p.h;
+    p.lista = bp_hc_mezcla(bp_hc_mezcla(0, (uint64_t)p.coste), (uint64_t)p.px);
     return bp_hc_escribir(&p, bp_hc.n_usos);
 }
 
@@ -316,13 +360,16 @@ static bool bp_hc_toca(const bp_form_cache_entry *e) { return e->agotada < 0 || 
 static bool bp_hc_vale(const bp_form_cache_entry *e) {
     const bp_her_lista *l = e->lista;
     if (!l || bp_hc_buscar(&l->p[l->n - 1], true) >= 0) return true;
-    int64_t gastado = bp_hc.gastado;
+    int64_t gastado = bp_hc.gastado, px = bp_hc.px;
     int n = bp_hc.n, suma = bp_hc.suma;
     for (int i = 0; i < l->n; i++) {
         if (bp_hc_buscar(&l->p[i], true) >= 0) continue;
-        if (bp_hc_buscar(&l->p[i], false) < 0) gastado += l->p[i].coste;
+        if (bp_hc_buscar(&l->p[i], false) < 0) {
+            gastado += l->p[i].coste;
+            px += l->p[i].px;
+        }
         suma += l->p[i].n;
-        if (gastado >= BP_HER_TRABAJO || ++n >= BP_HC_FILAS || suma >= BP_HC_SUMA) return false;
+        if (bp_hc_pasado(gastado, px, ++n, suma)) return false;
     }
     return true;
 }
@@ -338,7 +385,7 @@ static void bp_hc_pagar(const bp_form_cache_entry *e) {
     for (int i = 0; fila < 0 && i < l->n; i++) {
         int f = bp_hc_buscar(&l->p[i], true);
         if (f < 0) {
-            if (bp_hc_buscar(&l->p[i], false) < 0) bp_hc_gastar(l->p[i].coste);
+            if (bp_hc_buscar(&l->p[i], false) < 0) bp_hc_gastar(l->p[i].coste, l->p[i].px);
             f = bp_hc_nueva(&l->p[i]);
             if (f < 0) return;
         }
@@ -350,7 +397,7 @@ static void bp_hc_pagar(const bp_form_cache_entry *e) {
 
 static bp_hc_estado bp_hc_ahora(void) {
     const bp_hc_marco *m = bp_hc_dentro();
-    return (bp_hc_estado){bp_hc.gastado, bp_hc.n, bp_hc.n_usos, bp_hc.abiertos, m ? *m : (bp_hc_marco){.desde = 0}};
+    return (bp_hc_estado){bp_hc.gastado, bp_hc.px, bp_hc.n, bp_hc.n_usos, bp_hc.abiertos, m ? *m : (bp_hc_marco){.desde = 0}};
 }
 
 /* Lo dibujado desde e se descarta. */
@@ -358,6 +405,7 @@ static void bp_hc_volver(const bp_hc_estado *e) {
     bp_hc_olvidar_usos(e->n_usos);
     while (bp_hc.n > e->n) bp_hc_quitar();
     bp_hc.gastado = e->gastado;
+    bp_hc.px = e->px;
     bp_hc.abiertos = e->abiertos;
     if (e->abiertos > 0) bp_hc.m[e->abiertos - 1] = e->m;
 }

@@ -2119,7 +2119,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                 } else {
                     bp_memo_marcar(obj_num, en_textura);
                 }
-                if (her && her->cobrar && !primera) bp_her_cobrar(BP_HER_COSTE(flen, (size_t)tw * (size_t)th));
+                if (her && her->cobrar && !primera) bp_her_cobrar(BP_HER_COSTE(flen), (double)tw * th);
                 const int alto = bp_form_alto;
                 bp_form_alto = 0;
                 bp_her_semilla = her;
@@ -2271,7 +2271,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     const bool hecha = !cached_u8;
     if (hecha) bp_form_alto = 0;
     /* Lo que se herede desde aquí es de esta textura (kripta_herencia_cuenta.inc). */
-    bp_her_pago pago = {num_cache, recursos, cw, ch, bp_form_contexto(), muestras, {region[0], region[1], region[2], region[3]}, 0, 0, 0, 0};
+    bp_her_pago pago = {num_cache, recursos, cw, ch, bp_form_contexto(), muestras, {region[0], region[1], region[2], region[3]}, 0, 0, 0, 0, 0};
     if (hecha) pago.clave = bp_hc_resumen(clave, n_clave);
     const bool abierta = hecha && bp_hc_abrir(&pago);
     bp_hc_cierre cierre = {NULL, -1, true};
@@ -2318,7 +2318,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     if (cached_u8 || aplazada) bp_fj_en_densa = en_densa;
     if (!cached_u8 && !aplazada) {
         size_t fpx = (size_t)cw * (size_t)ch;
-        if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(0, fpx));
+        if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(0), (double)fpx);
         float *frgba = bp_ceros_tomar(fpx * 4u);
         if (!frgba) {
             bp_pintura_perdida();
@@ -2342,7 +2342,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
         size_t flen = 0;
         uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
         if (fdata && flen > 0) {
-            if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(flen, 0));
+            if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(flen), 0.0);
             const bp_vt_cajas cajas = bp_vt_aparte(&fsurf);
             if (!(her && her->capa < 0) ||
                 !bp_capas_dibujar(doc, arena, fdata, flen, form_res, f_base, her, bp_fj_objetos(doc, arena, form_stm),
@@ -2569,7 +2569,7 @@ static bool bp_form_por_objetos(bp_doc *doc, bp_arena *arena, const bp_val *form
     const bp_gstate g = bp_sitio_estado(doc, arena, dic, q->gs, q->resources, q->base_ctm, depth);
     double zona[4];
     bp_sitio sitio = bp_sitio_de(&g, c, res, surf, zona);
-    bp_her_cobrar(BP_HER_COSTE(0, fmax(zona[2] - zona[0], 0.0) * fmax(zona[3] - zona[1], 0.0)) - 4.5e4); /* sin textura */
+    bp_her_cobrar(BP_HER_COSTE(0) - 4.5e4, fmax(zona[2] - zona[0], 0.0) * fmax(zona[3] - zona[1], 0.0)); /* sin textura */
     sitio.cobra = true;
     sitio.lote = sitio.en_pagina && bp_sitio_pesa_pagina(doc, arena, form_stm);
     bp_pintado *const en = bp_pintado_en(surf);
@@ -11665,6 +11665,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         return -1;
     }
     bp_form_de_varias = !bp_dict_get(page.page_dict, "Resources");
+    bp_her_medida(doc, &arena, &page, opts, wpx, hpx);
 
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
     bp_c1_pagina_de(&page, base_ctm, opts, wpx, hpx, 0);
@@ -12644,7 +12645,9 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_formularios_pagina();
         bp_arena_init(&fa, 16 * 1024);
         bp_page_resolved pg;
-        if (bp_resolve_page(doc, &fa, page_idx, &pg) == 0 && pg.resources && pg.resources->type == BP_VAL_DICT)
+        const bool hay = bp_resolve_page(doc, &fa, page_idx, &pg) == 0;
+        if (hay) bp_her_medida(doc, &fa, &pg, opts, wpx, hpx);
+        if (hay && pg.resources && pg.resources->type == BP_VAL_DICT)
             ex = bp_fijo_explorar_ini(doc, pg.resources, bp_get_num_threads(doc, opts));
     }
     int r;

@@ -7,7 +7,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
                               const bp_sitio *sitio, bp_surface *surf, int num_threads, int depth) {
     const bp_val *res = sitio->resources;
     const bp_mat ctm = sitio->gs->ctm;
-    if (sitio->cobra && total_raw > BP_SITIO_A_TROZOS) bp_her_cobrar(64.0 * (double)total_raw);
+    if (sitio->cobra && total_raw > BP_SITIO_A_TROZOS) bp_her_cobrar(64.0 * (double)total_raw, 0.0);
     bp_oc_revisar(doc, arena, res); /* los de un formulario aún no se han mirado */
     /* Con capas apagadas (contenido opcional), solo el intérprete en serie sabe ocultarlas; tampoco los otros saben de
      * espacios de color por defecto. */
@@ -41,7 +41,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
     }
     size_t n = 0;
     uint8_t *datos = depth > 0 ? bp_her_contenido(doc, arena, stms[0], &n) : bp_unir_flujos(doc, arena, stms, n_stms, &n);
-    if (sitio->cobra) bp_her_cobrar(64.0 * (double)n);
+    if (sitio->cobra) bp_her_cobrar(64.0 * (double)n, 0.0);
     if (datos && n > 0) {
         struct bp_adelanto *antes, *const adl = bp_adelanto_empezar(doc, arena, datos, n, res, num_threads, depth == 0, &antes);
         bp_sitio_semilla = depth > 0 ? sitio : NULL;

@@ -658,7 +658,7 @@ typedef struct bp_her_pago {
     float muestras;
     double bbox[4];
     uint64_t clave;
-    int64_t coste;
+    int64_t coste, px;
     uint64_t lista; /* el resumen de su lista, y cuántas tiene */
     int n;
 } bp_her_pago;
@@ -1849,6 +1849,7 @@ typedef struct bp_cupo_pagina {
     int64_t heredados;    /* lo mismo de los formularios que heredan sus /Resources, con el mismo tope aparte */
     int64_t tope;         /* de cada uno de los dos */
     int64_t smask, smask_tope; /* píxeles de las máscaras suaves anidadas en otras */
+    int64_t her_px;       /* tope de píxeles de los formularios que heredan (bp_her_medida) */
     int64_t inl;          /* píxeles pintados por imágenes en línea (kripta_imagen_inline.inc) */
     int64_t patrones;     /* píxeles pintados por las celdas de kripta_patron_mosaico.inc */
     double guiones;       /* filas de guiones finos pintadas por área (bp_rast.c) */

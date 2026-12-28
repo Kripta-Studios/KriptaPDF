@@ -340,7 +340,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
     uint8_t *fdata = bp_sitio_leer(doc, arena, form_stm, bp_her_semilla, &flen);
     if (flen > 0) {
         bp_form_marcar_directo(form_stm->u.stream.obj_num);
-        if (R->cobrar) bp_her_cobrar(BP_HER_COSTE(flen, (size_t)tw * (size_t)th)); /* como K0 */
+        if (R->cobrar) bp_her_cobrar(BP_HER_COSTE(flen), (double)tw * th); /* como K0 */
         bp_bg1_lienzo *ld_antes = bp_bg1_ld;
         bp_bg1_ld = c;
         bp_rs_prestada = &bordes;
