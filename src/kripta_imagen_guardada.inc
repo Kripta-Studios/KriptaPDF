@@ -69,6 +69,33 @@ static bool bp_muestras_propias(bp_muestras *m) {
     return true;
 }
 
+/* Una imagen de una componente de 2 o 4 bits, con todas sus muestras y ya con su tabla (bp_lut_muestras), a un byte por muestra: la
+ * tabla y los valores son los mismos, y los bucles por filas (kripta_imagen_filas.inc) solo leen bytes. Sin memoria, se queda como está. */
+static void bp_muestras_a_bytes(bp_muestras *m, bp_image_info *info, size_t *row_bytes) {
+    const size_t w = (size_t)info->img_w, h = (size_t)info->img_h, de = *row_bytes;
+    const unsigned bpc = (unsigned)info->bpc, por = 8u / bpc, tope = (1u << bpc) - 1u;
+    if (de < (w + por - 1u) / por || h > m->n / de) return;
+    uint8_t *px = (uint8_t *)malloc(w * h + 8u);
+    if (!px) return;
+    for (size_t y = 0; y < h; y++) {
+        const uint8_t *q = m->px + y * de;
+        uint8_t *o = px + y * w;
+        const size_t enteros = w / por;
+        if (bpc == 4)
+            for (size_t i = 0; i < enteros; i++) o[2 * i] = q[i] >> 4, o[2 * i + 1] = q[i] & 15u;
+        else
+            for (size_t i = 0; i < enteros; i++)
+                o[4 * i] = q[i] >> 6, o[4 * i + 1] = q[i] >> 4 & 3u, o[4 * i + 2] = q[i] >> 2 & 3u, o[4 * i + 3] = q[i] & 3u;
+        for (size_t x = enteros * por; x < w; x++) o[x] = (uint8_t)(q[x / por] >> (8u - bpc - bpc * (x % por)) & tope);
+    }
+    memset(px + w * h, 0, 8);
+    for (unsigned s = tope + 1u; s < 256; s++) memcpy(info->lut + 4u * s, info->lut, 4u * sizeof(float));
+    bp_muestras_soltar(m);
+    *m = (bp_muestras){.px = px, .n = w * h};
+    info->bpc = 8;
+    *row_bytes = w;
+}
+
 static int bp_color_transform(bp_doc *doc, bp_arena *arena, const bp_val *dict);
 
 /* Cambia el JPEG que hay en m, de la imagen stm, por sus muestras. Las de una máscara, en gris. Con filas, de uno que saldría en RGB

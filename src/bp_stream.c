@@ -7633,6 +7633,12 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         m.px = pixels = todo;
     }
     if (nthreads == 1 && !bp_img_captura) nthreads = bp_imagen_hilos_color(&info, num_threads, dst_h, lecturas, conversiones, 65536.0);
+    if ((info.bpc == 2 || info.bpc == 4) && info.lut_tipo == 1 && !info.is_mask && bp_reducida(step_x, step_y) &&
+        lecturas >= 0.5 * (double)info.img_w * (double)info.img_h) { /* si se ve menos, no compensa abrirla entera */
+        bp_muestras_a_bytes(&m, &info, &row_bytes);
+        pixels = m.px;
+        pixels_len = m.n;
+    }
 
     const bp_mask_worker_args filas = {.raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
                                        .native_w = info.img_w, .native_h = info.img_h, .dentro = dentro, .inv_ctm = inv_ctm, .alpha = alpha,

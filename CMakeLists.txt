@@ -205,7 +205,7 @@ if(PROJECT_IS_TOP_LEVEL)
             formularios_llenan mascara_releida trazos_lista tope_virtual recorte_fino coma_decimal dibujo_sin_memoria
             cerrar_a_la_vez capas_cadena fichero_cortado mapa_sin_memoria capas_texto holgura_grupos mascara_foto
             copias_mascara lienzo_menudo grupo_primero aparte_mascara xref_cadena jpeg_barridos combinados jpx_ordenes
-            paginas_crecen grupo_vacio grupos_presupuesto imagen_repetida perfil_icc_parte)
+            paginas_crecen grupo_vacio grupos_presupuesto imagen_repetida perfil_icc_parte imagen_cuatro_bits)
         kripta_prueba(${nombre})
     endforeach()
     set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal
