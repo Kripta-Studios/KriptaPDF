@@ -2374,10 +2374,46 @@ static void bp_compute_axis_spans(int64_t img_len, double scale, double trans,
  * siempre. Solo donde hay vectores (abajo); si no, BP_DIRECTA_VECTOR es falso y nadie la llama. */
 #define BP_DIRECTA_VECTOR false
 #define BP_DIRECTA_BLOQUE(a, b, ty, um, d) true
+/* Ocho trozos de un píxel de una imagen de 1 bit reducida (kripta_imagen_bits.inc), de hasta nueve muestras seguidas cada uno. De cada
+ * uno: los dos bytes de la fila en los que está, contados desde b0 y el primero en la posición impar; por cuánto se multiplican para que
+ * empiece en el bit más alto; y entonces, qué bits son suyos, cuál es el último y lo que se quita si valen uno el primero y el último. */
+typedef struct bp_bits_ocho {
+    uint8_t byte[16];
+    uint16_t por[8], vale[8], ultimo[8], falta0[8], falta1[8];
+    int64_t b0;
+} bp_bits_ocho;
+/* En h, lo que pesan los unos de la fila p en n grupos de ocho píxeles, de uno o dos trozos cada píxel. Lee dieciséis bytes desde cada b0.
+ * Solo donde hay vectores (abajo); si no, BP_BITS_VECTOR es falso y nadie la llama. */
+#define BP_BITS_VECTOR false
+#define BP_BITS_PESAN(p, o, n, partes, h) ((void)(o))
 #if defined(__x86_64__)
 #include <immintrin.h>
 #undef BP_FILAS_FIJAR
 #define BP_FILAS_FIJAR(x) __asm__("" : "+x"(x))
+BP_X86_AVX2 static inline __m128i bp_bits_ocho_avx2(const uint8_t *p, const bp_bits_ocho *o) {
+    const __m128i cuantos = _mm_setr_epi8(0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4), medio = _mm_set1_epi8(15);
+    const __m128i junto = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + o->b0)), _mm_loadu_si128((const __m128i *)(const void *)o->byte));
+    const __m128i t = _mm_and_si128(_mm_mullo_epi16(junto, _mm_loadu_si128((const __m128i *)(const void *)o->por)),
+                                    _mm_loadu_si128((const __m128i *)(const void *)o->vale));
+    if (_mm_testz_si128(t, t)) return t; /* el papel */
+    const __m128i u = _mm_loadu_si128((const __m128i *)(const void *)o->ultimo);
+    const __m128i a = _mm_and_si128(_mm_srai_epi16(t, 15), _mm_loadu_si128((const __m128i *)(const void *)o->falta0));
+    const __m128i b = _mm_and_si128(_mm_cmpeq_epi16(_mm_and_si128(t, u), u), _mm_loadu_si128((const __m128i *)(const void *)o->falta1));
+    const __m128i c = _mm_add_epi8(_mm_shuffle_epi8(cuantos, _mm_and_si128(t, medio)),
+                                   _mm_shuffle_epi8(cuantos, _mm_and_si128(_mm_srli_epi16(t, 4), medio)));
+    return _mm_sub_epi16(_mm_slli_epi16(_mm_maddubs_epi16(c, _mm_set1_epi8(1)), 8), _mm_add_epi16(a, b));
+}
+BP_X86_AVX2 static void bp_bits_pesan_avx2(const uint8_t *p, const bp_bits_ocho *o, int n, int partes, uint16_t *restrict h) {
+    for (int i = 0; i < n; i++, o += partes, h += 8) {
+        __m128i v = bp_bits_ocho_avx2(p, o);
+        if (partes == 2) v = _mm_hadd_epi16(v, bp_bits_ocho_avx2(p, o + 1));
+        _mm_storeu_si128((__m128i *)(void *)h, v);
+    }
+}
+#undef BP_BITS_VECTOR
+#define BP_BITS_VECTOR (bp_x86_v3() != 0)
+#undef BP_BITS_PESAN
+#define BP_BITS_PESAN(p, o, n, partes, h) bp_bits_pesan_avx2(p, o, n, partes, h)
 BP_X86_AVX2 static inline __m256i bp_directa_2px(const float *a, const float *b, __m256 t, __m256 um, __m256 *cerca) {
     const __m256 u = _mm256_loadu_ps(a);
     __m256 v = _mm256_fmadd_ps(t, _mm256_sub_ps(_mm256_loadu_ps(b), u), u);
@@ -2434,6 +2470,25 @@ static void bp_cal_fila_neon(const float *restrict lut, const float m[3][3], con
         vst1q_f32(o, vfmaq_f32(desde, salto, f));
     }
 }
+static inline uint16x8_t bp_bits_ocho_neon(const uint8_t *p, const bp_bits_ocho *o) {
+    const uint16x8_t junto = vreinterpretq_u16_u8(vqtbl1q_u8(vld1q_u8(p + o->b0), vld1q_u8(o->byte)));
+    const uint16x8_t t = vandq_u16(vmulq_u16(junto, vld1q_u16(o->por)), vld1q_u16(o->vale));
+    if (vmaxvq_u32(vreinterpretq_u32_u16(t)) == 0) return t; /* el papel */
+    const uint16x8_t primero = vreinterpretq_u16_s16(vshrq_n_s16(vreinterpretq_s16_u16(t), 15)), ultimo = vtstq_u16(t, vld1q_u16(o->ultimo));
+    const uint16x8_t sobra = vaddq_u16(vandq_u16(primero, vld1q_u16(o->falta0)), vandq_u16(ultimo, vld1q_u16(o->falta1)));
+    return vsubq_u16(vshlq_n_u16(vpaddlq_u8(vcntq_u8(vreinterpretq_u8_u16(t))), 8), sobra);
+}
+static void bp_bits_pesan_neon(const uint8_t *p, const bp_bits_ocho *o, int n, int partes, uint16_t *restrict h) {
+    for (int i = 0; i < n; i++, o += partes, h += 8) {
+        uint16x8_t v = bp_bits_ocho_neon(p, o);
+        if (partes == 2) v = vpaddq_u16(v, bp_bits_ocho_neon(p, o + 1));
+        vst1q_u16(h, v);
+    }
+}
+#undef BP_BITS_VECTOR
+#define BP_BITS_VECTOR true
+#undef BP_BITS_PESAN
+#define BP_BITS_PESAN(p, o, n, partes, h) bp_bits_pesan_neon(p, o, n, partes, h)
 static inline bool bp_directa_bloque_neon(const float *a, const float *b, float ty, float um, uint8_t *d) {
     const float32x4_t t = vdupq_n_f32(ty), medio = vdupq_n_f32(0.5f), escala = vdupq_n_f32(255.0f), u = vdupq_n_f32(um);
     uint32x4_t cerca = vdupq_n_u32(0), z[8];
