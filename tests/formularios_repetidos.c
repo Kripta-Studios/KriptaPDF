@@ -331,6 +331,41 @@ static void torre(int niveles, int colores, int copias, size_t memoria) {
     free(b);
 }
 
+/* Tres formularios que se llevan unos a otros y a sí mismos: se cortan a los 48 niveles, y la textura guardada no dice en cuál empezó. Al volver a la
+ * página quedan unas u otras según cuáles se expulsaron; tienen que quedar las mismas, con uno y con ocho hilos. */
+static void ciclo(int hilos) {
+#define CICLO "/Type /XObject /Subtype /Form /Resources 5 0 R /BBox "
+#define PON(contenido, caja) pdf_flujo(&p, contenido, sizeof(contenido) - 1, "%s", CICLO caja)
+    enum { LADO = 1000 };
+    const size_t bytes = (size_t)LADO * LADO * 4;
+    uint8_t *a = (uint8_t *)malloc(bytes), *b = (uint8_t *)malloc(bytes);
+    if (!a || !b) exit(2);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>");
+    pdf_contenido(&p, ".84 .72 .18 rg 34 18 29 28 re f q /A gs .5 0 0 .5 10 1 cm /F0 Do Q q .98 .2 -.2 .98 7 3 cm /F1 Do Q "
+                      "q /A gs .88 .18 -.18 .88 11 8 cm /F0 Do Q");
+    pdf_objeto(&p, "<< /XObject << /F0 6 0 R /F1 7 0 R /F2 8 0 R >> /ExtGState << /A << /ca .5 >> "
+                   "/M << /SMask << /Type /Mask /S /Alpha /G 7 0 R >> >> >> >>");
+    PON(".73 .71 .48 rg 45 36 42 44 re f q .98 .2 -.2 .98 3 6 cm /F0 Do Q q .98 .2 -.2 .98 13 6 cm /F2 Do Q "
+        ".9 0 .6 rg 48 26 m 13 1 l 73 62 l f", "[-1 10 100 98] /Group << /S /Transparency /I true >>");
+    PON(".85 .39 .12 rg 17 46 46 35 re f q /A gs .83 -.35 .35 .83 12 3 cm /F0 Do Q q /A gs .98 .2 -.2 .98 7 2 cm /F2 Do Q", "[14 2 62 66]");
+    PON(".2 .37 .45 rg 28 43 32 54 re f /M gs .75 .1 .4 rg 1 28 m 18 81 l 80 60 l f", "[8 -2 110 107]");
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, hilos, a);
+    for (int vez = 2; vez <= 3; vez++) {
+        dibujar(d, 0, LADO, LADO, hilos, b);
+        COMPROBAR(memcmp(a, b, bytes) == 0, "formularios que se llevan a sí mismos, %d hilos: sale distinta la vez %d", hilos, vez);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+    free(a);
+    free(b);
+#undef PON
+#undef CICLO
+}
+
 /* /T lleva /X, que hizo /W; /X lleva /Z, que hizo /V, y suelto el largo /J, que dentro de /Z va directo y cuando sale suelto ya no. /M sale
  * por primera vez en /X: en /T vale la /X de antes. Los /E expulsan las tres: al rehacer /T hay que rehacer /X, y dentro /Z, aunque /T no la lleve. */
 static void cadena_expulsada(void) {
@@ -597,5 +632,7 @@ int main(void) {
     torre(30, 200, 9, 0);
     torre(100, 100, 5, 0);
     torre(12, 100, 6, (size_t)200 << 20);
+    ciclo(1);
+    ciclo(8);
     return resultado("formularios_repetidos");
 }

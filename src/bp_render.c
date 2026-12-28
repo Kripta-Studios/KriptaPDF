@@ -1048,6 +1048,24 @@ static int bp_form_ficha(const bp_doc *doc, const bp_form_falta *f) {
     return i;
 }
 
+/* Los formularios que se están dibujando, unos dentro de otros, por profundidad. */
+#define BP_FORM_NIVELES 48
+static _Thread_local int bp_form_cadena[BP_FORM_NIVELES];
+
+/* No se dibuja lo que hay a esa profundidad, por estar muy dentro. Si es porque un formulario se lleva a sí mismo dentro, lo que sale de él depende
+ * del nivel en el que empieza, y la textura guardada no lo dice: con las rehechas entre las más nuevas quedaban otras al volver a la página, y salía
+ * distinta. Desde aquí, en ese documento se quedan en su sitio. */
+static void bp_form_cortar(bp_doc *doc, int depth) {
+    if (__atomic_load_n(&doc->form_ciclos, __ATOMIC_RELAXED)) return;
+    for (int i = 1; i < depth && i < BP_FORM_NIVELES; i++) {
+        for (int k = 0; k < i && bp_form_cadena[i] > 0; k++) {
+            if (bp_form_cadena[k] != bp_form_cadena[i]) continue;
+            __atomic_store_n(&doc->form_ciclos, true, __ATOMIC_RELAXED);
+            return;
+        }
+    }
+}
+
 /* rgba es la textura expulsada f, dibujada otra vez: se queda en su ficha, en uso, y la más nueva. NULL si no cabe o si ya no lo tiene (*ficha, false). */
 static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw, int ch, uint8_t *rgba, bp_hc_cierre *her, bool *ficha) {
     const size_t bytes = bp_tex_bytes(cw, ch) + bp_hc_bytes(her->lista);
@@ -1057,7 +1075,7 @@ static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw
     if (i >= 0 && !doc->form_cache[i].rgba && bp_form_hacer_sitio(doc, bytes, 0)) {
         i = bp_form_ficha(doc, f); /* las de antes se han podido mover */
         if (i >= 0) {
-            i = bp_form_al_final(doc, i);
+            if (!__atomic_load_n(&doc->form_ciclos, __ATOMIC_RELAXED)) i = bp_form_al_final(doc, i);
             doc->form_cache[i].rgba = rgba;
             bp_form_indice_px(doc, i);
             bp_form_con_pagos(&doc->form_cache[i], her);
@@ -1829,7 +1847,12 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     bp_her_do = NULL;
     const bool hoja = quien && quien->hoja && !quien->capa && allow_cache && !bp_form_de_varias;
     bp_pintado *const en = bp_pintado_en(surf);
-    if (!form_stm || form_stm->type != BP_VAL_STREAM || depth >= 48) return;
+    if (!form_stm || form_stm->type != BP_VAL_STREAM) return;
+    if (depth >= BP_FORM_NIVELES) {
+        bp_form_cortar(doc, depth);
+        return;
+    }
+    bp_form_cadena[depth] = form_stm->u.stream.obj_num;
     bp_val *fdict = form_stm->u.stream.dict;
 
     /* Antes de cobrar el grupo: la textura que lo sustituye cuando ya no cabe en el presupuesto es solo de esta página. */
@@ -1853,7 +1876,10 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     double edge_w = hypot(form_ctm.a * bw, form_ctm.b * bw);
     double edge_h = hypot(form_ctm.c * bh, form_ctm.d * bh);
     if (edge_w <= 0.0 || edge_h <= 0.0) return;
-    if (depth > 8 && edge_w < 0.05 && edge_h < 0.05) return;
+    if (depth > 8 && edge_w < 0.05 && edge_h < 0.05) {
+        bp_form_cortar(doc, depth);
+        return;
+    }
 
     /* Exact viewport culling: a Form XObject is clipped to its /BBox per ISO 32000-2,
      * so if its transformed /BBox misses [0, surf->w] x [0, surf->h] it contributes nothing. */
@@ -7559,7 +7585,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_t3_toma *toma = bp_t3_toma_semilla;
     bp_t3_toma_semilla = NULL;
     if (!doc || !surf || !surf->rgba) return -1;
-    if (depth >= 48 || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) return 0;
+    if (depth >= BP_FORM_NIVELES || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) {
+        bp_form_cortar(doc, depth);
+        return 0;
+    }
     if (!cr && !prog && (!stream_data || stream_len == 0)) return 0;
     if (depth == 0) bp_formularios_pagina();
     bp_cupo.trabajo += (int64_t)stream_len;
