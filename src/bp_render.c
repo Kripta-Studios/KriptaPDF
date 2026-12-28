@@ -5262,6 +5262,7 @@ static inline uint32_t bp_oc_op(uint32_t op) {
 /* Se deja de ocultar: la máscara de gs, si es la de bp_oc_tapar, para la siguiente. */
 static void bp_oc_destapar(bp_gstate *gs) {
     if (!bp_mc.tapa || gs->clip_mask != bp_mc.tapa || !gs->clip_owned || gs->clip_grupo) return;
+    if (gs->clip_mask == bp_ld_mascara_tls) bp_ld_ante_mascara(); /* lo que espera en el lienzo la lee, y puede pintarse ya soltada */
     gs->clip_mask = NULL;
     gs->clip_owned = false;
     if (bp_cero.px && bp_cero.n >= bp_mc.tapa_n) {
