@@ -343,6 +343,7 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     n->base = bp_ld_lote_suyo(gs) ? f->base : n;
     n->otro = ld->recortes;
     ld->recortes = n;
+    ld->recortados++;
     if (ld->lote_de && !bp_ld_lote_suyo(gs)) ld->lote_de->cerrado = true;
     ld->lote_lleno = false;
     n->con_c1 = bp_c1_tls && bp_c1_es_de(bp_c1_tls, gs) && bp_c1_tls->surf->w == w && bp_c1_tls->surf->h == h;

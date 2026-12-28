@@ -137,6 +137,8 @@ typedef struct bp_bg1_lienzo {
     bool llena;        /* página: algo no ha cabido, con más de la mitad del tope ocupado */
     bool sin_memoria;  /* página: una franja no tuvo memoria de trabajo y no se pintó */
     int puntos;        /* de los rellenos de la lista; desde BP_LD_PTS_REPARTO deja de contar */
+    int menudas, recortados; /* desde que se miró (bp_ld_menudo): figuras menudas guardadas y recortes apuntados */
+    int mirados;       /* las operaciones que había */
     int vanas, saltar; /* veces seguidas que se ha vuelto a abrir para casi nada; las próximas que no se abre (bp_ld_reabre) */
     bp_ld_recorte *recortes; /* los apuntados desde que se vació */
     bp_ld_recorte *lote_de;  /* el recorte sobre el que K0 tendría abierto el lote de C1, o NULL */
@@ -418,6 +420,7 @@ static bool bp_ld_meter_pixel(bp_bg1_lienzo *ld, int idx, float r, float g, floa
     it->y1 = it->y0 + 1;
     it->r = r; it->g = g; it->b = b; it->a = a;
     it->bm = bm;
+    ld->menudas++;
     ld->n++;
     return true;
 }
@@ -478,6 +481,34 @@ static void bp_ld_compensa(bp_bg1_lienzo *ld, bool ha_servido) {
     }
 }
 
+/* Una figura es menuda hasta estos puntos y estos píxeles de caja: guardarla, soltarla y buscarla en las franjas cuesta más que
+ * pintarla. Se mira cada BP_LD_MENUDAS operaciones. */
+#define BP_LD_MENUDAS 256
+#define BP_LD_MENUDA_PTS 8
+#define BP_LD_MENUDA_PX  1024
+static inline bool bp_ld_menuda(int puntos, int w, int h) {
+    return puntos <= BP_LD_MENUDA_PTS && (double)w * h <= BP_LD_MENUDA_PX;
+}
+
+/* ¿Es menudo casi todo lo último que ha guardado ld? Entonces guardarlo no compensa, aunque en total haya trabajo de sobra para repartir
+ * (bp_ld_ligero). Con muchos recortes sí: se ahorran sus máscaras. */
+static bool bp_ld_menudo(const bp_bg1_lienzo *ld) {
+    const int n = ld->n - ld->mirados;
+    return n > 0 && ld->menudas >= n - n / 4 && ld->recortados <= n / 16;
+}
+
+/* ¿Hay que cerrar ld, que se ha vuelto a abrir, porque se está llenando de figuras menudas? */
+static bool bp_ld_harto(bp_bg1_lienzo *ld) {
+    if (ld->n - ld->mirados < BP_LD_MENUDAS || ld->fondo || ld->hijo) return false;
+    if (bp_ld_menudo(ld)) {
+        ld->vanas = 30; /* al vaciarlo, la espera más larga */
+        return true;
+    }
+    ld->mirados = ld->n;
+    ld->menudas = ld->recortados = 0;
+    return false;
+}
+
 /* LD1: relleno sólido sin recorte ni máscara suave (bp_paint_fill). true si ha quedado guardado o K0 no
  * pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. Las aristas se construyen al
  * vaciar, en paralelo (kripta_lienzo_franjas.inc); hasta entonces el relleno puede llegar a todas las filas. */
@@ -508,6 +539,7 @@ static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp
     if (ld->puntos < BP_LD_PTS_REPARTO) ld->puntos += path->pt_len < BP_LD_PTS_REPARTO ? path->pt_len : BP_LD_PTS_REPARTO;
     it->x0 = x0;
     it->x1 = x1;
+    ld->menudas += bp_ld_menuda(path->pt_len, x1 - x0, x1 - x0); /* aún no se saben sus filas */
     ld->n++;
     return true;
 }
@@ -557,6 +589,7 @@ static bool bp_ld_meter_contorno(bp_bg1_lienzo *ld, const bp_gstate *gs, const b
     it->y0 = (int)fmin(fmax(floor(y0 - pad), 0.0), h);
     it->x1 = (int)fmin(fmax(ceil(x1 + pad), 0.0), w);
     it->y1 = (int)fmin(fmax(ceil(y1 + pad), 0.0), h);
+    ld->menudas += bp_ld_menuda(path->pt_len, it->x1 - it->x0, it->y1 - it->y0);
     ld->n++;
     return true;
 }

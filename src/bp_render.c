@@ -8030,7 +8030,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
             if (bg1) bg1->rec = bg1->visto = NULL;
             if (bg1 && (es_pieza || !bp_bg1_diferible(gs, op_code) || (bp_ld_mascara_tls && bp_ld_pinta_figura(op_code)) ||
-                        (gs->aplazado && op_code == BP_OP1('q') && gs_top + 2 >= BP_MAX_GSTATE))) {
+                        (gs->aplazado && op_code == BP_OP1('q') && gs_top + 2 >= BP_MAX_GSTATE) || bp_ld_harto(bg1))) {
                 bp_bg1_vaciar(bg1, false);
             } else if (bg1) {
                 /* con recorte, lo mismo que corta el lote de V4G (bp_v4_lote_recorte) */

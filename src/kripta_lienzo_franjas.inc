@@ -1301,7 +1301,7 @@ static bool bp_bg1_vaciar_filas(bp_bg1_lienzo *ld, int f0, int f1) {
 static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     if (!final && ld->pendiente && ld->pagina == ld) __atomic_add_fetch(&bp_ld_vaciados, 1u, __ATOMIC_RELAXED);
     bp_ld_escribir(ld);
-    if (!ld->fondo && !ld->hijo) bp_ld_compensa(ld, !bp_ld_ligero(ld) || bp_ld_ahorra(ld));
+    if (!ld->fondo && !ld->hijo) bp_ld_compensa(ld, !(bp_ld_menudo(ld) || bp_ld_ligero(ld)) || bp_ld_ahorra(ld));
     if (!ld->hijo) bp_ld_mascara_tls = NULL;
     /* vuelto a abrir, y sin nada que pintar */
     const bool nada = ld->n == 0 && !ld->fondo && !(final && ld->rgba_out) && !ld->hechas && !bp_ld_lote_abierto(ld);
@@ -1314,6 +1314,7 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     ld->n = 0;
     ld->cubiertas = 0;
     ld->puntos = 0;
+    ld->menudas = ld->recortados = ld->mirados = 0;
     ld->clip_bytes = 0;
     if (ld->pagina == ld) {
         ld->copias = 0;
