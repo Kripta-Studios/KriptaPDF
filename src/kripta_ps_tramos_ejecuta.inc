@@ -474,7 +474,7 @@ static int f2_cierre(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint64
         nspc += spc[l];
         nsnp += sn;
     }
-    memset(L->sus, 0, (size_t)nact);
+    memset(L->sus, 0, sizeof L->sus); /* los demás se ponen a cero al cargarlos */
     if (nsnp > 0) {
         for (int t = 0; t < s->n_state; t++) {
             const double *a = reg + (size_t)s->state_slots[t] * F1_L;
