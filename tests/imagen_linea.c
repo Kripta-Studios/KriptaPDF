@@ -43,6 +43,8 @@ int main(void) {
         {"Flate sin comprimir", L257 "ID " D257 "\nEI Q" AZUL, L257 "/F /Fl ID \x78\x01\x01\x01\x01\xfe\xfe" D257 "\xbc\xf1\x3e\xe4\nEI Q" AZUL, 100, 0},
         {"/L corta", RESTO("EI Q"), GRIS "/L 4 /F /RL ID \x07\xe1 EI Q\xf0\x91\x80\nEI Q" AZUL, 100, 0},
         {"/L larga", RESTO("EI Q"), GRIS "/L 90 /F /RL ID \x07\xe1 EI Q\xf0\x91\x80\nEI Q" AZUL, 100, 0},
+        {"/L corta, hexadecimal", DOS "/F /AHx ID FF000000FF000000FF204060>\n" LUEGO, DOS "/L 9 /F /AHx ID FF000000FF000000FF204060>\n" LUEGO, 100, 0},
+        {"/L larga, ASCII85", DOS "/F /A85 ID s8W-!EI(!!5sdq,~>\n" LUEGO, DOS "/L 40 /F /A85 ID s8W-!EI(!!5sdq,~>\n" LUEGO, 100, 0},
     };
     pares_correr("imagen_linea", "", NULL, 0, pares, (int)(sizeof(pares) / sizeof(pares[0])));
     return fallos != 0;
