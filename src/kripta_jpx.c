@@ -425,6 +425,7 @@ typedef struct kj_tcomp { /* componente de una tesela, a la resolución que se d
     kj_rejilla *g;       /* tres por nivel: HL, LH y HH; en el 0, LL */
     uint8_t *hay;        /* las de sus rejillas, seguidas */
     kj_caja r[33];
+    kj_banda *banda[33]; /* las de cada resolución, seguidas */
 } kj_tcomp;
 
 typedef struct kj_tesela {
@@ -464,8 +465,59 @@ static kj_nodo *kj_arbol(kj_mem *m, uint32_t w, uint32_t h) {
     return a;
 }
 
-/* Los precintos y bloques de la resolución r (de esquinas res) de la componente c. Sus nb bandas ocupan bc. */
-static bool kj_resolucion(kj_tesela *t, int c, int r, const kj_caja *res, int nb, kj_banda *const *banda,
+/* La banda o (0 LL, 1 HL, 2 LH, 3 HH) de ese nivel, en una componente que ocupa c (B-15). */
+static kj_caja kj_caja_banda(const kj_caja *c, int o, int nivel) {
+    const uint64_t mx = (o & 1) ? (uint64_t)1 << (nivel - 1) : 0, my = (o & 2) ? (uint64_t)1 << (nivel - 1) : 0;
+#define KJ_B(v, m) ((v) > (m) ? kj_techo2((v) - (m), nivel) : 0u)
+    return (kj_caja){KJ_B(c->x0, mx), KJ_B(c->y0, my), KJ_B(c->x1, mx), KJ_B(c->y1, my)};
+#undef KJ_B
+}
+
+/* Lo que ocupa de una banda el precinto (px, py), que en ella mide 2^sx x 2^sy. */
+static kj_caja kj_caja_precinto(const kj_caja *banda, uint32_t px, uint32_t py, int sx, int sy) {
+    const uint64_t x0 = (uint64_t)px << sx, y0 = (uint64_t)py << sy, x1 = x0 + ((uint64_t)1 << sx), y1 = y0 + ((uint64_t)1 << sy);
+    return (kj_caja){x0 > banda->x0 ? (uint32_t)x0 : banda->x0, y0 > banda->y0 ? (uint32_t)y0 : banda->y0,
+                     x1 < banda->x1 ? (uint32_t)x1 : banda->x1, y1 < banda->y1 ? (uint32_t)y1 : banda->y1};
+}
+
+/* Los bloques y los árboles del precinto p, al leer su primer paquete con algo: en cien bytes se declaran millones, y los que no
+ * traen nada no hacen falta. false si no caben. */
+static bool kj_bloques(kj_tesela *t, kj_prec *p) {
+    const kj_cod *cod = &t->a->cod[p->c];
+    const kj_tcomp *tc = &t->c[p->c];
+    const int r = p->r, ppx = cod->prec[r] & 15, ppy = cod->prec[r] >> 4, sx = ppx - (r > 0), sy = ppy - (r > 0);
+    const int xcb = cod->xcb < sx ? cod->xcb : sx, ycb = cod->ycb < sy ? cod->ycb : sy;
+    const uint32_t px0 = tc->r[r].x0 >> ppx, n = kj_techo2(tc->r[r].x1, ppx) - px0;
+    const uint32_t px = px0 + p->k % n, py = (tc->r[r].y0 >> ppy) + p->k / n;
+    for (int b = 0; b < p->n; b++) {
+        const uint32_t cw = p->s[b].cw, ch = p->s[b].ch;
+        if (p->s[b].b || !cw || !ch) continue;
+        kj_banda *const z = &tc->banda[r][b];
+        const kj_caja bc = kj_caja_banda(&tc->r[cod->niveles], z->orient, r ? cod->niveles - r + 1 : cod->niveles);
+        const kj_caja s = kj_caja_precinto(&bc, px, py, sx, sy);
+        const uint32_t cx0 = s.x0 >> xcb, cy0 = s.y0 >> ycb;
+        kj_bloque *q = (kj_bloque *)kj_pedir(&t->mem, (size_t)cw * ch, sizeof(*q));
+        p->s[b].inc = kj_arbol(&t->mem, cw, ch);
+        p->s[b].cero = kj_arbol(&t->mem, cw, ch);
+        if (!q || !p->s[b].inc || !p->s[b].cero) return false;
+        p->s[b].b = q;
+        for (uint32_t j = 0; j < ch; j++)
+            for (uint32_t i = 0; i < cw; i++, q++) {
+                const uint32_t bx0 = i ? (cx0 + i) << xcb : s.x0, by0 = j ? (cy0 + j) << ycb : s.y0;
+                const uint32_t bx1 = i + 1 < cw ? (cx0 + i + 1) << xcb : s.x1;
+                const uint32_t by1 = j + 1 < ch ? (cy0 + j + 1) << ycb : s.y1;
+                q->banda = z;
+                q->x = bx0 - bc.x0;
+                q->y = by0 - bc.y0;
+                q->w = (uint16_t)(bx1 - bx0);
+                q->h = (uint16_t)(by1 - by0);
+            }
+    }
+    return true;
+}
+
+/* Los precintos de la resolución r (de esquinas res) de la componente c, sin sus bloques. Sus nb bandas ocupan bc. */
+static bool kj_resolucion(kj_tesela *t, int c, int r, const kj_caja *res, int nb, const kj_banda *banda,
                           const kj_caja *bc) {
     kj_dec *d = t->d;
     const kj_cod *cod = &t->a->cod[c];
@@ -475,9 +527,9 @@ static bool kj_resolucion(kj_tesela *t, int c, int r, const kj_caja *res, int nb
     const int sx = r > 0 ? ppx - 1 : ppx, sy = r > 0 ? ppy - 1 : ppy; /* precinto en la banda */
     const int xcb = cod->xcb < sx ? cod->xcb : sx, ycb = cod->ycb < sy ? cod->ycb : sy;
     const bool util = d->c[c].util && nl >= d->red - t->c[c].faltan;
-    for (int b = 0; b < nb && banda[b]->g; b++) {
-        banda[b]->g->xcb = (uint8_t)xcb;
-        banda[b]->g->ycb = (uint8_t)ycb;
+    for (int b = 0; b < nb && banda[b].g; b++) {
+        banda[b].g->xcb = (uint8_t)xcb;
+        banda[b].g->ycb = (uint8_t)ycb;
     }
     const uint64_t np = (uint64_t)(px1 - px0) * (py1 - py0);
     if (np > t->mem.queda / sizeof(kj_prec)) {
@@ -505,38 +557,19 @@ static bool kj_resolucion(kj_tesela *t, int c, int r, const kj_caja *res, int nb
             p->x = px == px0 && (res->x0 & ((1u << ppx) - 1u)) ? t->x0 : (((uint64_t)px << ppx) << nl) * d->c[c].dx;
             p->y = py == py0 && (res->y0 & ((1u << ppy) - 1u)) ? t->y0 : (((uint64_t)py << ppy) << nl) * d->c[c].dy;
             for (int b = 0; b < nb; b++) {
-                const uint64_t ax0 = (uint64_t)px << sx, ay0 = (uint64_t)py << sy;
-                const uint32_t x0 = ax0 > bc[b].x0 ? (uint32_t)ax0 : bc[b].x0, y0 = ay0 > bc[b].y0 ? (uint32_t)ay0 : bc[b].y0;
-                const uint64_t ax1 = ax0 + ((uint64_t)1 << sx), ay1 = ay0 + ((uint64_t)1 << sy);
-                const uint32_t x1 = ax1 < bc[b].x1 ? (uint32_t)ax1 : bc[b].x1, y1 = ay1 < bc[b].y1 ? (uint32_t)ay1 : bc[b].y1;
+                const kj_caja s = kj_caja_precinto(&bc[b], px, py, sx, sy);
                 p->n = (uint8_t)(b + 1);
-                if (x0 >= x1 || y0 >= y1) continue;
-                const uint32_t cx0 = x0 >> xcb, cy0 = y0 >> ycb, cw = kj_techo2(x1, xcb) - cx0, ch = kj_techo2(y1, ycb) - cy0;
+                if (s.x0 >= s.x1 || s.y0 >= s.y1) continue;
+                const uint32_t cw = kj_techo2(s.x1, xcb) - (s.x0 >> xcb), ch = kj_techo2(s.y1, ycb) - (s.y0 >> ycb);
                 if (!kj_gasta(d, 4 * (int64_t)cw * ch)) return false;
-                kj_bloque *q = (kj_bloque *)kj_pedir(&t->mem, (size_t)cw * ch, sizeof(*q));
                 p->s[b].cw = cw;
                 p->s[b].ch = ch;
-                p->s[b].b = q;
-                p->s[b].inc = kj_arbol(&t->mem, cw, ch);
-                p->s[b].cero = kj_arbol(&t->mem, cw, ch);
-                if (!q || !p->s[b].inc || !p->s[b].cero) return false;
-                for (uint32_t j = 0; j < ch; j++)
-                    for (uint32_t i = 0; i < cw; i++, q++) {
-                        const uint32_t bx0 = i ? (cx0 + i) << xcb : x0, by0 = j ? (cy0 + j) << ycb : y0;
-                        const uint32_t bx1 = i + 1 < cw ? (cx0 + i + 1) << xcb : x1;
-                        const uint32_t by1 = j + 1 < ch ? (cy0 + j + 1) << ycb : y1;
-                        q->banda = banda[b];
-                        q->x = bx0 - bc[b].x0;
-                        q->y = by0 - bc[b].y0;
-                        q->w = (uint16_t)(bx1 - bx0);
-                        q->h = (uint16_t)(by1 - by0);
-                    }
             }
         }
     return true;
 }
 
-/* Las resoluciones, bandas, precintos y bloques de la componente c de la tesela [x0, x1) x [y0, y1). */
+/* Las resoluciones, bandas y precintos de la componente c de la tesela [x0, x1) x [y0, y1). */
 static bool kj_componente(kj_tesela *t, int c, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
     kj_dec *d = t->d;
     const kj_cod *cod = &t->a->cod[c];
@@ -565,20 +598,17 @@ static bool kj_componente(kj_tesela *t, int c, uint32_t x0, uint32_t y0, uint32_
         const int n = nl - r;
         const kj_caja res = {kj_techo2(cx0, n), kj_techo2(cy0, n), kj_techo2(cx1, n), kj_techo2(cy1, n)};
         kj_caja bc[3];
-        kj_banda *banda[3];
         const int nb = r ? 3 : 1;
+        kj_banda *const banda = tc->banda[r] = (kj_banda *)kj_pedir(&t->mem, (size_t)nb, sizeof(*banda));
+        if (!banda) return false;
         for (int b = 0; b < nb; b++) {
             const int o = r ? b + 1 : 0, nivel = r ? n + 1 : nl;
-            const uint64_t mx = (o & 1) ? (uint64_t)1 << (nivel - 1) : 0, my = (o & 2) ? (uint64_t)1 << (nivel - 1) : 0;
-#define KJ_B(v, m) ((v) > (m) ? kj_techo2((v) - (m), nivel) : 0u)
-            bc[b] = (kj_caja){KJ_B(cx0, mx), KJ_B(cy0, my), KJ_B(cx1, mx), KJ_B(cy1, my)};
-#undef KJ_B
+            bc[b] = kj_caja_banda(&(kj_caja){cx0, cy0, cx1, cy1}, o, nivel);
             const int i = r ? 3 * (r - 1) + o : 0;
             const uint16_t q = cua->estilo == 1 ? cua->paso[0] : i < cua->n ? cua->paso[i] : 0;
             int eps = q >> 11;
             if (cua->estilo == 1 && r > 1) eps = eps > r - 1 ? eps - (r - 1) : 0;
-            kj_banda *z = banda[b] = (kj_banda *)kj_pedir(&t->mem, 1, sizeof(kj_banda));
-            if (!z) return false;
+            kj_banda *const z = &banda[b];
             z->orient = (uint8_t)o;
             z->rev = cod->rev;
             z->estilo = cod->estilo;
@@ -742,6 +772,7 @@ static bool kj_paquete(kj_tesela *t, kj_prec *p, uint32_t capa) {
     uint64_t total = 0;
     bool ok = true;
     if (kj_bit(t)) {
+        ok = kj_bloques(t, p);
         for (int b = 0; ok && b < p->n; b++)
             for (uint32_t y = 0; ok && y < p->s[b].ch; y++)
                 for (uint32_t x = 0; ok && x < p->s[b].cw; x++) ok = kj_cab_bloque(t, p, b, x, y, capa, &total);
@@ -758,7 +789,7 @@ static bool kj_paquete(kj_tesela *t, kj_prec *p, uint32_t capa) {
         return true;
     }
     for (int b = 0; b < p->n; b++)
-        for (size_t i = 0; i < (size_t)p->s[b].cw * p->s[b].ch; i++) {
+        for (size_t i = 0; p->s[b].b && i < (size_t)p->s[b].cw * p->s[b].ch; i++) {
             kj_bloque *q = &p->s[b].b[i];
             for (kj_dato *z = q->pend; z; z = z->sig) {
                 if (!ok || z->n > (uint64_t)(t->fin - t->p)) { /* cortado: el bloque se queda con lo anterior */
@@ -1474,7 +1505,7 @@ static int64_t kj_elegir_bloques(kj_tesela *t) {
         for (size_t i = 0; i < t->n_orden; i++) {
             const kj_prec *p = t->orden[i];
             for (int b = 0; p->util && b < p->n; b++)
-                for (size_t k = 0; k < (size_t)p->s[b].cw * p->s[b].ch; k++) {
+                for (size_t k = 0; p->s[b].b && k < (size_t)p->s[b].cw * p->s[b].ch; k++) {
                     kj_bloque *q = &p->s[b].b[k];
                     const kj_banda *z = q->banda;
                     if (!q->pasadas || !q->planos || !z->coef || q->x >= z->rx1 || q->y >= z->ry1 ||
