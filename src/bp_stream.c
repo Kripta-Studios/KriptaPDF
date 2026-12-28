@@ -770,12 +770,13 @@ static bp_val bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p, bp_dic
 }
 
 /* Lo que bp_decode_stream da en una página, sumando todos sus flujos (formularios, CharProcs, máscaras, patrones,
- * imágenes...): 16 veces el fichero, entre 2 y 8 GiB, unos segundos de inflado; y un flujo solo, a lo sumo 2 GiB.
+ * imágenes...): 16 veces el fichero, entre 2 y 8 GiB (en 32 bits, 2), unos segundos de inflado; y un flujo solo, a lo sumo 2 GiB.
  * Agotado, el flujo no se descodifica (como uno roto); el que pasa de lo que queda gasta lo que se infló. Una
  * bomba Flate de un formulario dibujado mil veces no se infla mil veces, y una de 8 GB no pasa de la memoria de la
  * arena.
  * Las imágenes Flate o sin comprimir llevan otra cuenta, siempre de 8 GiB. Una página normal puede traer muchas grandes, y
- * comprimidas ocupan muy poco: veinte de 8000 x 8000 con su /SMask son 5 GB y caben en 17 MB. Aparte, no dejan sin
+ * comprimidas ocupan muy poco: veinte de 8000 x 8000 con su /SMask son 5 GB y caben en 17 MB. La que se repite se cuenta una vez
+ * (kripta_imagen_guardada.inc). Aparte, no dejan sin
  * formularios ni fuentes al resto de la página. Ahí solo va lo que cabe en las medidas de la imagen (bp_dec_cabe): lo que
  * el flujo dé de más es de la página, y una de 10 x 10 que se infla a 2 GiB la agota a la primera.
  * De una cadena de filtros se cuenta lo que da cada uno, no solo el último; y si detrás de
@@ -783,6 +784,7 @@ static bp_val bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p, bp_dic
 #define BP_DEC_POR_BYTE 16u
 #define BP_DEC_MIN ((size_t)2 << 30)
 #define BP_DEC_MAX ((size_t)((uint64_t)8 << (sizeof(size_t) > 4u ? 30 : 28))) /* 8 GiB; en 32 bits, 2 */
+#define BP_DEC_IMAGENES ((uint64_t)8 << 30)
 #define BP_DEC_FLUJO ((size_t)2 << 30)
 
 /* Lo que se saca de un flujo que no es una imagen, o de uno de los filtros de antes del último: 512 MiB, o 32 veces lo que ocupa
@@ -814,7 +816,7 @@ static uint64_t bp_dec_cabe(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
     const bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
     const uint64_t comps = cs && cs->type == BP_VAL_ARRAY ? BP_CS_ESPECIAL_MAX : 4u; /* un nombre da 4 como mucho */
     const uint64_t fila = ((uint64_t)w * comps * (bpc > 8 ? 16u : 8u) + 7u) / 8u + 1u;
-    return fila > BP_DEC_MAX / ((uint64_t)h + 1u) ? BP_DEC_MAX : fila * ((uint64_t)h + 1u);
+    return fila > BP_DEC_IMAGENES / ((uint64_t)h + 1u) ? BP_DEC_IMAGENES : fila * ((uint64_t)h + 1u);
 }
 
 /* Los bytes que da una imagen Flate de este diccionario si está bien, con el byte de predictor de cada fila, o alguno más. */
@@ -851,6 +853,7 @@ static size_t bp_dec_basta(bp_doc *doc, bp_arena *arena, const bp_val *dict, con
         if (cols > INT32_MAX || colores > 255 || bpc > 16) return SIZE_MAX;
         if (cols > 0 && colores > 0 && bpc > 0) n += ((uint64_t)(cols * colores * bpc) + 7u) / 4u + 2u;
     }
+    if (n > SIZE_MAX) return SIZE_MAX; /* en 32 bits, con 8200 x 8200 en paleta ya pasa */
     return n > BP_DEC_SOBRA ? (size_t)n : (size_t)BP_DEC_SOBRA;
 }
 
@@ -874,7 +877,7 @@ bool bp_dec_agotada(bp_doc *doc) { /* JBIG2 y JPX pueden dejar sin gastar unos b
 }
 
 bool bp_dec_a_medias(bp_doc *doc) {
-    return bp_dec_dudar(doc) || __atomic_load_n(&bp_cuenta_de(doc)->dudosa, __ATOMIC_RELAXED) || __atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED) >= (int64_t)BP_DEC_MAX;
+    return bp_dec_dudar(doc) || __atomic_load_n(&bp_cuenta_de(doc)->dudosa, __ATOMIC_RELAXED) || __atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED) >= (int64_t)BP_DEC_IMAGENES;
 }
 
 bool bp_dec_repetir(bp_doc *doc, size_t n) {
@@ -886,10 +889,13 @@ bool bp_dec_repetir(bp_doc *doc, size_t n) {
 
 int64_t bp_dec_para(const bp_doc *doc, int64_t puede) { return (int64_t)bp_dec_tope(doc) - puede; }
 
+static void bp_img_pasar(bp_cuenta *c, struct bp_img_pagadas *de);
+
 void bp_dec_cobrar(bp_doc *doc, const bp_cuenta *aparte) {
     __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, aparte->dec_pagina, __ATOMIC_RELAXED);
     __atomic_add_fetch(&bp_cuenta_de(doc)->dec_imagenes, aparte->dec_imagenes, __ATOMIC_RELAXED);
     __atomic_add_fetch(&bp_cuenta_de(doc)->dec_objstm, aparte->dec_objstm, __ATOMIC_RELAXED);
+    if (aparte->imagenes) bp_img_pasar(bp_cuenta_de(doc), aparte->imagenes);
     bp_cuenta_pasar(aparte);
 }
 
@@ -1177,14 +1183,14 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
     const int64_t gastado = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
     const size_t tope_pag = bp_dec_tope(doc);
     if (gastado < 0) return NULL;
-    size_t queda = (size_t)gastado < tope_pag ? tope_pag - (size_t)gastado : 0;
+    uint64_t queda = (size_t)gastado < tope_pag ? tope_pag - (size_t)gastado : 0;
     if (queda == 0 && cabe == 0) return NULL;
     if (cabe > 0) { /* lo que cabe, de la cuenta de las imágenes, aunque la página esté agotada; lo de más, de la página */
-        const size_t usado = (size_t)__atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED);
-        if (usado >= BP_DEC_MAX) return NULL;
-        queda += cabe < BP_DEC_MAX - usado ? (size_t)cabe : BP_DEC_MAX - usado;
+        const uint64_t usado = (uint64_t)__atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED);
+        if (usado >= BP_DEC_IMAGENES) return NULL;
+        queda += cabe < BP_DEC_IMAGENES - usado ? cabe : BP_DEC_IMAGENES - usado;
     }
-    const size_t tope = queda < BP_DEC_FLUJO ? queda : BP_DEC_FLUJO;
+    const size_t tope = queda < BP_DEC_FLUJO ? (size_t)queda : BP_DEC_FLUJO;
     size_t apuntado = 0; /* lo de cur que ya está en su cuenta */
 
     uint8_t *cur = (uint8_t *)bp_o_falta(malloc(len ? len : 1));
@@ -4299,7 +4305,8 @@ static bool bp_amp_serie_iniciar(bp_amp_serie *s, bp_ampliada *amp, int64_t fila
 
 /* La imagen, de fila en fila con un hilo que la infla. amp, si está ampliada; si no, NULL. decode, 256 bytes por componente
  * con lo que vale cada muestra, o NULL. Si el flujo está roto, sale lo que haya antes. */
-static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const bp_image_info *info,
+/* Con enteras, de ahí salen todas las filas, ya sin filtros. */
+static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const uint8_t *enteras, const bp_image_info *info,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h, bp_ampliada *amp, bool *pintadas,
                                  const uint8_t *decode, int num_threads) {
@@ -4386,7 +4393,21 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
         bp_compute_axis_spans(info->img_w, ctm.b, ctm.f, dy0, dst_h, span_s, span_e);
     }
 
-    bool use_pread = (doc->owns_mmap && doc->fd >= 0);
+    bool use_pread = !enteras && doc->owns_mmap && doc->fd >= 0;
+    /* Sin comprimir y con los ejes de la página, las filas de antes y de después de las que se ven no hacen falta. */
+    int64_t r = 0;
+    if (!info->is_flate && axis_aligned && !amp && src_len / row_bytes >= (size_t)info->img_h) {
+        int dy[2];
+        uint32_t peso[2];
+        int64_t fin = info->img_h;
+        while (r < fin && bp_reparto_filas(&reparto, r, dst_h, dy, peso) == 0) r++;
+        while (fin > r && bp_reparto_filas(&reparto, fin - 1, dst_h, dy, peso) == 0) fin--;
+        if (r == fin) r = 0, fin = 1; /* ninguna: con una basta para acabar como siempre */
+        ring.total_rows = fin - r;
+        off += (size_t)r * row_bytes;
+        src_len = (size_t)(fin - r) * row_bytes;
+        if (enteras) enteras += (size_t)r * row_bytes;
+    }
 #ifdef POSIX_FADV_SEQUENTIAL
     if (use_pread && src_len > 1024u * 1024u) {
         (void)posix_fadvise(doc->fd, (off_t)off, (off_t)src_len, POSIX_FADV_SEQUENTIAL);
@@ -4395,7 +4416,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
 
     bp_producer_args pargs = {
         .ring = &ring,
-        .src = use_pread ? NULL : (doc->data + off),
+        .src = use_pread ? NULL : enteras ? enteras : (doc->data + off),
         .fd = doc->fd,
         .file_off = off,
         .src_len = src_len,
@@ -4434,7 +4455,6 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     }
 
     int cur_dy = -1;
-    int64_t r = 0;
     const bp_girada girada = {info, span_s, span_e, dst_w, dst_h, girada_n, accum, NULL};
 
     /* Consumer loop on calling thread */
@@ -4618,13 +4638,14 @@ static bool bp_decode_por_filas(bp_image_info *info, uint8_t *tabla) {
 }
 
 /* Pinta de fila en fila una imagen de más de 16 MiB, sin guardarla entera. 0, pintada; -1, no se puede leer. Cambia info. */
-static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, bp_image_info *info,
+static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const uint8_t *enteras, bp_image_info *info,
                                      bp_mat ctm, float alpha, bp_blend_mode bm,
                                      bp_surface *surf, int dx0, int dy0, int dx1, int dy1,
                                      int num_threads) {
     size_t off = img_stm->u.stream.data_off;
     size_t src_len = img_stm->u.stream.data_len;
     if (off > doc->data_len || src_len > doc->data_len - off) return -1;
+    if (enteras) src_len = (size_t)info->img_w * (size_t)info->img_h * (size_t)info->comps;
     /* Deflate no da más de 1032 bytes por byte: si de src_len no puede salir ni una fila entera, no hay nada que
      * pintar, y no se reservan las tablas por columna y por fila (W y H de hasta 2^24) ni el anillo de filas. */
     if ((uint64_t)src_len * (info->is_flate ? 1032u : 1u) < (uint64_t)info->img_w * (uint64_t)info->comps) return 0;
@@ -4645,7 +4666,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, bp_imag
     if (rc == 1) {
         bp_ampliada amp;
         const int hay = bp_ampliada_iniciar(&amp, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0, dy1 - dy0, pintadas);
-        rc = hay < 0 ? -1 : bp_render_giant_serie(doc, off, src_len, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0,
+        rc = hay < 0 ? -1 : bp_render_giant_serie(doc, off, src_len, enteras, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0,
                                                   dy1 - dy0, hay > 0 ? &amp : NULL, pintadas, decode, num_threads);
         bp_ampliada_soltar(&amp);
     }
@@ -7278,8 +7299,15 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             bp_img_captura->no = true;
             return 0;
         }
-        return bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,
-                                         surf, dx0, dy0, dx1, dy1, num_threads);
+        bp_img_guardada *g = bp_img_entera(doc, arena, img_stm, &info);
+        if (g) { /* como si no viniera comprimida */
+            info.is_flate = false;
+            info.predictor = 1;
+        }
+        const int r = bp_render_giant_streaming(doc, img_stm, g ? g->px : NULL, &info, ctm, alpha, bm,
+                                                surf, dx0, dy0, dx1, dy1, num_threads);
+        bp_img_dejar(g);
+        return r;
     }
 
     /* Normal-sized image path requires float surface */

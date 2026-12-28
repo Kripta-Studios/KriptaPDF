@@ -144,6 +144,44 @@ static void comprobar_saltadas(const pdf *p) {
     }
 }
 
+/* Una página pinta el mismo contenido n veces, como en n formularios. La primera vez cada imagen se paga; la segunda ya está pagada y sin
+ * guardar, y también se coge la adelantada; desde la tercera la página la tiene, aunque el documento la suelte, y no se adelanta. */
+static void comprobar_pagadas(const pdf *p, int hoja, int n, int distintas) {
+    static float px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(p);
+    d->mem_budget_bytes = (size_t)2 << 30;
+    bp_cuenta cuenta = {.lista = true}, *const fuera = bp_cuenta_abrir(&cuenta);
+    bp_arena arena;
+    bp_arena_init(&arena, 65536);
+    const bp_val *pag = bp_load_obj(d, &arena, hoja), *res = bp_dict_get_resolved(d, &arena, pag, "Resources");
+    const bp_val *xo = bp_dict_get_resolved(d, &arena, res, "XObject");
+    size_t largo = 0;
+    uint8_t *c = bp_decode_stream(d, &arena, bp_dict_get_resolved(d, &arena, pag, "Contents"), &largo);
+    if (!c || !xo || xo->type != BP_VAL_DICT) exit(1);
+    bp_surface s = {LADO, LADO, px, false, NULL, 0.0f};
+    int64_t cobrado = 0;
+    for (int v = 0; v < n; v++) {
+        struct bp_adelanto *antes, *const a = bp_adelanto_empezar(d, &arena, c, largo, res, 4, false, &antes);
+        bp_adelanto_esperar(d);
+        for (int i = 0; i < xo->u.dict.len; i++) {
+            const bp_mat m = {70.0, 0.0, 0.0, 60.0, i * 37 % 230, i * 53 % 240};
+            COMPROBAR(bp_render_image_xobject(d, &arena, bp_resolve(d, &arena, xo->u.dict.kvs[i].val), m, 1.0f, BP_BM_NORMAL, &s, 1) == 0, "pagadas: no se pinta la %d", i);
+        }
+        bp_adelanto_acabar(a, antes);
+        const uint64_t van = (uint64_t)distintas * (v ? 2u : 1u);
+        COMPROBAR(d->adl_cogidas[0] == van && d->adl_tiradas[0] == 0 && d->adl_vivos == 0, "pagadas, vez %d: se han usado %d adelantadas, y no %d; se tiran %d y quedan %d bytes", v + 1,
+                  (int)d->adl_cogidas[0], (int)van, (int)d->adl_tiradas[0], (int)d->adl_vivos);
+        if (v == 0) cobrado = cuenta.dec_imagenes;
+        COMPROBAR(cobrado > 0 && cuenta.dec_imagenes == cobrado, "pagadas, vez %d: se cobran otra vez", v + 1);
+        if (v > 0) bp_img_vaciar(d); /* la página las sigue teniendo */
+    }
+    free(c);
+    bp_cuenta_abrir(fuera);
+    bp_img_pagadas_soltar(&cuenta);
+    bp_arena_free(&arena);
+    bp_close(d);
+}
+
 /* Quien dibuja una página empieza el adelanto con los hilos que le dan. Al volver, o queda algún hilo por acabar, o ha leído algo; solo
  * si acaba justo entonces sin leer nada no se nota, y se dibuja otra vez. */
 static void comprobar_pagina(const pdf *p) {
@@ -344,14 +382,14 @@ static void comprobar_envuelto(void) {
 }
 
 /* Una página de muchas imágenes pequeñas: ninguna compensaría sola, y juntas sí. */
-static void comprobar_pequenas(void) {
-    enum { CUANTAS = 80, L = 64 };
+static void comprobar_pequenas(int cuantas) {
+    enum { L = 64 };
     static uint8_t una[LADO * LADO * 4], otra[LADO * LADO * 4];
     static char o[60000], x[4000], px[L * L * 3];
     size_t n = 0, nx = 0;
     for (int i = 0; i < 1200; i++)
         n += (size_t)snprintf(o + n, sizeof(o) - n, "%d.%d 0 0 rg %d %d 9 7 re f\n", i % 2, i % 9, i * 7 % 290, i * 13 % 290);
-    for (int i = 0; i < CUANTAS; i++) {
+    for (int i = 0; i < cuantas; i++) {
         n += (size_t)snprintf(o + n, sizeof(o) - n, "q 26 0 0 26 %d %d cm /I%d Do Q\n", 6 + i % 10 * 29, 6 + i / 10 * 29, i);
         nx += (size_t)snprintf(x + nx, sizeof(x) - nx, " /I%d %d 0 R", i, 5 + i);
     }
@@ -359,7 +397,7 @@ static void comprobar_pequenas(void) {
     pdf_arbol(&p, 1, 3, 1);
     pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject <<%s >> >> >>", LADO, LADO, x);
     pdf_flujo(&p, o, n, "%s", "");
-    for (int i = 0; i < CUANTAS; i++) {
+    for (int i = 0; i < cuantas; i++) {
         for (size_t k = 0; k < sizeof(px); k++) px[k] = (char)(((k + 1) * (2u * (unsigned)i + 1u) * 2654435769u) >> 23);
         const texto z = zlib_sin_comprimir(px, sizeof(px));
         pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceRGB"
@@ -375,7 +413,8 @@ static void comprobar_pequenas(void) {
         COMPROBAR(v == 0 || memcmp(una, otra, sizeof(una)) == 0, "pequeñas: distinto con %d hilos", 1 + v % 8);
         bp_close(d);
     }
-    comprobar_adelanto(&p, 3, 0, "pequeñas", CUANTAS, 0);
+    comprobar_adelanto(&p, 3, 0, "pequeñas", (uint64_t)cuantas, 0);
+    if (cuantas <= 32) comprobar_pagadas(&p, 3, 4, cuantas); /* las que caben en la lista de la página */
     pdf_liberar(&p);
 }
 
@@ -488,7 +527,8 @@ int main(void) {
     static const char *const espacios[] = {"/DeviceCMYK", "/DeviceRGB", "/DeviceGray", "[/ICCBased 6 0 R]", "[/ICCBased 7 0 R]"};
     for (int i = 0; i < 5; i++) comprobar_cmyk(espacios[i]);
     comprobar_envuelto();
-    comprobar_pequenas();
+    comprobar_pequenas(80);
+    comprobar_pequenas(30);
     comprobar_dentro();
     return resultado("imagen_adelantada");
 }

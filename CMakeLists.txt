@@ -205,7 +205,7 @@ if(PROJECT_IS_TOP_LEVEL)
             formularios_llenan mascara_releida trazos_lista tope_virtual recorte_fino coma_decimal dibujo_sin_memoria
             cerrar_a_la_vez capas_cadena fichero_cortado mapa_sin_memoria capas_texto holgura_grupos mascara_foto
             copias_mascara lienzo_menudo grupo_primero aparte_mascara xref_cadena jpeg_barridos combinados jpx_ordenes
-            paginas_crecen grupo_vacio grupos_presupuesto)
+            paginas_crecen grupo_vacio grupos_presupuesto imagen_repetida)
         kripta_prueba(${nombre})
     endforeach()
     set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal
@@ -228,6 +228,7 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(kripta_mallas5 PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_predictores PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_tope_imagenes PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_imagen_repetida PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_imagen_ampliada PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_imagen_filas PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_limites_repetidos PRIVATE ZLIB::ZLIB)

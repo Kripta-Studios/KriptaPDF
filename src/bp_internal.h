@@ -517,6 +517,9 @@ typedef struct bp_cuenta {
     uint32_t pagina;      /* la que dibuja, con un número distinto cada vez (bp_kf_pagina) */
     uint32_t n_letras, cap_letras; /* las letras que ya ha pagado, en letras: tabla abierta, de quien abre la cuenta */
     uint64_t *letras;
+    bool lista;           /* lleva la de las imágenes pagadas: la de una página, y la de lo que se prueba a pintar en ella */
+    struct bp_cuenta *de; /* si puede acabar sin cobrarse, la de la página: lo que esa ha pagado también vale */
+    struct bp_img_pagadas *imagenes; /* kripta_imagen_guardada.inc; de quien abre la cuenta */
 } bp_cuenta;
 
 /* Resolved page handle */
@@ -1273,6 +1276,7 @@ struct bp_adelanto *bp_adelanto_empezar(bp_doc *doc, bp_arena *arena, const uint
 void bp_adelanto_acabar(struct bp_adelanto *a, struct bp_adelanto *antes);
 void bp_adelanto_esperar(bp_doc *doc); /* a que nadie lea del documento */
 void bp_img_vaciar(bp_doc *doc);
+void bp_img_pagadas_soltar(bp_cuenta *c);
 /* ¿Se lee a trozos, sin decodificarla entera (bp_render_giant_streaming)? */
 bool bp_imagen_a_trozos(bp_doc *doc, bp_arena *arena, const bp_val *img_stm);
 /* kripta_ventana.inc: la matriz con que la página entera pinta lo que en su ventana surf va con ctm, y dónde empieza surf en ella. */

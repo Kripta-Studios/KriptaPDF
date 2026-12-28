@@ -12626,7 +12626,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     const bp_hilo_antes antes = bp_hilo_subir();
     void *ex = NULL;
     bp_arena fa;
-    bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
+    bp_cuenta cuenta = {.lista = true}, *const fuera = bp_cuenta_abrir(&cuenta);
     const unsigned faltas = bp_faltas;
     const bp_reserva reserva = bp_reserva_pagina();
     const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
@@ -12658,6 +12658,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_kf_recorte_volver(recorte_fuera);
     bp_cuenta_abrir(fuera);
     free(cuenta.letras);
+    bp_img_pagadas_soltar(&cuenta);
     *falta = cuenta.sin_pila || bp_faltas != faltas ? 2
            : cuenta.dudosa || bp_reserva_a_medias() ? 1 : 0;
     bp_reserva_hilo = reserva;

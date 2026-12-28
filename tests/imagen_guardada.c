@@ -60,7 +60,7 @@ static void crear(pdf *p, int repite) {
 int main(void) {
     static uint8_t sola[PAGINAS][LADO * LADO * 4], otra[LADO * LADO * 4];
     /* con sitio para todas; para una o dos, que se quitan unas a otras; y para ninguna */
-    static const size_t memorias[3] = {(size_t)8 << 30, (size_t)64 * W * H * 5, (size_t)64 * 100};
+    static const size_t memorias[3] = {(size_t)((uint64_t)8 << (sizeof(size_t) > 4u ? 30 : 28)), (size_t)64 * W * H * 5, (size_t)64 * 100};
     for (int caso = 0; caso < 9; caso++) {
         const int repite = 1 + caso / 3, memoria = caso % 3;
         pdf p = {0};

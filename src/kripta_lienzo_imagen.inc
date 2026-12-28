@@ -73,7 +73,9 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     }
     bp_cuenta *const suya = bp_cuenta_de(doc);
     const int64_t pagina = __atomic_load_n(&suya->dec_pagina, __ATOMIC_RELAXED), imagenes = __atomic_load_n(&suya->dec_imagenes, __ATOMIC_RELAXED);
-    bp_cuenta otra = {.dec_pagina = pagina, .dec_imagenes = imagenes}, *const fuera = bp_cuenta_abrir(&otra);
+    __attribute__((cleanup(bp_img_pagadas_soltar)))
+    bp_cuenta otra = {.dec_pagina = pagina, .dec_imagenes = imagenes, .lista = suya->lista, .de = suya};
+    bp_cuenta *const fuera = bp_cuenta_abrir(&otra);
     const bool opaca = gs->fill_alpha >= 1.0f && gs->bm == BP_BM_NORMAL;
     if (!opaca || torcida) bp_tiras_olvidar(&fc->tiras);
     const bp_mat ctm = opaca && !oblicua ? bp_imagen_fina(doc, arena, xobj, gs->ctm, &fc->tiras) : gs->ctm;

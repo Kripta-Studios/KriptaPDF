@@ -111,7 +111,7 @@ static int bp_adl_sof(const uint8_t *d, size_t n) {
 /* Descodifica u, que ya es de este hilo; en k, cómo se ha leído: en u lo pone quien llama, con mu, que otros lo miran. */
 static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
     /* una cuenta a la que solo le queda lo apartado: el flujo que da más no se acaba de inflar */
-    const int64_t pagina = bp_dec_para(doc, BP_ADL_DE_MAS + (int64_t)u->dentro), imagenes = (int64_t)(BP_DEC_MAX - u->mide);
+    const int64_t pagina = bp_dec_para(doc, BP_ADL_DE_MAS + (int64_t)u->dentro), imagenes = (int64_t)(BP_DEC_IMAGENES - u->mide);
     bp_cuenta cuenta = {.dec_pagina = pagina, .dec_imagenes = imagenes}, *const antes = bp_cuenta_abrir(&cuenta);
     bp_arena arena;
     bp_arena_init(&arena, 8 * 1024);
@@ -263,7 +263,8 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
     else if (px > 0.0 && px < 1e9) u.mide = (uint64_t)px * (mascara ? 1u : 4u);
     if (dentro) u.dentro = (uint64_t)u.k.len * BP_ADL_JPEG_FLATE;
     u.ocupa = u.mide + u.k.len + u.dentro;
-    if (u.mide == 0 || u.mide > BP_ADL_UNO || u.k.len > BP_ADL_UNO || bp_adl_fuera(u.k.num) || bp_img_hay(doc, u.k.num)) return;
+    if (u.mide == 0 || u.mide > BP_ADL_UNO || u.k.len > BP_ADL_UNO || bp_adl_fuera(u.k.num) || bp_img_hay(doc, u.k.num) ||
+        bp_img_sujeta(bp_cuenta_de(doc), u.k.num, u.jpeg, mascara)) return;
     if (u.jpeg && !mascara) { /* con estos no se piden las muestras corrientes */
         const bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
         const bp_val *de = cs && cs->type == BP_VAL_ARRAY && cs->u.arr.len > 0 ? bp_resolve(doc, arena, cs->u.arr.items[0]) : NULL;
