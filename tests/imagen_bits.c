@@ -145,6 +145,45 @@ int main(void) {
         bp_close(a);
         pdf_liberar(&r);
     }
+    /* Imágenes estrechas, de uno a dieciocho bytes por fila, reducidas entre 1,7 y 15 veces: al leer ocho píxeles a la vez no caben los
+     * bytes de siempre, y con más de ocho muestras cada píxel va en dos trozos. Rectas, reflejadas y como plantilla. */
+    for (int w = 3; w <= 144; w += w < 20 ? 1 : 9)
+        for (int k = 0; k < 4; k++) {
+            const double paso = k == 0 ? 1.7 : k == 1 ? 2.48 : k == 2 ? 7.9 : 14.7, ancho = w / paso, alto = 150 / (k == 3 ? 2.2 : paso);
+            const int clase = (w + k) % CLASES;
+            char cm[120];
+            snprintf(cm, sizeof(cm), "%.5f 0 0 %.5f %.5f 30.3", w & 1 ? ancho : -ancho, alto, w & 1 ? 20.4 : 20.4 + ancho);
+            pdf r = {0};
+            bp_doc *a = documento(&r, clase, true, w, 150, cm, "/ca 1");
+            dibujar(a, 0, LADO, LADO, 1, px);
+            dibujar(a, 0, LADO, LADO, 8, otra);
+            COMPROBAR(memcmp(px, otra, sizeof(px)) == 0, "%d de ancho a %.2f: con ocho hilos sale otra cosa", w, paso);
+            comprobar_ventanas(a, 0, LADO, LADO);
+            const int sale = modelo(px, clase, 0, w, 150, cm);
+            COMPROBAR(sale >= 0 && sale <= 2, "%d de ancho a %.2f, clase %d: a %d niveles de la media", w, paso, clase, sale);
+            bp_close(a);
+            pdf_liberar(&r);
+        }
+    /* Un escaneo enderezado: girado muy poco, hacia un lado y hacia el otro. Los píxeles que solo pisan papel o solo tinta van por tramos. */
+    for (int clase = 0; clase < CLASES; clase++)
+        for (int t = 0; t < 5; t++)
+            for (int g = 0; g < 4; g++) {
+                static const double giro[4] = {0.0153, -0.0087, 0.05, -0.09};
+                const double c = 165 * cos(giro[g]), d = 165 * sin(giro[g]);
+                char cm[120];
+                snprintf(cm, sizeof(cm), "%.5f %.5f %.5f %.5f %.3f %.3f", c, d, -d, c, d > 0 ? 28.3 : 12.1, d > 0 ? 9.2 : 24.7);
+                pdf r = {0};
+                bp_doc *a = documento(&r, clase, true, medidas[t][0], medidas[t][1], cm, clase == PLANTILLA ? "/ca 1" : estados[t % 2]);
+                dibujar(a, 0, LADO, LADO, 1, px);
+                dibujar(a, 0, LADO, LADO, 8, otra);
+                COMPROBAR(memcmp(px, otra, sizeof(px)) == 0, "clase %d, %d x %d, giro %.4f: con ocho hilos sale otra cosa", clase, medidas[t][0],
+                          medidas[t][1], giro[g]);
+                comprobar_ventanas(a, 0, LADO, LADO);
+                const int sale = modelo(px, clase, clase == PLANTILLA ? 0 : t % 2, medidas[t][0], medidas[t][1], cm);
+                COMPROBAR(sale <= 2, "clase %d, %d x %d, giro %.4f: a %d niveles de la media", clase, medidas[t][0], medidas[t][1], giro[g], sale);
+                bp_close(a);
+                pdf_liberar(&r);
+            }
     /* Cajas vacías en el borde de una imagen enorme: con ASan se vería leer detrás de la última fila. */
     pdf p = {0};
     bp_doc *a = documento(&p, GRIS, true, 8, 512, "0 100000000000000000 100 0 0 -99999999999999968", "/ca 1");

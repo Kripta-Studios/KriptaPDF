@@ -5234,9 +5234,11 @@ typedef struct bp_bits_caja {
     double sx, sy;
     bp_bits_eje x, y;
     int uno;
+    int64_t largo_x, largo_y;
 } bp_bits_caja;
 typedef struct bp_bits bp_bits;
-static void bp_bits_en(const bp_norm_worker_args *w, bp_bits_caja *caja, double sx, double sy, float *o);
+static bool bp_bits_en(const bp_norm_worker_args *w, bp_bits_caja *caja, double sx, double sy, float *o);
+static void bp_bits_lisos(const bp_bits *t, float o[8]);
 /* Los unos de una caja sin saltos, para las máscaras. */
 static int bp_bits_unos(const uint8_t *raw, size_t row_bytes, const bp_caja_muestras *c, int *unos);
 
@@ -5348,7 +5350,17 @@ static void *bp_render_normal_worker(void *arg) {
     const bool por_area = bp_nitida_por_area(info, w->step_x, w->step_y);
     const bool indices = por_area && bp_indices_en_tabla(info, NULL, w->raw_len, w->row_bytes);
     const double dsx = inv.a * (double)info->img_w, dsy = -inv.b * (double)info->img_h;
-    const bool tramos = !downsample && indices && info->bpc == 1 && dsx > 0.05 && fabs(dsy) < fmin(0.05, 0.1 * dsx);
+    const bool tramos = w->bits ? dsx > 0.05 && fabs(dsy) < 0.1 * dsx
+                                : !downsample && indices && info->bpc == 1 && dsx > 0.05 && fabs(dsy) < fmin(0.05, 0.1 * dsx);
+    const float *lisos = info->lut; /* el color de un tramo de ceros y el de uno de unos */
+    double paso_x = w->step_x, paso_y = w->step_y;
+    float dos[8];
+    if (w->bits) {
+        bp_bits_lisos(w->bits, dos);
+        lisos = dos;
+        paso_x += 0.01; /* lo que puede moverse una caja al medirla en 1/256 de muestra, y algo más */
+        paso_y += 0.01;
+    }
     bp_area_caja caja = {0};
     const int en_x = info->en_x, en_y = info->en_y;
     bp_bits_caja pisa = {0};
@@ -5357,6 +5369,7 @@ static void *bp_render_normal_worker(void *arg) {
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
         double py = (double)(dy + en_y) + 0.5;
+        bool prueba = tramos; /* si empieza un tramo; en las reducidas de 1 bit, donde es raro, solo tras un píxel de un color */
         for (int dx = w->dx0; dx < w->dx1; dx++) {
             double px = (double)(dx + en_x) + 0.5;
             double u, v;
@@ -5374,9 +5387,9 @@ static void *bp_render_normal_worker(void *arg) {
             float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
 
             int una = 0;
-            const int seguidos = tramos ? bp_area_tramo(w->raw, w->row_bytes, sx, sy, dsx, dsy, w->step_x, w->step_y, info->img_w, info->img_h, &una) : 0;
-            if (seguidos > 1) { /* cada uno, lo que daría bp_area_igual */
-                const float *l = info->lut + 4 * una, sa = fminf(l[3], 1.0f) * w->alpha;
+            const int seguidos = prueba ? bp_area_tramo(w->raw, w->row_bytes, sx, sy, dsx, dsy, paso_x, paso_y, info->img_w, info->img_h, &una) : 0;
+            if (seguidos > 1) { /* cada uno, lo que daría bp_area_igual, o bp_bits_en */
+                const float *l = lisos + 4 * una, sa = fminf(l[3], 1.0f) * w->alpha;
                 const int hasta = seguidos < w->dx1 - dx ? dx + seguidos : w->dx1;
                 const size_t fila = (size_t)dy * (size_t)w->surf->w;
                 for (int x = dx; sa > 0.0f && x < hasta; x++)
@@ -5387,7 +5400,7 @@ static void *bp_render_normal_worker(void *arg) {
 
             if (w->bits) {
                 float o[4];
-                bp_bits_en(w, &pisa, sx, sy, o);
+                prueba = bp_bits_en(w, &pisa, sx, sy, o) && tramos;
                 r = o[0], g = o[1], b = o[2], a = o[3];
             } else if (downsample) {
                 bp_caja_muestras c = bp_caja_de(sx, sy, w->step_x, w->step_y, info->img_w, info->img_h);

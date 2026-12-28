@@ -29,29 +29,38 @@ static bool bp_bits_iniciar(bp_bits *t, const bp_image_info *info, size_t raw_le
     return true;
 }
 
-/* El píxel de centro s y de `paso` muestras, en una imagen de n. Todos miden lo mismo, menos los del borde. Redondeada antes, como en
- * bp_area_eje, para que un trozo de la página dé lo mismo que la página. */
-static inline bp_bits_eje bp_bits_pisa(double s, double paso, int64_t n) {
+/* Lo que mide un píxel de `paso` muestras. */
+static inline int64_t bp_bits_largo(double paso) { return (int64_t)(bp_area_redonda(paso) * BP_BITS_UNO + 0.5); }
+static inline bp_bits_eje bp_bits_pisa_largo(double s, double paso, int64_t largo, int64_t n) {
     const int64_t fin = n * BP_BITS_UNO;
-    int64_t a = (int64_t)floor(bp_area_redonda(s - 0.5 * paso) * BP_BITS_UNO + 0.5), b = a + (int64_t)(bp_area_redonda(paso) * BP_BITS_UNO + 0.5);
+    int64_t a = (int64_t)floor(bp_area_redonda(s - 0.5 * paso) * BP_BITS_UNO + 0.5), b = a + largo;
     if (a < 0) a = 0;
     if (b > fin) b = fin;
     if (b <= a) { /* muy ampliada en este eje */
         a = a < fin ? a - a % BP_BITS_UNO : fin - BP_BITS_UNO;
         b = a + BP_BITS_UNO;
     }
-    const int64_t i0 = a / BP_BITS_UNO, i1 = (b + BP_BITS_UNO - 1) / BP_BITS_UNO;
+    const int64_t i0 = a >> 8, i1 = (b + BP_BITS_UNO - 1) >> 8; /* BP_BITS_UNO, y no son negativos */
     return (bp_bits_eje){i0, (int32_t)(i1 - i0), (int32_t)(a - i0 * BP_BITS_UNO), (int32_t)(i1 * BP_BITS_UNO - b)};
+}
+/* El píxel de centro s y de `paso` muestras, en una imagen de n. Todos miden lo mismo, menos los del borde. Redondeada antes, como en
+ * bp_area_eje, para que un trozo de la página dé lo mismo que la página. */
+static inline bp_bits_eje bp_bits_pisa(double s, double paso, int64_t n) {
+    return bp_bits_pisa_largo(s, paso, bp_bits_largo(paso), n);
 }
 static inline uint32_t bp_bits_mide(const bp_bits_eje *e) { return (uint32_t)(e->n * BP_BITS_UNO - e->falta0 - e->falta1); }
 
-/* Las filas, a menos: una entera vale *uno, lo más con lo que la suma de una columna sigue cabiendo en un byte. */
+/* Las filas, a menos: una entera vale lo que devuelve, lo más con lo que la suma de una columna sigue cabiendo en un byte. */
+static inline int bp_bits_filas_a(bp_bits_eje *e) {
+    const int uno = 255 / e->n;
+    e->falta0 = (int32_t)((uint32_t)(e->falta0 * uno + BP_BITS_UNO / 2) / BP_BITS_UNO);
+    e->falta1 = (int32_t)((uint32_t)(e->falta1 * uno + BP_BITS_UNO / 2) / BP_BITS_UNO);
+    if (e->n * uno == e->falta0 + e->falta1) e->falta0--; /* pisa de una tan poco que no llega a contar */
+    return uno;
+}
 static inline bp_bits_eje bp_bits_pisa_filas(double s, double paso, int64_t n, int *uno) {
     bp_bits_eje e = bp_bits_pisa(s, paso, n);
-    *uno = 255 / e.n;
-    e.falta0 = (e.falta0 * *uno + BP_BITS_UNO / 2) / BP_BITS_UNO;
-    e.falta1 = (e.falta1 * *uno + BP_BITS_UNO / 2) / BP_BITS_UNO;
-    if (e.n * *uno == e.falta0 + e.falta1) e.falta0--; /* pisa de una tan poco que no llega a contar */
+    *uno = bp_bits_filas_a(&e);
     return e;
 }
 
@@ -82,29 +91,62 @@ static inline void bp_bits_color(const bp_bits *t, uint32_t unos, uint32_t todo,
     memcpy(o, &c, sizeof(c));
 }
 
-/* Un píxel de bp_render_normal_worker, que lleva también las giradas: el de centro (sx, sy), y su color en o. */
-static void bp_bits_en(const bp_norm_worker_args *w, bp_bits_caja *caja, double sx, double sy, float *o) {
+/* El color de los píxeles que solo pisan ceros y el de los que solo pisan unos. */
+static void bp_bits_lisos(const bp_bits *t, float o[8]) {
+    bp_bits_color(t, 0, 1, 1.0f, o);
+    bp_bits_color(t, 1, 1, 1.0f, o + 4);
+}
+
+/* Un píxel de bp_render_normal_worker, que lleva también las giradas: el de centro (sx, sy), y su color en o.
+ * true si solo pisa ceros o solo unos. */
+static bool bp_bits_en(const bp_norm_worker_args *w, bp_bits_caja *caja, double sx, double sy, float *o) {
     bp_bits_eje *const x = &caja->x, *const y = &caja->y;
-    if (x->n == 0 || sx != caja->sx) *x = bp_bits_pisa(sx, w->step_x, w->info->img_w);
-    if (y->n == 0 || sy != caja->sy) *y = bp_bits_pisa_filas(sy, w->step_y, w->info->img_h, &caja->uno);
+    if (x->n == 0) {
+        caja->largo_x = bp_bits_largo(w->step_x);
+        caja->largo_y = bp_bits_largo(w->step_y);
+    }
+    if (x->n == 0 || sx != caja->sx) *x = bp_bits_pisa_largo(sx, w->step_x, caja->largo_x, w->info->img_w);
+    if (y->n == 0 || sy != caja->sy) {
+        *y = bp_bits_pisa_largo(sy, w->step_y, caja->largo_y, w->info->img_h);
+        caja->uno = bp_bits_filas_a(y);
+    }
     caja->sx = sx;
     caja->sy = sy;
-    const int uno = caja->uno;
-    const size_t row_bytes = w->row_bytes;
-    const size_t b = (size_t)(x->i0 >> 3), fin = (size_t)((x->i0 + x->n - 1) >> 3);
-    const int corre = 32 - (int)(x->i0 & 7) - x->n;
+    const int uno = caja->uno, n = y->n;
+    const size_t row_bytes = w->row_bytes, b = (size_t)(x->i0 >> 3);
     const uint32_t vale = (1u << x->n) - 1u;
     const uint8_t *p = w->raw + (size_t)y->i0 * row_bytes + b;
-    uint32_t suma = 0;
-    for (int k = 0; k < y->n; k++, p += row_bytes) {
-        uint32_t v = (uint32_t)p[0] << 24;
-        for (size_t i = 1; i <= fin - b; i++) v |= (uint32_t)p[i] << (24u - 8u * i);
-        v = v >> corre & vale;
-        const uint32_t fila = (uint32_t)__builtin_popcount(v) * BP_BITS_UNO - (v >> (x->n - 1)) * (uint32_t)x->falta0 - (v & 1u) * (uint32_t)x->falta1;
-        suma += fila * (uint32_t)(uno - (k == 0 ? y->falta0 : 0) - (k == y->n - 1 ? y->falta1 : 0));
+    uint32_t v[17], alguno = 0, todos = vale;
+    if (b + 4u <= row_bytes) {
+        const int corre = 32 - (int)(x->i0 & 7) - x->n;
+        for (int k = 0; k < n; k++, p += row_bytes) {
+            v[k] = ((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]) >> corre & vale;
+            alguno |= v[k];
+            todos &= v[k];
+        }
+    } else {
+        const size_t fin = (size_t)((x->i0 + x->n - 1) >> 3);
+        const int corre = 32 - (int)(x->i0 & 7) - x->n;
+        for (int k = 0; k < n; k++, p += row_bytes) {
+            uint32_t t = (uint32_t)p[0] << 24;
+            for (size_t i = 1; i <= fin - b; i++) t |= (uint32_t)p[i] << (24u - 8u * i);
+            v[k] = t >> corre & vale;
+            alguno |= v[k];
+            todos &= v[k];
+        }
     }
-    const uint32_t todo = bp_bits_mide(x) * (uint32_t)(y->n * uno - y->falta0 - y->falta1);
+    if (alguno == 0 || todos == vale) {
+        bp_bits_color(w->bits, alguno != 0, 1, 1.0f, o);
+        return true;
+    }
+    uint32_t suma = 0;
+    for (int k = 0; k < n; k++) {
+        const uint32_t fila = (uint32_t)__builtin_popcount(v[k]) * BP_BITS_UNO - (v[k] >> (x->n - 1)) * (uint32_t)x->falta0 - (v[k] & 1u) * (uint32_t)x->falta1;
+        suma += fila * (uint32_t)(uno - (k == 0 ? y->falta0 : 0) - (k == n - 1 ? y->falta1 : 0));
+    }
+    const uint32_t todo = bp_bits_mide(x) * (uint32_t)(n * uno - y->falta0 - y->falta1);
     bp_bits_color(w->bits, suma, todo, bp_bits_inverso(todo), o);
+    return false;
 }
 
 /* ==================== Las cajas de una máscara (bp_mask_fina) ==================== */
