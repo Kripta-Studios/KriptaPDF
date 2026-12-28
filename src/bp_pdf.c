@@ -2745,6 +2745,27 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     return ok;
 }
 
+/* El malloc de glibc (Kripta Studios): se prepara en la primera llamada y no hace esperar a los demás hilos. Si nadie lo ha usado antes (con
+ * ASan o con otro gestor de memoria), dos documentos que se abren o se cierran a la vez lo encontraban a medias y el proceso se caía. Por
+ * eso la primera la hace un solo hilo. Al abrir, con mallopt(0, 0), que no cambia ningún ajuste ni recorta la memoria de quien nos llama. Al
+ * cerrar, también con malloc_trim: ASan se queda con mallopt y no llega a glibc. bp_monton_devolver da al sistema lo que está libre. */
+#if defined(__linux__) && defined(__GLIBC__)
+static void bp_monton_estrenar(void) { (void)mallopt(0, 0); }
+static void bp_monton_recortar(void) { (void)malloc_trim(0); }
+static void bp_monton_preparar(void) {
+    static pthread_once_t una = PTHREAD_ONCE_INIT;
+    pthread_once(&una, bp_monton_estrenar);
+}
+static void bp_monton_devolver(void) {
+    static pthread_once_t una = PTHREAD_ONCE_INIT;
+    bp_monton_preparar();
+    pthread_once(&una, bp_monton_recortar);
+    bp_monton_recortar();
+}
+#else
+static void bp_monton_devolver(void) {}
+#endif
+
 #if defined(KRIPTA_FIJO_OBJSTM)
 #include "kripta_objstm_adelantado.inc"
 #endif
@@ -2858,6 +2879,7 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
     }
 
 #if defined(__linux__) && defined(__GLIBC__)
+    bp_monton_preparar();
     if (mem_limit > 0 && mem_limit <= 96u * 1024u * 1024u) {
         (void)mallopt(M_MMAP_THRESHOLD, 128 * 1024);
         (void)mallopt(M_TRIM_THRESHOLD, 64 * 1024);
@@ -3214,20 +3236,6 @@ void bp_lienzo_dejar(bp_doc *doc, const bp_lienzo *l) {
 void bp_hide_field_values(bp_doc *doc, int hide) {
     if (doc) __atomic_store_n(&doc->sin_valores, hide != 0, __ATOMIC_RELAXED);
 }
-
-/* Devuelve al sistema lo que el montón tiene libre (Kripta Studios). glibc prepara su malloc en la primera llamada y no hace esperar a los
- * demás hilos: si nadie lo ha usado antes (con ASan o con otro gestor de memoria), dos documentos que se cierran a la vez lo encontraban a
- * medias y el proceso se caía. Por eso la primera la hace un solo hilo. */
-#if defined(__linux__) && defined(__GLIBC__)
-static void bp_monton_recortar(void) { (void)malloc_trim(0); }
-static void bp_monton_devolver(void) {
-    static pthread_once_t una = PTHREAD_ONCE_INIT;
-    pthread_once(&una, bp_monton_recortar);
-    bp_monton_recortar();
-}
-#else
-static void bp_monton_devolver(void) {}
-#endif
 
 void bp_trim_caches(bp_doc *doc) {
     if (!doc) return;
