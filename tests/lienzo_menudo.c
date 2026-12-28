@@ -12,7 +12,8 @@ enum { ANCHO = 1200, ALTO = 1000, FIGURAS = 6000 };
 typedef struct caso { const char *nombre; bool menudo; } caso;
 static const caso casos[] = {
     {"trazos cortos", true},  {"cuadros pequeños", true}, {"píxeles", true},     {"trazos cortos, un recorte cada uno", false},
-    {"trazos largos", false}, {"muchos puntos", false},   {"texto", false},
+    {"trazos largos", false}, {"muchos puntos", false},   {"cuñas altas y estrechas", false},
+    {"cortos y uno grande de cada cuatro", false}, {"texto", false},
 };
 enum { CASOS = sizeof(casos) / sizeof(casos[0]) };
 
@@ -20,7 +21,7 @@ static void figuras(texto *t, int caso) {
     poner(t, "q 0 40 %d %d re W n .5 w 1 J 1 j\n", ANCHO, ALTO - 60);
     for (int i = 0; i < FIGURAS; i++) {
         const double x = 10 + 11.7 * (i % 100) + .013 * (i % 7), y = 60 + 14.3 * (i / 100);
-        poner(t, "0 .%d .%d %s ", 1 + i % 9, 1 + i % 7, caso == 1 || caso == 2 || caso == 6 ? "rg" : "RG");
+        poner(t, "0 .%d .%d %s ", 1 + i % 9, 1 + i % 7, caso == 1 || caso == 2 || caso == 6 || caso == 8 ? "rg" : "RG");
         switch (caso) {
         case 0: poner(t, "%.3f %.3f m %.3f %.3f l %.3f %.3f l S\n", x, y, x + 4, y + 3, x + 7, y); break;
         case 1: poner(t, "%.3f %.3f m %.3f %.3f l %.3f %.3f l h f\n", x, y, x + 6, y + 1, x + 3, y + 7); break;
@@ -31,6 +32,11 @@ static void figuras(texto *t, int caso) {
             poner(t, "%.3f %.3f m ", x, y);
             for (int k = 1; k < 12; k++) poner(t, "%.3f %.3f l ", x + .8 * k, y + (k % 2 ? 5 : 0));
             poner(t, "S\n");
+            break;
+        case 6: poner(t, "%.3f 60 m %.3f 60 l %.3f 900 l h f\n", 10 + .19 * i, 13 + .19 * i, 11 + .19 * i); break;
+        case 7:
+            if (i % 4 == 3) poner(t, "%.3f %.3f m %.3f %.3f l %.3f %.3f l S\n", x, y, x / 2 + 300, y + 60, 1100 - x / 3, y);
+            else poner(t, "%.3f %.3f m %.3f %.3f l %.3f %.3f l S\n", x, y, x + 4, y + 3, x + 7, y);
             break;
         default: poner(t, "BT /T 8 Tf %.3f %.3f Td (g%dB) Tj ET\n", x, y, i % 10);
         }

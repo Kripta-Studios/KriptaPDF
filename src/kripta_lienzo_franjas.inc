@@ -1118,21 +1118,27 @@ static void bp_ld_hacer_recortes(bp_bg1_lienzo *ld, bool sombra) {
     bp_puntos_tls = puntos;
 }
 
-/* Un lienzo vuelto a abrir con tan poco que se pinta antes de que llegue otro hilo. */
-static bool bp_ld_ligero(const bp_bg1_lienzo *ld) {
-    if (ld->fondo || ld->puntos >= BP_LD_PTS_REPARTO) return false;
+/* Los píxeles de las cajas de ld desde la operación `desde`, sin contar las que no pasan de `menos`, o BP_LD_PX_REPARTO si llegan. */
+static double bp_ld_pixeles(const bp_bg1_lienzo *ld, int desde, double menos) {
     double px = 0.0;
-    for (int k = 0; k < ld->n && px < BP_LD_PX_REPARTO; k++) {
+    for (int k = desde; k < ld->n && px < BP_LD_PX_REPARTO; k++) {
         const bp_bg1_item *it = &ld->it[k];
         const double w = it->x1 - it->x0, h = it->y1 - it->y0;
+        double suyos;
         switch (it->tipo) {
-        case BP_LD_RELLENO: px += w * fmin(w, ld->surf->h); break; /* aún no se saben sus filas */
-        case BP_LD_CONTORNO: case BP_LD_RECTS: case BP_LD_PIXEL: px += w * h; break;
-        case BP_BG1_TRAZO: px += BP_LD_PX_TRAZO; break;
-        default: return false;
+        case BP_LD_RELLENO: suyos = w * fmin(w, ld->surf->h); break; /* aún no se saben sus filas */
+        case BP_LD_CONTORNO: case BP_LD_RECTS: case BP_LD_PIXEL: suyos = w * h; break;
+        case BP_BG1_TRAZO: suyos = BP_LD_PX_TRAZO; break;
+        default: return BP_LD_PX_REPARTO;
         }
+        if (suyos > menos) px += suyos;
     }
-    return px < BP_LD_PX_REPARTO;
+    return px;
+}
+
+/* Un lienzo vuelto a abrir con tan poco que se pinta antes de que llegue otro hilo. */
+static bool bp_ld_ligero(const bp_bg1_lienzo *ld) {
+    return !ld->fondo && ld->puntos < BP_LD_PTS_REPARTO && bp_ld_pixeles(ld, 0, 0.0) < BP_LD_PX_REPARTO;
 }
 
 /* ¿Se ha ahorrado la máscara de algún recorte grande? Los que siguen puestos la van a tener, y las pequeñas cuestan poco. */

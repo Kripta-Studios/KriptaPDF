@@ -491,10 +491,12 @@ static inline bool bp_ld_menuda(int puntos, int w, int h) {
 }
 
 /* ¿Es menudo casi todo lo último que ha guardado ld? Entonces guardarlo no compensa, aunque en total haya trabajo de sobra para repartir
- * (bp_ld_ligero). Con muchos recortes sí: se ahorran sus máscaras. */
+ * (bp_ld_ligero). Con muchos recortes sí, que se ahorran sus máscaras, y si entre las demás hay bastante para repartir. */
+static double bp_ld_pixeles(const bp_bg1_lienzo *ld, int desde, double menos);
 static bool bp_ld_menudo(const bp_bg1_lienzo *ld) {
     const int n = ld->n - ld->mirados;
-    return n > 0 && ld->menudas >= n - n / 4 && ld->recortados <= n / 16;
+    return n > 0 && ld->menudas >= n - n / 4 && ld->recortados <= n / 16 &&
+           bp_ld_pixeles(ld, ld->mirados, BP_LD_MENUDA_PX) < BP_LD_PX_REPARTO;
 }
 
 /* ¿Hay que cerrar ld, que se ha vuelto a abrir, porque se está llenando de figuras menudas? */
@@ -539,7 +541,11 @@ static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp
     if (ld->puntos < BP_LD_PTS_REPARTO) ld->puntos += path->pt_len < BP_LD_PTS_REPARTO ? path->pt_len : BP_LD_PTS_REPARTO;
     it->x0 = x0;
     it->x1 = x1;
-    ld->menudas += bp_ld_menuda(path->pt_len, x1 - x0, x1 - x0); /* aún no se saben sus filas */
+    if (path->pt_len <= BP_LD_MENUDA_PTS) { /* it aún no sabe sus filas */
+        int c[4];
+        bp_caja_ruta(path, gs->ctm, ld->surf->w, ld->surf->h, c);
+        ld->menudas += bp_ld_menuda(path->pt_len, c[2] - c[0], c[3] - c[1]);
+    }
     ld->n++;
     return true;
 }
