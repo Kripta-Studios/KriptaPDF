@@ -86,6 +86,8 @@ typedef struct bp_mascara_vista {
     int w, h, depth;
     float muestras;
     bool lista, de_pagina; /* de_pagina: gasta presupuestos de la página (bp_cupo.usos) */
+    bool grabada;          /* solo la ha usado la lista de dibujo, que no la guarda */
+    uint8_t calculos;      /* los que llevaría hechos sin lista de dibujo (bp_mascara_calcular) */
     float *lum;
 } bp_mascara_vista;
 #define BP_MASCARAS_VISTAS 4
@@ -3039,10 +3041,16 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
 #define BP_SMASK_SUYAS 16
 #define BP_SMASK_PINTURA_MIN (1LL << 28)
 
-static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
-                                  const bp_val *smask_dict, const bp_val *parent_res,
-                                  bp_mat smask_ctm, const uint8_t *clip_mask,
-                                  const bp_surface *surf, const int caja[4], int num_threads, int depth) {
+static inline int64_t bp_smask_coste(const bp_surface *surf) {
+    const int64_t npx = (int64_t)surf->w * (int64_t)surf->h;
+    return npx > 16384 ? npx : 16384;
+}
+
+/* ampliar: si no está dentro de otra, sube el tope de las que lleve dentro. */
+static float *bp_render_smask_lum_ampliar(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                          const bp_val *smask_dict, const bp_val *parent_res,
+                                          bp_mat smask_ctm, const uint8_t *clip_mask,
+                                          const bp_surface *surf, const int caja[4], int num_threads, int depth, bool ampliar) {
     const bp_val *g_stm = (smask_dict && smask_dict->type == BP_VAL_DICT)
                               ? bp_dict_get_resolved(doc, arena, smask_dict, "G") : NULL;
     if (g_stm && g_stm->type != BP_VAL_STREAM) g_stm = NULL;
@@ -3054,13 +3062,12 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         bp_cortar(doc);
         g_stm = NULL;
     }
-    const int64_t npx = (int64_t)surf->w * (int64_t)surf->h, coste = npx > 16384 ? npx : 16384;
     if (g_stm && bp_smask_n == 0) {
-        bp_cupo.smask_tope += BP_SMASK_SUYAS * coste;
+        if (ampliar) bp_cupo.smask_tope += BP_SMASK_SUYAS * bp_smask_coste(surf);
     } else if (g_stm) {
         bp_cupo.usos++;
         bp_smask_usos++;
-        if ((bp_cupo.smask += coste) > bp_cupo.smask_tope) {
+        if ((bp_cupo.smask += bp_smask_coste(surf)) > bp_cupo.smask_tope) {
             g_stm = NULL;
             bp_cortar(doc);
         }
@@ -3076,6 +3083,12 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     return lum;
 }
 
+static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *smask_dict, const bp_val *parent_res,
+                                  bp_mat smask_ctm, const uint8_t *clip_mask, const bp_surface *surf, const int caja[4], int num_threads,
+                                  int depth) {
+    return bp_render_smask_lum_ampliar(doc, arena, fc, smask_dict, parent_res, smask_ctm, clip_mask, surf, caja, num_threads, depth, true);
+}
+
 /* La que se pidió antes con ese diccionario, esa matriz y esos recursos para una superficie como surf, o NULL. */
 static bp_mascara_vista *bp_mascara_buscar(bp_func_cache *fc, const bp_val *dic, const bp_mat *ctm, const bp_val *recursos,
                                            const bp_surface *surf, int depth) {
@@ -3087,6 +3100,34 @@ static bp_mascara_vista *bp_mascara_buscar(bp_func_cache *fc, const bp_val *dic,
     return NULL;
 }
 
+/* ¿Se guarda una de toda la superficie? */
+static inline bool bp_mascara_cabe(const bp_doc *doc, const bp_surface *surf) {
+    return doc->mem_budget_bytes == 0 || (size_t)surf->w * (size_t)surf->h <= doc->mem_budget_bytes / 32u / sizeof(float);
+}
+
+/* Una nueva, en el sitio de la que lleva más. */
+static bp_mascara_vista *bp_mascara_apuntar(bp_func_cache *fc, const bp_val *dic, const bp_mat *ctm, const bp_val *recursos,
+                                            const bp_surface *surf, int depth) {
+    bp_mascara_vista *m = &fc->mascaras[fc->mascara_sig];
+    fc->mascara_sig = (fc->mascara_sig + 1) % BP_MASCARAS_VISTAS;
+    free(m->lum);
+    *m = (bp_mascara_vista){dic, recursos, *ctm, surf->w, surf->h, depth, surf->muestras, false, false, false, 0, NULL};
+    return m;
+}
+
+/* ¿Se calcula de una vez la de toda la superficie, para un objeto en esa caja? Si no, la primera vez solo la caja. */
+static inline bool bp_mascara_entera(const bp_surface *surf, const int caja[4]) {
+    return bp_smask_n != 0 || (int64_t)(caja[2] - caja[0]) * (int64_t)(caja[3] - caja[1]) >= (int64_t)surf->w * (int64_t)surf->h / 2;
+}
+
+/* Un objeto usa la vista m: ¿la calcularía sin lista de dibujo? Es lo que sube el tope de las anidadas: usar la que ya está no cuesta nada, y la
+ * lista, que no las guarda, no puede llevar otra cuenta. */
+static inline bool bp_mascara_calcular(bp_mascara_vista *m, bool entera) {
+    const bool calcula = m->calculos < 2;
+    m->calculos = m->calculos == 0 && !entera ? 1 : 2;
+    return calcula;
+}
+
 /* La máscara con la que se compone un objeto en la caja: la suave de dic y ctm por el recorte clip, como la de
  * bp_render_smask_lum. Muchos objetos seguidos suelen llevar la misma: desde la segunda vez se guarda la de toda la
  * superficie, que en la caja tiene los mismos valores. Ya desde la primera si la caja es media superficie, o dentro de otra
@@ -3095,30 +3136,22 @@ static const float *bp_mascara_suave(bp_doc *doc, bp_arena *arena, bp_func_cache
                                      bp_mat ctm, const bp_val *recursos, const uint8_t *clip,
                                      const bp_surface *surf, const int caja[4], int num_threads, int depth, float **propia) {
     const int w = surf->w, h = surf->h;
-    bool guardar = dic && (doc->mem_budget_bytes == 0 ||
-                                      (size_t)w * (size_t)h <= doc->mem_budget_bytes / 32u / sizeof(float));
+    bool guardar = dic && bp_mascara_cabe(doc, surf);
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_GRABA(depth)) guardar = false; /* FRANJAS: lo que vuelve es la ficha de una máscara grabada */
 #endif
     *propia = NULL;
     bp_mascara_vista *m = guardar ? bp_mascara_buscar(fc, dic, &ctm, recursos, surf, depth) : NULL;
-    if (!m) {
-        if (guardar) {
-            m = &fc->mascaras[fc->mascara_sig];
-            fc->mascara_sig = (fc->mascara_sig + 1) % BP_MASCARAS_VISTAS;
-            free(m->lum);
-            *m = (bp_mascara_vista){dic, recursos, ctm, w, h, depth, surf->muestras, false, false, NULL};
-        }
-        const int64_t area = (int64_t)(caja[2] - caja[0]) * (int64_t)(caja[3] - caja[1]);
-        if (!guardar || (bp_smask_n == 0 && area < (int64_t)w * (int64_t)h / 2))
-            return *propia = bp_render_smask_lum(doc, arena, fc, dic, recursos, ctm, clip, surf, caja,
-                                                 num_threads, depth);
-    }
+    const bool nueva = !m, entera = bp_mascara_entera(surf, caja);
+    if (nueva && guardar) m = bp_mascara_apuntar(fc, dic, &ctm, recursos, surf, depth);
+    const bool ampliar = !m || bp_mascara_calcular(m, entera);
+    if (!m || (nueva && !entera))
+        return *propia = bp_render_smask_lum_ampliar(doc, arena, fc, dic, recursos, ctm, clip, surf, caja, num_threads, depth, ampliar);
+    m->grabada = false;
     if (!m->lista) {
         const int toda[4] = {0, 0, w, h};
         const unsigned usos = bp_cupo.usos;
-        m->lum = bp_render_smask_lum(doc, arena, fc, dic, recursos, ctm, NULL, surf, toda, num_threads,
-                                     depth);
+        m->lum = bp_render_smask_lum_ampliar(doc, arena, fc, dic, recursos, ctm, NULL, surf, toda, num_threads, depth, ampliar);
         m->de_pagina = usos != bp_cupo.usos;
         m->lista = true;
     } else if (m->de_pagina) {

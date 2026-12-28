@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de muchos objetos seguidos bajo las mismas máscaras suaves (Kripta Studios; ISO 32000-1, 11.6.5.3): dan lo mismo
  * que cada uno con la suya recién puesta, y el tiempo no es el de calcular la máscara en cada uno. Muchas máscaras que
- * llevan otra dentro salen todas. */
+ * llevan otra dentro salen todas, y las que caben en el tope de la página no dependen de los hilos. */
 #include <time.h>
 
+#include "../src/bp_internal.h"
 #include "pares.h"
 
 #define CPU_MAX SEGUN_SANEADOR(120.0, 400.0, 400.0)
 #define OBJETOS SEGUN_SANEADOR(5000, 1000, 500) /* con saneador, menos: calculando la máscara en cada uno, siguen pasando del tope */
+#define CUPOS SEGUN_SANEADOR(2, 1, 0) /* cupo_con_hilos tarda 15 minutos con TSan */
 
 #define GRUPO "/Type /XObject /Subtype /Form /Group << /S /Transparency /CS /DeviceGray >> /BBox "
 #define MASCARA(g, resto) "/SMask << /Type /Mask /S /Luminosity /G " g " 0 R " resto " >>"
@@ -31,7 +33,51 @@ static char *muchas(const char *antes, const char *f, int n) {
     return o.b;
 }
 
+/* Una máscara con otras 120 dentro en dos rellenos, y entre los dos, cuatro formularios con la suya. Con un hilo, las de los formularios echan a la
+ * primera, que se calcula y se cobra otra vez y pasa del tope. Con varios van a la lista de dibujo, que no las guardaba: la primera seguía ahí. Igual si
+ * no pintan nada (/E). Y los cien puntitos del final, con la que ya está guardada, no suben el tope: cuestan un píxel. */
+static void cupo_con_hilos(const char *formulario) {
+    enum { LADO = 1500, DENTRO = 120 };
+    const size_t bytes = (size_t)LADO * LADO * 4;
+    uint8_t *a = (uint8_t *)malloc(bytes), *b = (uint8_t *)malloc(bytes);
+    if (!a || !b) exit(2);
+    pdf p = {0};
+    texto t = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /F 5 0 R /E 8 0 R >> /ExtGState << /R << "
+               MASCARA("6", "") " >> /X0 << " MASCARA("8", "/BC [1]") " >> /X1 << " MASCARA("8", "/BC [1]") " >> /X2 << " MASCARA("8", "/BC [1]")
+               " >> /X3 << " MASCARA("8", "/BC [1]") " >> >> >> >>");
+    for (int i = 0; i < 300; i++) poner(&t, "/E Do\n"); /* los que no caben en la caché van por textura, y a la lista, tras 256 repeticiones */
+    poner(&t, "q /R gs .2 .8 .3 rg 0 0 200 200 re f Q\n");
+    for (int i = 0; i < 4; i++) poner(&t, "q /X%d gs /%s Do Q\n", i, formulario);
+    poner(&t, "q /R gs .3 .7 .3 rg 0 0 200 200 re f Q\n");
+    for (int i = 0; i < 100; i++) poner(&t, "q /R gs 0 0 .1 .1 re f Q\n");
+    pdf_contenido(&p, t.b);
+    free(t.b);
+    t = (texto){0};
+    pdf_flujo(&p, "0 0 200 200 re f .9 .2 .1 rg 20 20 30 90 re f", 45, GRUPO "[0 0 200 200]");
+    for (int i = 0; i < DENTRO; i++) poner(&t, "q 1 0 0 1 %d %d cm /D gs 1 g 0 0 9 9 re f Q\n", i % 20 * 10, i / 20 * 20);
+    pdf_flujo(&p, t.b, strlen(t.b), GRUPO "[0 0 200 200] /Resources << /ExtGState << /D << " MASCARA("7", "") " >> >> >>");
+    free(t.b);
+    pdf_flujo(&p, ".4 g -200 -200 600 600 re f", 27, GRUPO "[0 0 200 200]");
+    pdf_flujo(&p, "q Q", 3, GRUPO "[0 0 200 200]");
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 4; hilos += 3) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, LADO, LADO, hilos, hilos == 1 ? a : b);
+        bp_close(d);
+        COMPROBAR(hilos == 1 || memcmp(a, b, bytes) == 0, "el tope de las anidadas, con /%s y %d hilos: sale distinta que con uno", formulario, hilos);
+        /* el de la página, 2^28, y 16 superficies por cada una de las seis que se calculan */
+        const long long tope = (long long)bp_cupo.smask_tope, debe = (1LL << 28) + 6LL * 16 * LADO * LADO;
+        COMPROBAR(tope == debe, "el tope de las anidadas, con /%s y %d hilos: %lld, y debe ser %lld", formulario, hilos, tope, debe);
+    }
+    pdf_liberar(&p);
+    free(a);
+    free(b);
+}
+
 int main(void) {
+    for (int i = 0; i < CUPOS; i++) cupo_con_hilos(i ? "F" : "E");
     static const char recursos[] = "/XObject << /F 5 0 R /I 17 0 R >> /ExtGState << /M << " MASCARA("3", "") " >> /N << " MASCARA("4", "/BC [1]")
                                    " >> /P << " MASCARA("18", "") " >> /A 6 0 R /Z << /SMask /None >> >> /Pattern << /T 19 0 R /U 20 0 R >>"
         " /Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>";

@@ -457,11 +457,18 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     bp_surface fs = {ld->surf->w, ld->surf->h, bp_fj_nada, false, NULL, ld->surf->muestras};
     float *lum = NULL; /* la ficha de la máscara grabada (bp_fj_mascara) */
+    bp_mascara_vista *vista = NULL;
+    bool entera = false;
+    const bool guardar = gs->smask_dict && bp_mascara_cabe(doc, &fs);
     if (gs->smask_dict) {
         const int toda[4] = {0, 0, fs.w, fs.h};
-        R->mascara_vista = bp_mascara_buscar(fc, gs->smask_dict, &gs->smask_ctm, resources, &fs, depth) != NULL;
-        lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources, gs->smask_ctm, NULL, &fs, toda,
-                                  num_threads, depth);
+        int caja[4];
+        bp_caja_formulario(doc, arena, xobj, gs->ctm, fs.w, fs.h, caja); /* como bp_do_formulario */
+        entera = bp_mascara_entera(&fs, caja);
+        vista = bp_mascara_buscar(fc, gs->smask_dict, &gs->smask_ctm, resources, &fs, depth);
+        R->mascara_vista = vista && !vista->grabada;
+        lum = bp_render_smask_lum_ampliar(doc, arena, fc, gs->smask_dict, resources, gs->smask_ctm, NULL, &fs, toda,
+                                          num_threads, depth, !guardar || !vista || vista->calculos < 2);
         R->mascara_vista = false;
         if (!lum && R->nlum == 0) R->ok = false;
     }
@@ -475,7 +482,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     bp_fj_r = rec_antes;
     bp_bg1_ld = ld_antes;
-    bool hecho = R->capturado;
+    bool hecho = R->capturado, en_lista = false;
     if (!hecho && R->ok && R->nsh == 0) {
         if (R->nops == 0) {
             hecho = true; /* K0 no compone nada */
@@ -491,13 +498,22 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
                     if (R->ops[i].y1 > it->y1) it->y1 = R->ops[i].y1;
                 }
                 ld->n++;
-                if (bp_form_en_uso_llenan(doc)) { /* como en bp_ld_abrir */
-                    bp_bg1_vaciar(ld, false);
-                    if (!ld->hijo) ld->pendiente = true;
-                }
-                return true;
+                hecho = en_lista = true;
             }
         }
+    }
+    /* Su máscara ocupa un sitio entre las vistas, como pintada a mano, aunque no se componga nada: cuáles hay que volver a calcular, y cobrar, no
+     * depende de los hilos. */
+    if (hecho && guardar) {
+        if (!vista) (vista = bp_mascara_apuntar(fc, gs->smask_dict, &gs->smask_ctm, resources, &fs, depth))->grabada = true;
+        (void)bp_mascara_calcular(vista, entera);
+    }
+    if (en_lista) {
+        if (bp_form_en_uso_llenan(doc)) { /* como en bp_ld_abrir */
+            bp_bg1_vaciar(ld, false);
+            if (!ld->hijo) ld->pendiente = true;
+        }
+        return true;
     }
     bp_fj_rec_liberar(doc, R);
     free(R);
