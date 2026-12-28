@@ -943,6 +943,8 @@ static __thread int bp_smask_n;
 /* Para kripta_formulario_bordes.inc: de bp_cupo.usos, los de máscaras de dentro de otras; y cuántas
  * texturas que se quedan en la caché han gastado en ellas, que no vuelven a gastar. */
 static _Thread_local unsigned bp_smask_usos, bp_smask_texturas;
+/* Y cuántas han gastado en grupos o en formularios que heredan (bp_grupo_sobra_pasada). */
+static _Thread_local unsigned bp_grupos_texturas;
 static void bp_cortar(bp_doc *doc) { __atomic_store_n(&doc->cortado, true, __ATOMIC_RELAXED); }
 
 /* La página al empezar a dibujar una textura: bp_cupo.usos, cuántos son de kripta_formulario_memo.inc y de kripta_herencia_cuenta.inc, que
@@ -1644,6 +1646,7 @@ static void bp_form_apuntar(bp_doc *doc, const uint8_t *rgba, const bp_form_cuen
                                    a->inl - b->inl, a->patrones - b->patrones, a->guiones - b->guiones, a->trabajo - b->trabajo,
                                    a->repetidos - b->repetidos};
         if (e->gasto.smask != 0 || e->gasto.smask_tope != 0) bp_smask_texturas++;
+        if (e->gasto.grupos != 0 || e->gasto.heredados != 0) bp_grupos_texturas++;
         const int n = ya.directos > c->directos ? ya.directos - c->directos : 0;
         free(e->directos);
         e->directos = n ? (int *)malloc((size_t)n * sizeof(int)) : NULL;
@@ -1673,6 +1676,7 @@ static void bp_form_pagar(bp_doc *doc, bp_form_cache_entry *e) {
     if (e->pagina == 0) gasto.repetidos = 0; /* las repeticiones y los directos, con bp_memo_usar */
     bp_form_gasto_poner(&gasto, true);
     if (gasto.smask != 0 || gasto.smask_tope != 0) bp_smask_texturas++;
+    if (gasto.grupos != 0 || gasto.heredados != 0) bp_grupos_texturas++;
     for (int i = 0; e->pagina != 0 && i < e->n_directos; i++) {
         if (!bp_form_ya_directo(e->directos[i])) bp_form_directos[bp_form_n_directos++] = e->directos[i];
     }

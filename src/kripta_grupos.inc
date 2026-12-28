@@ -741,6 +741,45 @@ static void bp_grupo_por_filas(bp_grupo_filas *f, int num_threads) {
 /* Este hilo está en una de las dos pasadas de un grupo no aislado. */
 static _Thread_local bool bp_grupo_en_pasada;
 
+/* ¿No hay nada pintado en los tw x th píxeles de f, de paso píxeles por fila? */
+static bool bp_grupo_vacio(const float *f, size_t paso, int tw, int th) {
+    for (int y = 0; y < th; y++, f += paso * 4u) {
+        int hay = 0;
+        for (size_t i = 0; i < (size_t)tw * 4u; i++) hay |= f[i] != 0.0f;
+        if (hay) return false;
+    }
+    return true;
+}
+
+/* Lo que queda de pintura de texto (bp_kf_gastar), los bytes descodificados en la página y las texturas guardadas que han gastado
+ * en grupos o en máscaras. */
+typedef struct bp_grupo_leido {
+    int64_t texto, bytes;
+    unsigned texturas;
+} bp_grupo_leido;
+static bp_grupo_leido bp_grupo_leer_cupos(bp_doc *doc) {
+    const bp_cuenta *const c = bp_cuenta_de(doc);
+    return (bp_grupo_leido){__atomic_load_n(&c->pintura, __ATOMIC_RELAXED), __atomic_load_n(&c->dec_pagina, __ATOMIC_RELAXED),
+                            bp_grupos_texturas + bp_smask_texturas};
+}
+
+/* Un grupo no aislado sobre un fondo vacío se acaba de dibujar, desde antes, trabajo y rt: ¿daría lo mismo la pasada aislada? Si
+ * es que sí, la página queda como si se hubiera hecho. Es que no si en ella se podría acabar un presupuesto, o si gastaría menos que la
+ * primera: las texturas que esta ha guardado o pagado ya no gastan. */
+static bool bp_grupo_sobra_pasada(bp_doc *doc, const bp_form_cuenta *antes, int64_t trabajo, int64_t rt, const bp_grupo_leido *leido) {
+    const bp_grupo_leido ya = bp_grupo_leer_cupos(doc);
+    if (leido->texto - ya.texto > ya.texto || ya.bytes - leido->bytes >= bp_dec_para(doc, ya.bytes) - 4096 || leido->texturas != ya.texturas) return false;
+    const bp_form_gasto a = antes->gasto, b = bp_form_cuenta_abrir().gasto;
+    const bp_form_gasto mas = {.grupos = b.grupos - a.grupos, .heredados = b.heredados - a.heredados, .smask = b.smask - a.smask,
+                               .smask_tope = b.smask_tope - a.smask_tope};
+    if (b.grupos + mas.grupos > bp_cupo.tope || b.heredados + mas.heredados > bp_cupo.tope || b.smask + mas.smask > bp_cupo.smask_tope ||
+        b.inl != a.inl || b.patrones != a.patrones || b.guiones != a.guiones || b.trabajo != a.trabajo || b.repetidos != a.repetidos ||
+        bp_rt_cupo.pintura != rt || bp_hc_ahora().gastado != antes->her.gastado || bp_dec_a_medias(doc) || bp_dec_agotada(doc)) return false;
+    bp_form_gasto_poner(&mas, true);
+    bp_cupo.trabajo += bp_cupo.trabajo - trabajo;
+    return true;
+}
+
 /* bp_grupo_pintar en el rectángulo [ix0, ix1) x [iy0, iy1) de surf, con el contenido del grupo ya leído. false: no se ha pintado. */
 static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const uint8_t *fdata, size_t flen,
                            const bp_val *form_res, bp_mat form_ctm, const double caja[4], int ix0, int iy0, int ix1, int iy1, bp_vt_filas todo,
@@ -755,8 +794,10 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
     float *fondo = no_aislado && knockout ? (float *)malloc(n * 4u * sizeof(float)) : NULL;
     float *elem = knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
     float *alfa_g = no_aislado && knockout ? (float *)calloc(n, sizeof(float)) : NULL;
-    float *iso = no_aislado && !knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
-    bool hecho = g && (!no_aislado || (knockout ? fondo && alfa_g : iso != NULL)) && (!knockout || elem);
+    const bool dentro = bp_grupo_en_pasada, dos = no_aislado && !knockout; /* dos: con la pasada aislada */
+    bool vacio = dos && !dentro && todo.y1 == 0 && bp_vt.w == 0 && bp_grupo_vacio(en_surf, (size_t)surf->w, tw, th);
+    float *iso = dos && !vacio ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
+    bool hecho = g && (!no_aislado || (knockout ? fondo && alfa_g : vacio || iso != NULL)) && (!knockout || elem);
     if (!hecho) bp_pintura_dudosa(); /* se pintará sin ser un grupo */
     bp_surface gs_surf = *surf; /* con sus muestras por píxel */
     gs_surf.w = tw;
@@ -767,7 +808,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
     sub_ctm.f -= (double)iy0;
     bp_rs_memoria bordes = {.en_sitio = true, .x0 = ix0, .y0 = iy0, .bbox = caja, .bbox_ctm = sub_ctm}, primeros = bordes; /* de la pasada aislada y de la primera */
     if (hecho) {
-        if (no_aislado) {
+        if (no_aislado && !vacio) {
             bp_grupo_filas f = {.g = g, .fondo = en_surf, .paso = (size_t)surf->w, .copia = fondo, .tw = tw, .th = th};
             bp_grupo_por_filas(&f, num_threads);
         }
@@ -777,18 +818,40 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
         const bp_herencia *her = bp_her_semilla; /* lo recoge cada pasada */
         const int directos = bp_form_n_directos;
         const unsigned memo = bp_memo_orden();
-        const bool dentro = bp_grupo_en_pasada;
+        const bp_form_cuenta cuenta = bp_form_cuenta_abrir();
+        const int64_t trabajo = bp_cupo.trabajo, rt = bp_rt_cupo.pintura;
+        const bp_grupo_leido leido = bp_grupo_leer_cupos(doc);
         bp_ko *const ko_fuera = bp_ko_actual;
         const bool en_ko = bp_ko_dentro;
         bp_ko_dentro |= knockout;
-        bp_grupo_en_pasada = dentro || iso;
+        bp_grupo_en_pasada = dentro || dos;
         bp_ko_semilla = knockout ? &ko : NULL;
         bp_rs_prestada = &primeros;
         bp_vt_tramo = todo;
         bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, &gs_surf, surf, ix0, iy0, num_threads, depth + 1);
         bp_rs_prestada = NULL;
         bp_ko_semilla = NULL;
-        if (iso && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
+        bool sin_memoria = false; /* para la pasada aislada */
+        if (vacio) {
+            const bool sobra = bp_grupo_sobra_pasada(doc, &cuenta, trabajo, rt, &leido);
+            if (!sobra || primeros.n > 0) iso = (float *)calloc(n * 4u, sizeof(float));
+            if (sobra) { /* sus bordes son los de esta */
+                const bp_rs_memoria esta = primeros;
+                primeros = bordes;
+                bordes = esta;
+                if (iso) memcpy(iso, g, n * 4u * sizeof(float));
+                else bordes.n = 0; /* sin memoria para juntarlos con otros */
+                if (!iso && primeros.n + esta.n > 0) bp_pintura_dudosa();
+            } else {
+                vacio = false;
+                if (!iso) sin_memoria = true;
+            }
+        }
+        if (sin_memoria) {
+            ko.agotado = true;
+            bp_pintura_dudosa(); /* se pintará sin ser un grupo */
+        }
+        if (dos && !vacio && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
             /* Con los bordes de la otra pasada: un formulario que allí se dibujó directo, aquí también. En un grupo dentro de
              * otro no se repite, porque el trabajo se doblaría con cada nivel. */
             if (!dentro) {
@@ -811,7 +874,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
     if (hecho) {
         if (no_aislado) {
             bp_grupo_filas f = {.g = g, .fondo = en_surf, .paso = (size_t)surf->w, .tw = tw, .th = th,
-                                .ag = knockout ? alfa_g : iso + 3, .paso_ag = knockout ? 1u : 4u};
+                                .ag = knockout ? alfa_g : (vacio ? g : iso) + 3, .paso_ag = knockout ? 1u : 4u};
             bp_grupo_por_filas(&f, num_threads);
         }
         bordes.imagen |= primeros.imagen;

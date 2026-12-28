@@ -52,6 +52,8 @@ static const char *const PAGINAS[] = {
     "q 60 20 -20 60 25 10 cm 0 0 1 1 re W n /I Do Q",
     "BT /T 24 Tf 5 60 Td (Kripta) Tj 0 -30 Td (letras) Tj ET 2 w [5 3] 0 d 5 5 m 20 90 80 -40 95 95 c S",
     "/Y sh",
+    "/H Do", "/O Do", /* grupos no aislados sobre la página en blanco, el segundo con bordes de recorte */
+    "/A gs /V Do", "/A gs /W Do", /* y sobre nada */
 };
 enum { N = sizeof(PAGINAS) / sizeof(PAGINAS[0]) };
 
@@ -60,13 +62,13 @@ static void formulario(pdf *p, const char *grupo, const char *contenido) {
 }
 
 static void hacer(pdf *p) {
-    const int n0 = 14;
+    const int n0 = 17;
     texto k = {0};
     for (int i = 0; i < N; i++) poner(&k, " %d 0 R", n0 + 2 * i);
     pdf_objeto(p, "%s", "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [12 0 R] /D << /OFF [12 0 R] >> >> >>");
     pdf_objeto(p, "<< /Type /Pages /Count %d /Kids [%s ] >>", N, k.b);
     free(k.b);
-    pdf_objeto(p, "<< /Properties << /L 12 0 R >> /XObject << /G 4 0 R /H 5 0 R /K 6 0 R /F 7 0 R /I 13 0 R >> /Pattern << /P 9 0 R >> /Shading << /S 10 0 R /Y %d 0 R >> /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> "
+    pdf_objeto(p, "<< /Properties << /L 12 0 R >> /XObject << /G 4 0 R /H 5 0 R /K 6 0 R /F 7 0 R /I 13 0 R /V 14 0 R /O 15 0 R /W 16 0 R >> /Pattern << /P 9 0 R >> /Shading << /S 10 0 R /Y %d 0 R >> /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> "
                   "/ExtGState << /M << /SMask << /S /Luminosity /G 8 0 R >> >> /N << /SMask /None >> /A << /ca 0.5 /CA 0.5 >> /X << /BM /Multiply /ca 0.7 >> >> >>", n0 + 2 * N);
     static const char dentro[] = "/X gs 1 0 0 rg 10 10 60 60 re f 0 0.7 0.3 rg 40 30 55 60 re f";
     formulario(p, "/Group << /S /Transparency /I true >>", dentro);
@@ -82,6 +84,9 @@ static void hacer(pdf *p) {
     uint8_t rgb[40 * 40 * 3];
     for (int i = 0; i < (int)sizeof(rgb); i++) rgb[i] = (uint8_t)(i * 7 % 200);
     pdf_flujo(p, rgb, sizeof(rgb), "/Type /XObject /Subtype /Image /Width 40 /Height 40 /ColorSpace /DeviceRGB /BitsPerComponent 8");
+    formulario(p, "/Group << /S /Transparency /I true >>", "/H Do");
+    formulario(p, "/Group << /S /Transparency >>", "10 10 m 90 20 l 60 90 l h W n /X gs 1 0 0 rg 0 0 100 60 re f 0 0.7 0.3 rg 40 30 55 60 re f");
+    formulario(p, "/Group << /S /Transparency /I true >>", "/O Do");
     for (int i = 0; i < N; i++) {
         pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R /Resources 3 0 R >>", n0 + 2 * i + 1);
         pdf_contenido(p, PAGINAS[i]);
