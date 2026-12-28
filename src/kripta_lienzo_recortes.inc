@@ -488,7 +488,7 @@ static bool bp_ld_mano_empezar(bp_ld_mano *a, const bp_gstate *actual, const bp_
     int k0[4];
     bp_ld_caja_k0(r, w, h, k0);
     bp_ld_caja_cortar(v, k0);
-    if (!ld->fondo && ld->n == 0) return false; /* vuelto a abrir y sin nada: cerrarlo cuesta menos que pintar aparte */
+    if (!ld->fondo && !ld->hijo && ld->n == 0) return false; /* vuelto a abrir y sin nada: cerrarlo cuesta menos que pintar aparte */
     if (r && !bp_ld_mano_reservar(ld, r)) return false;
     (void)bp_ld_usar(r);
     if (ld->llena && !r && !ld->lote_de) {
