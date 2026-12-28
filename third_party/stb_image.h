@@ -3823,7 +3823,7 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
 {
    int m;
    int got_data = 0;
-   int scans = 0;
+   int scans = 0, veces = 0;
    for (m = 0; m < 4; m++) {
       j->img_comp[m].raw_data = NULL;
       j->img_comp[m].raw_coeff = NULL;
@@ -3838,6 +3838,9 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
          // KriptaPDF: no encoder needs hundreds of scans, and in a large image each one can cost a pass over
          // all its blocks: from there on, the image is what the previous ones left
          if (j->progressive && ++scans > STBI__MAX_SCANS && (stbi__uint64) j->s->img_x * j->s->img_y * scans > STBI__MAX_SCAN_PIXELS) break;
+         // KriptaPDF: a sequential image has each component in a single scan (T.81 B.2.3), and each scan costs a pass over
+         // its blocks even without data: ten times each component is already more than any real file
+         if (!j->progressive && (veces += j->scan_n) > 10 * j->s->img_n) break;
          if (!stbi__parse_entropy_coded_data(j)) return 0;
          if (j->marker == STBI__MARKER_none ) {
             j->marker = stbi__skip_jpeg_junk_at_end(j);
