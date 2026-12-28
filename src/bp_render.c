@@ -1806,7 +1806,11 @@ static inline bool bp_c1_en_la_orilla(double x0, double y0, double x1, double y1
     return x1 > e[0] && x0 < e[2] && y1 > e[1] && y0 < e[3] &&
            (x1 <= e[0] + 1.0 || x0 >= e[2] - 1.0 || y1 <= e[1] + 1.0 || y0 >= e[3] - 1.0);
 }
-static void bp_saltar_imagen_linea(bp_doc *doc, bp_arena *arena, const bp_val *resources, const uint8_t **pp, const uint8_t *end); /* kripta_imagen_inline.inc */
+/* Lo que se ha mirado en vano buscando dónde acaban las imágenes en línea de un contenido, de principio a fin (kripta_imagen_inline.inc). */
+typedef struct bp_inl_saldo {
+    size_t vano, da, imagenes;
+} bp_inl_saldo;
+static void bp_saltar_imagen_linea(bp_doc *doc, bp_arena *arena, const bp_val *resources, bp_inl_saldo *saldo, const uint8_t **pp, const uint8_t *end);
 #include "kripta_ventana.inc" /* las decisiones de un formulario, con la página entera aunque se dibuje por ventanas */
 #include "kripta_formulario_hoja.inc"
 
@@ -7709,6 +7713,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_gstate *const gs_stack = gs_grande ? gs_grande : gs_propia;
     const int niveles = gs_grande ? BP_PAGINA_GSTATE : BP_MAX_GSTATE;
     int gs_top = 0;
+    bp_inl_saldo saldo_inl = {0, 0, 0};
     bp_gs_hondos hondos = {0};
     bp_gstate_init_default(&gs_stack[0], base_ctm);
     if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_fuente_type3.inc) */
@@ -8625,7 +8630,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP2('B', 'I'):
             if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
             BP_FLUSH_STAG();
-            bp_inline_image_op(doc, arena, &rc, &fc, resources, gs, surf, num_threads, depth, base_ctm, &p, &end, cr);
+            bp_inline_image_op(doc, arena, &rc, &fc, resources, gs, surf, num_threads, depth, base_ctm, &saldo_inl, &p, &end, cr);
             BP_TOPES();
             break;
         default:
@@ -9093,6 +9098,7 @@ typedef struct bp_pbin_ctx {
     bool vista_firme;      /* AO_TUB: dos trozos seguidos han dejado la misma */
     bp_path ruta_texto;    /* bp_kf_ruta_tls */
     bp_textos textos;
+    bp_inl_saldo saldo_inl;
 } bp_pbin_ctx;
 
 static inline bp_relleno_ctx bp_pbin_relleno(bp_pbin_ctx *ctx) {
@@ -9698,7 +9704,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
         bp_pbin_flush_stag(ctx);
         bp_inline_image_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs, ctx->surf,
-                           ctx->num_threads, ctx->depth, ctx->base_ctm, pp, &end, NULL);
+                           ctx->num_threads, ctx->depth, ctx->base_ctm, &ctx->saldo_inl, pp, &end, NULL);
         return;
     default:
         if (op_code == BP_OP2('f', '*')) bp_pbin_empezar(ctx, gs, false);
@@ -12233,6 +12239,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
 
     bp_op_val ops[BP_MAX_OPS];
     int n_ops = 0;
+    bp_inl_saldo saldo_inl = {0, 0, 0};
     bp_tok_buf tb;
     bp_tok_buf_init(&tb);
     bp_res_cache rc;
@@ -12389,7 +12396,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                 }
             }
         } else if (strcmp(op, "BI") == 0) {
-            bp_saltar_imagen_linea(doc, arena, resources, &p, end);
+            bp_saltar_imagen_linea(doc, arena, resources, &saldo_inl, &p, end);
         }
 
         n_ops = 0;

@@ -26,10 +26,10 @@
 
 typedef enum encadenado { FLATE, DCT } encadenado;
 
-/* Segundos de CPU, los mejores de tres, de dibujar abierta una página con ese contenido, que se libera. */
-static double lo_que_cuesta(texto t) {
-    enum { LADO = 60 };
-    static uint8_t px[LADO * LADO * 4];
+enum { LADO = 60 };
+
+/* El PDF de una página con ese contenido, que se libera. */
+static pdf con_contenido(texto t) {
     pdf p = {0};
     pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R >>");
     pdf_objeto(&p, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
@@ -37,6 +37,13 @@ static double lo_que_cuesta(texto t) {
     pdf_flujo(&p, t.b, t.n, "%s", "");
     pdf_acabar(&p);
     free(t.b);
+    return p;
+}
+
+/* Segundos de CPU, los mejores de tres, de dibujar abierta una página con ese contenido, que se libera. */
+static double lo_que_cuesta(texto t) {
+    static uint8_t px[LADO * LADO * 4];
+    pdf p = con_contenido(t);
     double mejor = 1e9;
     for (int vez = 0; vez < 3; vez++) {
         bp_doc *d = pdf_abrir(&p);
@@ -84,15 +91,73 @@ static texto de_un_dato(int n, int lado, size_t ceros) {
 }
 
 /* Imágenes que dicen ocupar más de lo que ocupan, y detrás algo por donde seguir sus tramos: contra otras iguales que dicen la verdad.
- * Mirando desde cada una todo lo que sigue, el coste es el producto. */
+ * Mirando desde cada una todo lo que sigue, el coste es el producto; y con un tope para cada una, sigue siendo muchas veces el de leerlas. */
 static void sin_mirar_de_mas(void) {
     const double rl[2] = {lo_que_cuesta(de_un_dato(8000, 1, 500000)), lo_que_cuesta(de_un_dato(8000, 8000, 500000))};
     const double fl[2] = {lo_que_cuesta(encadenadas(FLATE, 1300, 200000, false)), lo_que_cuesta(encadenadas(FLATE, 1300, 200000, true))};
     const double dct[2] = {lo_que_cuesta(encadenadas(DCT, 1300, 250000, false)), lo_que_cuesta(encadenadas(DCT, 1300, 250000, true))};
-    COMPROBAR(ANALIZADOR || rl[1] < 12.0 * rl[0] + 0.1, "RunLength que dice ocupar más: %.3f s, y %.3f si no", rl[1], rl[0]);
+    const double mil[2] = {lo_que_cuesta(de_un_dato(100000, 1, 0)), lo_que_cuesta(de_un_dato(100000, 8000, 0))};
+    COMPROBAR(ANALIZADOR || rl[1] < 4.0 * rl[0] + 0.1, "RunLength que dice ocupar más: %.3f s, y %.3f si no", rl[1], rl[0]);
+    COMPROBAR(ANALIZADOR || mil[1] < 4.0 * mil[0] + 0.05, "100.000 RunLength que dicen ocupar más: %.3f s, y %.3f si no", mil[1], mil[0]);
     COMPROBAR(ANALIZADOR || fl[1] < 4.0 * fl[0] + 0.1, "Flate encadenado: %.3f s, y %.3f si no", fl[1], fl[0]);
     COMPROBAR(ANALIZADOR || dct[1] < 4.0 * dct[0] + 0.1, "DCT encadenado: %.3f s, y %.3f si no", dct[1], dct[0]);
-    printf("sin_mirar_de_mas: RunLength %.3f y %.3f s, Flate %.3f y %.3f, DCT %.3f y %.3f\n", rl[0], rl[1], fl[0], fl[1], dct[0], dct[1]);
+    printf("sin_mirar_de_mas: RunLength %.3f y %.3f s, 100.000 %.3f y %.3f, Flate %.3f y %.3f, DCT %.3f y %.3f\n", rl[0], rl[1], mil[0], mil[1], fl[0], fl[1], dct[0], dct[1]);
+}
+
+/* Una imagen RunLength buena de lado x lado con todos los tramos que caben, literales de un byte, o uno de cada dos una pareja, y en medio
+ * uno con un EI que parece el fin; detrás, un cuadro. Con /L, los mismos datos dicen lo que ocupan. Delante, si no es 0, otra buena de
+ * delante x delante. */
+static texto tramos_cortos(int lado, bool parejas, bool con_largo, int delante) {
+    static const char medio[] = "\x91 EI Q q 1 0 0 1 0 0 cm 1 0 0 1 0 0 cm 1 0 0 1 0 0 cm \x92";
+    const int tam = lado * lado, lm = (int)sizeof(medio) - 1;
+    texto d = {0}, t = {0};
+    bool puesto = false;
+    for (int n = 0, k = 0; n < tam; k++) {
+        const uint8_t suelto[2] = {0, (uint8_t)(40 + k * 7 % 200)}, pareja[2] = {255, (uint8_t)(30 + k * 13 % 200)};
+        if (!puesto && n >= tam / 2) {
+            anadir(&d, &(uint8_t){(uint8_t)(lm - 1)}, 1);
+            anadir(&d, medio, (size_t)lm);
+            n += lm;
+            puesto = true;
+        } else if (parejas && (k & 1) && tam - n > 1) {
+            anadir(&d, pareja, 2);
+            n += 2;
+        } else {
+            anadir(&d, suelto, 2);
+            n++;
+        }
+    }
+    anadir(&d, "\x80", 1);
+    if (delante) {
+        poner(&t, "q 9 0 0 9 90 90 cm BI /W %d /H %d /BPC 8 /CS /G /F /RL ID ", delante, delante);
+        for (int n = delante * delante; n > 0; n--) anadir(&t, "\0\x99", 2);
+        poner(&t, "\x80\nEI Q ");
+    }
+    poner(&t, "q 100 0 0 100 0 0 cm BI /W %d /H %d /BPC 8 /CS /G /F /RL ", lado, lado);
+    if (con_largo) poner(&t, "/L %d ", (int)d.n);
+    poner(&t, "ID ");
+    anadir(&t, d.b, d.n);
+    poner(&t, "\nEI Q 0 0 1 rg 0 0 30 30 re f");
+    free(d.b);
+    return t;
+}
+
+/* Lo que se cuenta como mirado en vano no puede dejar sin leer una imagen buena. */
+static void buenas_de_tramos_cortos(void) {
+    static const int lados[] = {60, 90, 200, 300, 60}, delante[] = {0, 0, 0, 0, 700}; /* los datos de 700 x 700 no se ven enteros */
+    for (int i = 0; i < 10; i++) {
+        static uint8_t px[2][LADO * LADO * 4];
+        for (int k = 0; k < 2; k++) {
+            pdf p = con_contenido(tramos_cortos(lados[i / 2], i & 1, k == 1, delante[i / 2]));
+            bp_doc *d = pdf_abrir(&p);
+            dibujar(d, 0, LADO, LADO, 1, px[k]);
+            bp_close(d);
+            pdf_liberar(&p);
+        }
+        const uint8_t *const c = px[0] + ((LADO - 5) * LADO + 5) * 4;
+        COMPROBAR(c[2] == 255 && c[0] == 0 && memcmp(px[0], px[1], sizeof(px[0])) == 0, "RunLength de %d x %d%s%s: cortada en un EI de sus datos",
+                  lados[i / 2], lados[i / 2], i & 1 ? " con parejas" : "", delante[i / 2] ? ", detrás de una grande" : "");
+    }
 }
 
 int main(void) {
@@ -130,6 +195,7 @@ int main(void) {
         {"/L larga, ASCII85", DOS "/F /A85 ID s8W-!EI(!!5sdq,~>\n" LUEGO, DOS "/L 40 /F /A85 ID s8W-!EI(!!5sdq,~>\n" LUEGO, 100, 0},
     };
     pares_correr("imagen_linea", "", NULL, 0, pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    buenas_de_tramos_cortos();
     sin_mirar_de_mas();
     return fallos != 0;
 }

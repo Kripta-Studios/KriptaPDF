@@ -472,6 +472,7 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
     double num6[6] = {0.0};
     int nq = 0;
     const bp_rs_marco *const fuera = m->fuera;
+    bp_inl_saldo saldo_inl = {0, 0, 0};
     bp_vt_recortes *rec = d && imagenes && !m->hay ? bp_vt_rec_abrir(fuera, caja, fm, hondo) : NULL;
     for (size_t i = 0; d && i < n && nq < BP_VT_ESTADOS && !(m->hay && !apuntar);) {
         const size_t i0 = i;
@@ -522,7 +523,7 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
             } else if (l == 2 && memcmp(d + i0, "BI", 2) == 0) {
                 m->hay = m->hay || (imagenes && bp_ib_oblicua(c));
                 const uint8_t *p = d + i;
-                bp_saltar_imagen_linea(m->doc, m->arena, res, &p, d + n);
+                bp_saltar_imagen_linea(m->doc, m->arena, res, &saldo_inl, &p, d + n);
                 i = (size_t)(p - d);
             } else if (l == 2 && memcmp(d + i0, "sh", 2) == 0) {
                 m->hay = m->hay || (rec && bp_vt_rec_sombreado(rec));

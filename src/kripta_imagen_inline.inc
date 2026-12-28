@@ -8,7 +8,7 @@
  *   2. Un espacio en blanco tras ID (CR LF cuenta como uno).
  *   3. Datos: si el diccionario da /L (o /Length) o, sin filtros, el tamaño se calcula de W, H, BPC y los
  *      componentes, se leen esos bytes y se comprueba que siga EI; si no, se busca EI tras un blanco o tras el
- *      fin de los datos (bp_inl_buscar_ei), fuera de los bytes que el filtro da por datos (bp_inl_seguros), seguido de blanco,
+ *      fin de los datos (bp_inl_buscar_ei), fuera de los bytes que el filtro da por datos (bp_inl_encajan), seguido de blanco,
  *      delimitador o fin, y de algo que parezca contenido (no binario). Tope BP_INL_DATOS_MAX.
  *   4. Claves y nombres abreviados (tabla 93: BPC CS D DP F H IM I W L; G RGB CMYK I AHx A85 LZW Fl RL CCF DCT)
  *      a los nombres de un XObject imagen; un /CS con nombre que no sea de dispositivo se busca en
@@ -24,6 +24,7 @@ typedef struct bp_inl_rd {
     const uint8_t **pp;
     const uint8_t **pend;
     bp_content_reader *cr;
+    bp_inl_saldo *saldo;
 } bp_inl_rd;
 
 static inline int bp_inl_peek(bp_inl_rd *r) {
@@ -228,8 +229,18 @@ static bool bp_inl_hay_ei(const uint8_t *p, const uint8_t *end) {
     return end - p >= 2 && p[0] == 'E' && p[1] == 'I' && (end - p == 2 || bp_inl_blanco(p[2]) || bp_inl_delim(p[2]));
 }
 
-/* Tramos que se miran sin saber si servirán: si no encajan ha sido en vano, y la imagen siguiente puede volver a pasar por los mismos. */
+/* Tramos que se miran sin saber si servirán. Si no encajan ha sido en vano, y la imagen siguiente puede volver a pasar por los mismos: por eso
+ * lo mirado en vano se cuenta entre todas las imágenes de un contenido, que se lee siempre en orden desde el principio (bp_inl_saldo). */
 #define BP_INL_TRAMOS 512u
+#define BP_INL_POR_IMAGEN 64u
+
+/* Los tramos que aún se pueden mirar con ve bytes delante: todos los que caben, que ocupan dos o más, y unos pocos más por cada imagen. */
+static size_t bp_inl_puede(bp_inl_saldo *s, size_t ve) {
+    const size_t da = 4u * BP_INL_TRAMOS + ve / 2u;
+    if (da > s->da) s->da = da;
+    const size_t hay = s->da + BP_INL_POR_IMAGEN * s->imagenes;
+    return hay > s->vano ? hay - s->vano : 0;
+}
 
 /* Hasta el primer EI que podría acabar unos datos RunLength: buscándolo no se acaba antes. */
 static size_t bp_inl_primer_ei(const uint8_t *de, const uint8_t *end) {
@@ -243,17 +254,25 @@ static const uint8_t *bp_inl_vista(const bp_inl_rd *r) {
     return (size_t)(*r->pend - *r->pp) > BP_INL_VENTANA ? *r->pp + BP_INL_VENTANA : *r->pend;
 }
 
+/* Los tramos mirados, y dónde empieza el último. */
+typedef struct bp_inl_mirado {
+    size_t tramos, hasta;
+} bp_inl_mirado;
+
 /* Bytes que son datos seguro, aunque lleven dentro un EI, porque el filtro dice cuánto ocupan sus tramos y todos encajan; 0 si no se sabe o no
  * encajan (cortados, por ejemplo): entonces se busca EI sin contar con ellos. RunLengthDecode (7.4.5): dan como mucho los tam bytes de la
  * imagen y detrás va EI. FlateDecode: bloques guardados sin comprimir (RFC 1951, 3.2.4), la suma de comprobación, que puede faltar, y EI. DCTDecode: los
- * segmentos de antes de la primera pasada. */
-static size_t bp_inl_seguros(bp_inl_rd *r, bp_inl_fin fin, size_t tam) {
+ * segmentos de antes de la primera pasada. En *m, lo que se ha mirado. */
+static size_t bp_inl_encajan(bp_inl_rd *r, bp_inl_fin fin, size_t tam, bp_inl_mirado *m) {
     if (fin == BP_INL_RL && tam > 0) {
         bp_inl_asegurar(r, tam > BP_INL_VENTANA ? BP_INL_VENTANA : 2u * tam + 256u);
         const uint8_t *const de = *r->pp, *const end = bp_inl_vista(r);
-        size_t sale = 0, tramos = 0, tope = 4u * BP_INL_TRAMOS;
+        const size_t ve = (size_t)(end - de), puede = bp_inl_puede(r->saldo, ve < 2u * tam + 256u ? ve : 2u * tam + 256u);
+        size_t sale = 0, tope = 4u * BP_INL_TRAMOS;
         for (const uint8_t *p = de; p < end;) {
-            if (++tramos > tope) { /* más, en proporción a lo que ocupa como poco si no encajan */
+            m->hasta = (size_t)(p - de);
+            if (m->tramos >= puede) return 0;
+            if (++m->tramos > tope) { /* más, en proporción a lo que ocupa como poco si no encajan */
                 if (tope > 4u * BP_INL_TRAMOS) return 0;
                 tope += 16u * bp_inl_primer_ei(de, end) + 1u;
             }
@@ -272,8 +291,9 @@ static size_t bp_inl_seguros(bp_inl_rd *r, bp_inl_fin fin, size_t tam) {
         bp_inl_asegurar(r, BP_INL_VENTANA);
         de = *r->pp;
         const uint8_t *const end = bp_inl_vista(r);
-        unsigned tramos = 0;
-        for (const uint8_t *p = de + 2; end - p >= 5 && !(*p & 6) && tramos < BP_INL_TRAMOS; tramos++) {
+        const size_t puede = bp_inl_puede(r->saldo, 0);
+        for (const uint8_t *p = de + 2; end - p >= 5 && !(*p & 6) && m->tramos < BP_INL_TRAMOS && m->tramos < puede; ++m->tramos) {
+            m->hasta = (size_t)(p - de);
             const size_t n = (size_t)p[1] | (size_t)p[2] << 8, no = (size_t)p[3] | (size_t)p[4] << 8;
             const bool ultimo = *p & 1;
             if ((n ^ no) != 0xFFFFu || (size_t)(end - p) < n + 7) return 0;
@@ -285,8 +305,9 @@ static size_t bp_inl_seguros(bp_inl_rd *r, bp_inl_fin fin, size_t tam) {
         if (*r->pend - *r->pp < 2 || (*r->pp)[0] != 0xFF || (*r->pp)[1] != 0xD8) return 0;
         bp_inl_asegurar(r, BP_INL_VENTANA);
         const uint8_t *const de = *r->pp, *const end = bp_inl_vista(r);
-        unsigned tramos = 0;
-        for (const uint8_t *p = de + 2; end - p >= 4 && p[0] == 0xFF && tramos < BP_INL_TRAMOS; tramos++) {
+        const size_t puede = bp_inl_puede(r->saldo, 0);
+        for (const uint8_t *p = de + 2; end - p >= 4 && p[0] == 0xFF && m->tramos < BP_INL_TRAMOS && m->tramos < puede; ++m->tramos) {
+            m->hasta = (size_t)(p - de);
             if (p[1] == 0xFF) { /* relleno */
                 p++;
                 continue;
@@ -300,10 +321,16 @@ static size_t bp_inl_seguros(bp_inl_rd *r, bp_inl_fin fin, size_t tam) {
     return 0;
 }
 
-/* Paso 3 sin longitud conocida: copia en *pb hasta EI, y lo consume. Delante de EI va un blanco, pero los datos con filtro
- * saben dónde acaban: detrás de su fin puede ir pegado. En ASCII85, «EI» y los delimitadores también son datos: hasta su
- * fin, solo vale un EI entre blancos. */
-static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
+/* Lo mirado que no ha servido, cuando ya se sabe que la imagen ocupa n bytes: solo lo de más allá, que por lo suyo no se vuelve a pasar. */
+static void bp_inl_en_vano(bp_inl_saldo *s, const bp_inl_mirado *m, size_t n) {
+    const size_t fuera = m->hasta < n ? 0 : m->hasta - n + 1;
+    s->vano += fuera < m->tramos ? fuera : m->tramos;
+}
+
+/* Paso 3 sin longitud conocida: copia en *pb hasta EI, y lo consume; en *pasa suma los bytes por los que pasa, se guarden o no. Delante de
+ * EI va un blanco, pero los datos con filtro saben dónde acaban: detrás de su fin puede ir pegado. En ASCII85, «EI» y los delimitadores
+ * también son datos: hasta su fin, solo vale un EI entre blancos. */
+static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin, size_t *pasa) {
     int prev = -1, antes = -1;
     bool acabado = false; /* ya ha salido «~>», o «>» */
     for (;;) {
@@ -325,12 +352,14 @@ static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
         if (n > 0) {
             bp_inl_poner(pb, *r->pp, n);
             *r->pp += n;
+            *pasa += n;
             antes = n > 1 ? (*r->pp)[-2] : prev;
             prev = (*r->pp)[-1];
             continue;
         }
         if (*r->pp >= *r->pend) return false;
         const int c = *(*r->pp)++;
+        ++*pasa;
         const uint8_t *const p = *r->pp;
         const size_t hay = (size_t)(*r->pend - p);
         if (c == '>' && (fin == BP_INL_HEX || (fin == BP_INL_A85 && prev == '~'))) acabado = true;
@@ -373,7 +402,8 @@ static bool bp_inl_leer_n(bp_inl_rd *r, bp_inl_buf *pb, size_t n) {
         }
     }
     bp_inl_buf sobra = {NULL, 0, 0, BP_INL_DATOS_MAX, false};
-    bool ok = bp_inl_buscar_ei(r, &sobra, BP_INL_CRUDO);
+    size_t pasa = 0;
+    bool ok = bp_inl_buscar_ei(r, &sobra, BP_INL_CRUDO, &pasa);
     free(sobra.d);
     return ok;
 }
@@ -627,6 +657,7 @@ static bool bp_inl_leer(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp
     }
     free(db.d);
     size_t n = 0;
+    bp_inl_mirado m = {0, 0};
     bp_inl_fin fin = BP_INL_CRUDO;
     if (dict) {
         const int64_t l = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Length"), -1);
@@ -636,20 +667,27 @@ static bool bp_inl_leer(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp
             const bp_val *f = bp_dict_get_resolved(doc, arena, dict, "Filter");
             const int filtros = !f ? 0 : f->type == BP_VAL_ARRAY ? f->u.arr.len : 1;
             fin = bp_inl_fin_de(doc, arena, dict);
-            if (filtros == 0) n = bp_inl_tam_crudo(doc, arena, dict);
-            else n = bp_inl_seguros(r, fin, filtros == 1 && fin == BP_INL_RL ? bp_inl_tam_crudo(doc, arena, dict) : 0);
+            if (filtros == 0) {
+                n = bp_inl_tam_crudo(doc, arena, dict);
+            } else {
+                r->saldo->imagenes++;
+                n = bp_inl_encajan(r, fin, filtros == 1 && fin == BP_INL_RL ? bp_inl_tam_crudo(doc, arena, dict) : 0, &m);
+            }
         }
     }
     *sale = dict;
     if (n > 0 && fin != BP_INL_DCT) return bp_inl_leer_n(r, pb, n);
     bp_inl_poner(pb, *r->pp, n);
     *pp += n;
-    return bp_inl_buscar_ei(r, pb, fin);
+    size_t pasa = 0;
+    const bool acaba = bp_inl_buscar_ei(r, pb, fin, &pasa);
+    if (n == 0) bp_inl_en_vano(r->saldo, &m, pasa);
+    return acaba;
 }
 
 /* Pasa *pp, que está justo tras BI, a detrás de su EI. */
-static void bp_saltar_imagen_linea(bp_doc *doc, bp_arena *arena, const bp_val *resources, const uint8_t **pp, const uint8_t *end) {
-    bp_inl_rd r = {pp, &end, NULL};
+static void bp_saltar_imagen_linea(bp_doc *doc, bp_arena *arena, const bp_val *resources, bp_inl_saldo *saldo, const uint8_t **pp, const uint8_t *end) {
+    bp_inl_rd r = {pp, &end, NULL, saldo};
     bp_inl_buf nada = {NULL, 0, 0, 0, false};
     bp_val *dict;
     (void)bp_inl_leer(doc, arena, NULL, resources, &r, &dict, &nada);
@@ -659,8 +697,8 @@ static void bp_saltar_imagen_linea(bp_doc *doc, bp_arena *arena, const bp_val *r
 static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                                const bp_val *resources, const bp_gstate *gs, bp_surface *surf,
                                int num_threads, int depth, bp_mat base_ctm,
-                               const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
-    bp_inl_rd r = {pp, pend, cr};
+                               bp_inl_saldo *saldo, const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
+    bp_inl_rd r = {pp, pend, cr, saldo};
     bp_inl_buf pb = {NULL, 0, 0, BP_INL_DATOS_MAX, false};
     bp_val *dict = NULL;
     const bool ok = bp_inl_leer(doc, arena, rc, resources, &r, &dict, &pb);
