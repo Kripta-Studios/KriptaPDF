@@ -2,7 +2,8 @@
 /* Imágenes en línea (Kripta Studios; ISO 32000-1, 8.9.7). Con una clave entera y abreviada a la vez vale la abreviada, vaya
  * antes o después (ISO 32000-2, 8.9.7). EI puede ir pegado al fin de los datos con filtro, y en ASCII85 un «EI» de los
  * datos no lo es. Lo que va detrás de EI puede llevar bytes que no son texto dentro de cadenas, nombres y comentarios (7.2 y 7.3); un « EI »
- * dentro de lo que el filtro da por datos no los acaba, y con una /L que no llega a EI se busca. */
+ * dentro de lo que el filtro da por datos no los acaba, pero si el filtro
+ * dice ocupar más de lo que hay, sí; y con una /L que no llega a EI se busca. */
 #include "pares.h"
 
 #define DATOS " ID FF0000 00FF00 0000FF 204060>\nEI Q"
@@ -16,6 +17,9 @@
 #define L257 PON "/W 257 /H 1 /BPC 8 /CS /G "
 #define D64 "\xe1 EI Q BT /F1 9 Tf ET q Q n W q Q EI Q 1 0 0 rg 9 9 9 re f q Q z"
 #define D257 D64 D64 D64 D64 "k"
+#define L78 PON "/W 78 /H 1 /BPC 8 /CS /G "
+#define D70 "I q Q 1 0 0 rg 9 9 9 re f q Q q Q q Q q Q q Q q Q q Q q Q q Q q Q q Q " /* 70 es la E */
+#define TAPA " 0 0 1 rg 0 0 100 100 re f"
 #define BIEN PON "/W 2 /H 2 /BPC 8 /CS /RGB /F /AHx" DATOS
 
 int main(void) {
@@ -41,6 +45,12 @@ int main(void) {
         {"otra tras LZW", GRIS "/F /LZW ID \x80\x0b\x60\x50\x22\x0c\x0d\x8f\nEI Q q 9 0 0 9 50 50 cm BI /W 1 /H 1 /IM true /BPC 1 ID \x01\nEI Q" AZUL,
          GRIS "/F /LZW ID \x80\x0b\x60\x50\x22\x0c\x0d\x8f\nEI Q q 9 0 0 9 50 50 cm BI/W 1/H 1/IM true ID \x01\nEI Q" AZUL, 100, 0},
         {"Flate sin comprimir", L257 "ID " D257 "\nEI Q" AZUL, L257 "/F /Fl ID \x78\x01\x01\x01\x01\xfe\xfe" D257 "\xbc\xf1\x3e\xe4\nEI Q" AZUL, 100, 0},
+        {"RunLength cortada", "q Q" TAPA, GRIS "/F /RL ID \x07\xe1\xf0\x91\nEI Q" TAPA, 100, 0},
+        {"RunLength cortada, delante de otra", "q Q" TAPA, GRIS "/F /RL ID \x07\xe1\xf0\x91\nEI Q" TAPA " " GRIS "/F /RL ID \x07\xe1\xf0\x91\nEI Q" TAPA, 100, 0},
+        {"Flate sin comprimir, cortada", "q Q" TAPA, L257 "/F /Fl ID \x78\x01\x01\x01\x01\xfe\xfe\xe1\xf0\x91\nEI Q" TAPA, 100, 0},
+        {"Flate sin comprimir, sin su suma", L257 "ID " D257 "\nEI Q" AZUL, L257 "/F /Fl ID \x78\x01\x01\x01\x01\xfe\xfe" D257 "\nEI Q" AZUL, 100, 0},
+        {"RunLength, tramo de 70 tras un blanco", L78 "ID abcdefg " D70 "\nEI Q" AZUL, L78 "/F /RL ID \x07" "abcdefg E" D70 "\x80\nEI Q" AZUL, 100, 0},
+        {"DCT cortada", "q Q" TAPA, GRIS "/F /DCT ID \xff\xd8\xff\xe0\x01\x90JFIF\nEI Q" TAPA, 100, 0},
         {"/L corta", RESTO("EI Q"), GRIS "/L 4 /F /RL ID \x07\xe1 EI Q\xf0\x91\x80\nEI Q" AZUL, 100, 0},
         {"/L larga", RESTO("EI Q"), GRIS "/L 90 /F /RL ID \x07\xe1 EI Q\xf0\x91\x80\nEI Q" AZUL, 100, 0},
         {"/L corta, hexadecimal", DOS "/F /AHx ID FF000000FF000000FF204060>\n" LUEGO, DOS "/L 9 /F /AHx ID FF000000FF000000FF204060>\n" LUEGO, 100, 0},

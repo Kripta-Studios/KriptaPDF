@@ -8,7 +8,7 @@
  *   2. Un espacio en blanco tras ID (CR LF cuenta como uno).
  *   3. Datos: si el diccionario da /L (o /Length) o, sin filtros, el tamaño se calcula de W, H, BPC y los
  *      componentes, se leen esos bytes y se comprueba que siga EI; si no, se busca EI tras un blanco o tras el
- *      fin de los datos (bp_inl_buscar_ei), fuera de los tramos que el filtro da por datos (bp_inl_medir), seguido de blanco,
+ *      fin de los datos (bp_inl_buscar_ei), fuera de los bytes que el filtro da por datos (bp_inl_seguros), seguido de blanco,
  *      delimitador o fin, y de algo que parezca contenido (no binario). Tope BP_INL_DATOS_MAX.
  *   4. Claves y nombres abreviados (tabla 93: BPC CS D DP F H IM I W L; G RGB CMYK I AHx A85 LZW Fl RL CCF DCT)
  *      a los nombres de un XObject imagen; un /CS con nombre que no sea de dispositivo se busca en
@@ -209,53 +209,74 @@ static bp_inl_fin bp_inl_fin_de(bp_doc *doc, bp_arena *arena, const bp_val *d) {
     return BP_INL_CRUDO;
 }
 
-/* Los tramos que el filtro da por datos, según se leen: un EI de dentro no acaba la imagen. */
-typedef struct bp_inl_tramos {
-    bp_inl_fin fin;
-    int paso;         /* bytes leídos de la cabecera del tramo; -1: ya no se sabe */
-    size_t salta;     /* bytes seguros que faltan */
-    unsigned v;       /* los de la cabecera */
-    bool ultimo, acabado; /* acabado: el filtro ha dicho su fin */
-} bp_inl_tramos;
+/* Deja n bytes o más por delante, si los hay: hasta medio búfer del lector, para que no lo mueva por cada imagen. */
+#define BP_INL_VENTANA (BP_CR_BUF_SIZE / 2u)
+static void bp_inl_asegurar(bp_inl_rd *r, size_t n) {
+    if (n > BP_INL_VENTANA) n = BP_INL_VENTANA;
+    size_t hay = (size_t)(*r->pend - *r->pp);
+    while (hay < n && r->cr && !r->cr->eof) {
+        const size_t habia = hay;
+        bp_cr_refill(r->cr, r->pp, r->pend);
+        if ((hay = (size_t)(*r->pend - *r->pp)) <= habia) break;
+    }
+}
 
-/* Entra c, que no está en un tramo. RunLengthDecode: cada tramo dice cuánto ocupa (7.4.5). DCTDecode: los segmentos de antes de
- * la primera pasada. FlateDecode: los bloques guardados sin comprimir (RFC 1951, 3.2.4), que pueden llevar texto; a partir de uno
- * comprimido no se sigue. */
-static void bp_inl_medir(bp_inl_tramos *t, int c) {
-    if (t->paso < 0 || t->acabado) return;
-    if (t->fin == BP_INL_RL) {
-        if (c == 128) t->acabado = true;
-        else t->salta = c < 128 ? (size_t)c + 1 : 1;
-        return;
-    }
-    const int k = t->paso++;
-    t->v = t->v << 8 | (unsigned)c;
-    if (t->fin == BP_INL_DCT) {
-        if (k == 0 || k == 2) {
-            if (c != 0xFF) t->paso = -1;
-        } else if (k == 1) {
-            if (c != 0xD8) t->paso = -1;
-        } else if (k == 3) {
-            if (c == 0xFF) t->paso = 3; /* relleno */
-            else if (c < 0xC0 || c == 0xDA || (c >= 0xD0 && c <= 0xD9)) t->paso = -1;
-        } else if (k == 5) {
-            const size_t n = t->v & 0xFFFFu;
-            t->paso = n >= 2 ? 2 : -1;
-            if (n > 2) t->salta = n - 2;
+/* ¿Hay en p, tras los blancos que haya, un EI? */
+static bool bp_inl_hay_ei(const uint8_t *p, const uint8_t *end) {
+    for (int k = 0; p < end && bp_inl_blanco(*p); p++)
+        if (++k > 64) return false;
+    return end - p >= 2 && p[0] == 'E' && p[1] == 'I' && (end - p == 2 || bp_inl_blanco(p[2]) || bp_inl_delim(p[2]));
+}
+
+/* Bytes que son datos seguro, aunque lleven dentro un EI, porque el filtro dice cuánto ocupan sus tramos y todos encajan; 0 si no se sabe o no
+ * encajan (cortados, por ejemplo): entonces se busca EI sin contar con ellos. RunLengthDecode (7.4.5): dan como mucho los tam bytes de la
+ * imagen y detrás va EI. FlateDecode: bloques guardados sin comprimir (RFC 1951, 3.2.4), la suma de comprobación, que puede faltar, y EI. DCTDecode: los
+ * segmentos de antes de la primera pasada. */
+static size_t bp_inl_seguros(bp_inl_rd *r, bp_inl_fin fin, size_t tam) {
+    if (fin == BP_INL_RL && tam > 0) {
+        bp_inl_asegurar(r, tam > BP_INL_VENTANA ? BP_INL_VENTANA : 2u * tam + 256u);
+        const uint8_t *const de = *r->pp, *const end = *r->pend;
+        size_t sale = 0;
+        for (const uint8_t *p = de; p < end;) {
+            const int c = *p;
+            if (c == 128 && bp_inl_hay_ei(p + 1, end)) return (size_t)(p + 1 - de);
+            if (sale == tam && bp_inl_hay_ei(p, end)) return (size_t)(p - de); /* sin su fin */
+            const size_t ocupa = c < 128 ? (size_t)c + 2 : 2;
+            sale += c < 128 ? (size_t)c + 1 : 257u - (size_t)c;
+            if (c == 128 || sale > tam || (size_t)(end - p) < ocupa) return 0;
+            p += ocupa;
         }
-        return;
+    } else if (fin == BP_INL_FLATE) {
+        bp_inl_asegurar(r, 8);
+        const uint8_t *de = *r->pp;
+        if (*r->pend - de < 8 || (de[0] & 0x0F) != 8 || (de[0] * 256 + de[1]) % 31 != 0 || (de[1] & 0x20) || (de[2] & 6)) return 0;
+        bp_inl_asegurar(r, BP_INL_VENTANA);
+        de = *r->pp;
+        const uint8_t *const end = *r->pend;
+        for (const uint8_t *p = de + 2; end - p >= 5 && !(*p & 6);) {
+            const size_t n = (size_t)p[1] | (size_t)p[2] << 8, no = (size_t)p[3] | (size_t)p[4] << 8;
+            const bool ultimo = *p & 1;
+            if ((n ^ no) != 0xFFFFu || (size_t)(end - p) < n + 7) return 0;
+            p += n + 5;
+            if (ultimo) return end - p > 4 && bp_inl_hay_ei(p + 4, end) ? (size_t)(p + 4 - de) : bp_inl_hay_ei(p, end) ? (size_t)(p - de) : 0;
+        }
+    } else if (fin == BP_INL_DCT) {
+        bp_inl_asegurar(r, 2);
+        if (*r->pend - *r->pp < 2 || (*r->pp)[0] != 0xFF || (*r->pp)[1] != 0xD8) return 0;
+        bp_inl_asegurar(r, BP_INL_VENTANA);
+        const uint8_t *const de = *r->pp, *const end = *r->pend;
+        for (const uint8_t *p = de + 2; end - p >= 4 && p[0] == 0xFF;) {
+            if (p[1] == 0xFF) { /* relleno */
+                p++;
+                continue;
+            }
+            if (p[1] == 0xDA) return (size_t)(p - de);
+            const size_t n = (size_t)p[2] << 8 | p[3];
+            if (p[1] < 0xC0 || (p[1] >= 0xD0 && p[1] <= 0xD9) || n < 2 || (size_t)(end - p) < n + 2) return 0;
+            p += n + 2;
+        }
     }
-    if (k == 1) { /* la cabecera de zlib (RFC 1950) */
-        if ((t->v & 0x0F00u) != 0x0800u || (t->v & 0xFFFFu) % 31u != 0 || (c & 0x20)) t->paso = -1;
-    } else if (k == 2) {
-        if (c & 6) t->paso = -1;
-        t->ultimo = c & 1;
-    } else if (k == 6) {
-        const unsigned n = (t->v >> 24 & 0xFFu) | (t->v >> 8 & 0xFF00u), no = (t->v >> 8 & 0xFFu) | (t->v << 8 & 0xFF00u);
-        t->paso = n == (~no & 0xFFFFu) ? 2 : -1;
-        if (t->paso > 0) t->salta = n;
-        t->acabado = t->paso > 0 && n == 0 && t->ultimo; /* detrás, la suma de comprobación */
-    }
+    return 0;
 }
 
 /* Paso 3 sin longitud conocida: copia en *pb hasta EI, y lo consume. Delante de EI va un blanco, pero los datos con filtro
@@ -264,29 +285,21 @@ static void bp_inl_medir(bp_inl_tramos *t, int c) {
 static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
     int prev = -1, antes = -1;
     bool acabado = false; /* ya ha salido «~>», o «>» */
-    bp_inl_tramos t = {.fin = fin, .paso = fin == BP_INL_RL || fin == BP_INL_DCT || fin == BP_INL_FLATE ? 0 : -1};
     for (;;) {
+        bp_inl_asegurar(r, 40); /* lo que se mira por delante */
         size_t n = (size_t)(*r->pend - *r->pp);
-        while (n < 40 && r->cr && !r->cr->eof) { /* lo que se mira por delante */
-            const size_t habia = n;
-            bp_cr_refill(r->cr, r->pp, r->pend);
-            if ((n = (size_t)(*r->pend - *r->pp)) == habia) break;
-        }
-        /* De una vez, lo que queda del tramo o lo que hay hasta la E siguiente (o el «>», si acaba en él). */
-        if (t.salta > 0) {
-            if (n > t.salta) n = t.salta;
-            t.salta -= n;
-            t.acabado = t.salta == 0 && t.ultimo;
-        } else if (fin == BP_INL_HEX || fin == BP_INL_A85) {
+        /* De una vez, lo que hay hasta la E siguiente (o el «>», si acaba en él). */
+        if (fin == BP_INL_HEX || fin == BP_INL_A85) {
             const uint8_t *const p = *r->pp;
             size_t k = 0;
             while (k < n && p[k] != 'E' && p[k] != '>') k++;
             n = k;
-        } else if (t.paso < 0 || t.acabado) {
-            const uint8_t *const e = n > 0 ? (const uint8_t *)memchr(*r->pp, 'E', n) : NULL;
-            if (e) n = (size_t)(e - *r->pp);
         } else {
-            n = 0;
+            const uint8_t *const p = *r->pp, *const end = p + n, *e = p;
+            /* las que a la vista está que no acaban nada: sin I, sin blanco ni delimitador, o con un byte que no es texto detrás del blanco */
+            while (e < end && (e = (const uint8_t *)memchr(e, 'E', (size_t)(end - e))) != NULL && end - e > 3 &&
+                   (e[1] != 'I' || !(bp_inl_blanco(e[2]) || bp_inl_delim(e[2])) || (bp_inl_blanco(e[2]) && !bp_inl_texto(e[3])))) e++;
+            if (e) n = (size_t)(e - p);
         }
         if (n > 0) {
             bp_inl_poner(pb, *r->pp, n);
@@ -299,12 +312,6 @@ static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
         const int c = *(*r->pp)++;
         const uint8_t *const p = *r->pp;
         const size_t hay = (size_t)(*r->pend - p);
-        /* A una RunLengthDecode le puede faltar el fin: el blanco de delante de EI no es la cabecera de un tramo. */
-        const bool falta = fin == BP_INL_RL && bp_inl_blanco(c) && hay >= 2 && p[0] == 'E' && p[1] == 'I' &&
-                           (hay == 2 || bp_inl_blanco(p[2]));
-        if (falta) t.paso = -1;
-        const bool ya = t.acabado || acabado;
-        if (t.paso >= 0) bp_inl_medir(&t, c);
         if (c == '>' && (fin == BP_INL_HEX || (fin == BP_INL_A85 && prev == '~'))) acabado = true;
         const bool blanco = prev < 0 || bp_inl_blanco(prev);
         const bool binario = fin == BP_INL_COMPRIMIDO || fin == BP_INL_FLATE || (fin == BP_INL_RL && prev == 128) ||
@@ -313,7 +320,7 @@ static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
             hay > 0 && p[0] == 'I') {
             const int d = hay > 1 ? p[1] : -1;
             const bool entre_blancos = fin == BP_INL_A85 ? !acabado : !blanco && binario;
-            if (d < 0 || ((bp_inl_blanco(d) || (bp_inl_delim(d) && !entre_blancos)) && (ya || bp_inl_sigue_contenido(p + 1, *r->pend)))) {
+            if (d < 0 || ((bp_inl_blanco(d) || (bp_inl_delim(d) && !entre_blancos)) && (acabado || bp_inl_sigue_contenido(p + 1, *r->pend)))) {
                 (*r->pp)++;
                 if (pb->n > 0 && prev >= 0 && blanco) pb->n--; /* el blanco antes de EI */
                 return true;
@@ -480,10 +487,8 @@ static bp_val *bp_inl_canon(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, cons
     return d;
 }
 
-/* Bytes de una imagen sin filtros según su diccionario, o 0 si no se puede saber (o pasa del tope). */
+/* Bytes de una imagen, ya sin filtros, según su diccionario, o 0 si no se puede saber (o pasa del tope). */
 static size_t bp_inl_tam_crudo(bp_doc *doc, bp_arena *arena, const bp_val *d) {
-    bp_val *f = bp_dict_get_resolved(doc, arena, d, "Filter");
-    if (f && !(f->type == BP_VAL_ARRAY && f->u.arr.len == 0)) return 0;
     int64_t w = bp_val_int(bp_dict_get_resolved(doc, arena, d, "Width"), 0);
     int64_t h = bp_val_int(bp_dict_get_resolved(doc, arena, d, "Height"), 0);
     if (w <= 0 || h <= 0 || w > BP_IMG_MAX_LADO || h > BP_IMG_MAX_LADO) return 0;
@@ -562,7 +567,8 @@ static bool bp_inl_pintar(const bp_gstate *gs, const bp_surface *surf) {
 }
 
 /* ¿Sigue EI, tras los blancos que haya, a los n bytes siguientes? Si no se tienen todos, o son muchos blancos, se supone que sí. */
-static bool bp_inl_llega(const bp_inl_rd *r, size_t n) {
+static bool bp_inl_llega(bp_inl_rd *r, size_t n) {
+    bp_inl_asegurar(r, n + 66);
     const uint8_t *p = *r->pp, *const end = *r->pend;
     if ((size_t)(end - p) < n) return r->cr && !r->cr->eof;
     p += n;
@@ -600,13 +606,24 @@ static bool bp_inl_leer(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp
     }
     free(db.d);
     size_t n = 0;
+    bp_inl_fin fin = BP_INL_CRUDO;
     if (dict) {
-        int64_t l = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Length"), -1);
-        if (l > 0 && (uint64_t)l <= BP_INL_DATOS_MAX && bp_inl_llega(r, (size_t)l)) n = (size_t)l;
-        else n = bp_inl_tam_crudo(doc, arena, dict);
+        const int64_t l = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Length"), -1);
+        if (l > 0 && (uint64_t)l <= BP_INL_DATOS_MAX && bp_inl_llega(r, (size_t)l)) {
+            n = (size_t)l;
+        } else {
+            const bp_val *f = bp_dict_get_resolved(doc, arena, dict, "Filter");
+            const int filtros = !f ? 0 : f->type == BP_VAL_ARRAY ? f->u.arr.len : 1;
+            fin = bp_inl_fin_de(doc, arena, dict);
+            if (filtros == 0) n = bp_inl_tam_crudo(doc, arena, dict);
+            else n = bp_inl_seguros(r, fin, filtros == 1 && fin == BP_INL_RL ? bp_inl_tam_crudo(doc, arena, dict) : 0);
+        }
     }
     *sale = dict;
-    return n > 0 ? bp_inl_leer_n(r, pb, n) : bp_inl_buscar_ei(r, pb, bp_inl_fin_de(doc, arena, dict));
+    if (n > 0 && fin != BP_INL_DCT) return bp_inl_leer_n(r, pb, n);
+    bp_inl_poner(pb, *r->pp, n);
+    *pp += n;
+    return bp_inl_buscar_ei(r, pb, fin);
 }
 
 /* Pasa *pp, que está justo tras BI, a detrás de su EI. */
