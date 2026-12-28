@@ -2682,6 +2682,9 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
     return true;
 }
 
+/* Lo que cuesta leer una sección aunque esté casi vacía: sus búferes y empezar a descomprimirla. */
+#define BP_XREF_SECCION ((uint64_t)32 << 10)
+
 static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
@@ -2715,11 +2718,16 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
 
     /* Una sección por actualización, y puede haber cientos (7.5.6). Los ciclos se ven sin apuntar por dónde se pasó
      * (Brent): se guarda una posición, cada vez al doble de distancia, y se para al volver a ella; releer una sección no
-     * cambia nada. Más allá de 128 secciones, el trabajo tiene un tope: las de un archivo hostil pueden compartir bytes. */
+     * cambia nada. Más allá de 128 secciones, el trabajo tiene un tope: las de un archivo hostil pueden compartir bytes, o ser
+     * decenas de miles sin nada. Pasado, los objetos se buscan en el fichero, que se recorre una vez (bp_reparar). */
     int64_t marca = -1;
     uint64_t pasos = 0, plazo = 1, secciones = 0;
     while (cur_off >= 0 && (size_t)cur_off < len && cur_off != marca) {
-        if (++secciones > 128 && st.trabajo > ((uint64_t)256 << 20)) break;
+        if (++secciones > 128 && st.trabajo + secciones * BP_XREF_SECCION > ((uint64_t)256 << 20)) {
+            set_err(err_buf, err_cap, "Too many cross-reference sections");
+            ok = false;
+            break;
+        }
         if (++pasos == plazo) {
             marca = cur_off;
             plazo *= 2;
