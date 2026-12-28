@@ -14,6 +14,7 @@
 #include "bp_par_flate.h"
 #include <limits.h>
 #include <float.h>
+#include <sched.h> /* sched_yield: en MinGW, pthread.h no la trae */
 #if defined(__x86_64__)
 #include <immintrin.h>
 #elif defined(__aarch64__)
