@@ -16,7 +16,9 @@ typedef struct {
     uint8_t *clave;
     bp_form_memo memo;
     unsigned de; /* no 0: dibujado como la textura con este memo.id (bp_form_falta.bordes), y vale donde valga ella */
-    int64_t trabajo;
+    int64_t trabajo, smask, smask_tope; /* lo que gastó; de smask, si cupo todo */
+    unsigned usos_smask;
+    int pila[BP_SMASK_NIVELES], n_pila, depth; /* las máscaras de fuera y la profundidad al dibujarla; n_pila -1: no gastó en máscaras */
     size_t bytes;
     unsigned uso;
 } bp_fb_copia;
@@ -26,6 +28,17 @@ static _Thread_local struct {
     unsigned hora;
     bp_fb_copia c[BP_FB_COPIAS];
 } bp_fb;
+
+static bool bp_patron_dentro(void); /* kripta_patron_mosaico.inc */
+/* ¿Se está pintando un mosaico, una letra Type 3 o un knockout? Lo de dentro depende de él: un mosaico no se pinta a sí mismo, y las letras
+ * de dentro de otra tienen un cupo. */
+static bool bp_fb_dentro(void) { return bp_t3_nivel > 0 || bp_ko_dentro || bp_patron_dentro(); }
+
+/* ¿Están las mismas máscaras a medias que al dibujar c, y a la misma profundidad? Las suyas dependen de eso: cuáles se niegan y qué gastan. */
+static bool bp_fb_mismo_sitio(const bp_doc *doc, const bp_fb_copia *c, int depth) {
+    return c->n_pila < 0 || (!__atomic_load_n(&doc->cortado, __ATOMIC_RELAXED) && !bp_fb_dentro() && c->n_pila == bp_smask_n && c->depth == depth &&
+                             memcmp(c->pila, bp_smask_pila, (size_t)bp_smask_n * sizeof(int)) == 0);
+}
 
 static void bp_fb_soltar(bp_doc *doc, bp_fb_copia *c) {
     if (!c->rgba) return;
@@ -49,15 +62,21 @@ static void bp_fb_cerrar(bp_doc *doc) {
 }
 
 /* El guardado que saldría igual ahora, o NULL. Si lo hay, la página queda como si se hubiera dibujado. */
-static bp_fb_copia *bp_fb_buscar(unsigned de, int obj_num, int recursos, int w, int h, float muestras, const double bbox[4], const uint8_t *clave, int n_clave) {
+static bp_fb_copia *bp_fb_buscar(const bp_doc *doc, unsigned de, int obj_num, int recursos, int w, int h, float muestras, const double bbox[4], const uint8_t *clave,
+                                 int n_clave, int depth) {
     for (int i = 0; bp_fb.abierto && i < BP_FB_COPIAS; i++) {
         bp_fb_copia *c = &bp_fb.c[i];
         if (!c->rgba || c->de != de || c->obj_num != obj_num || c->recursos != recursos || c->w != w || c->h != h || c->muestras != muestras ||
             c->contexto != bp_form_contexto() || memcmp(c->bbox, bbox, sizeof(c->bbox)) != 0 || c->n_clave != n_clave ||
-            (n_clave > 0 && memcmp(c->clave, clave, (size_t)n_clave) != 0) || (!de && !bp_memo_cumple(&c->memo))) continue;
+            (n_clave > 0 && memcmp(c->clave, clave, (size_t)n_clave) != 0) || (!de && !bp_memo_cumple(&c->memo)) || !bp_fb_mismo_sitio(doc, c, depth) ||
+            (c->smask > 0 && bp_cupo.smask + c->smask > bp_cupo.smask_tope)) continue;
         if (!de) {
             bp_memo_otra_vez(&c->memo);
             bp_cupo.trabajo += c->trabajo;
+            bp_cupo.smask += c->smask;
+            bp_cupo.smask_tope += c->smask_tope;
+            bp_cupo.usos += c->usos_smask;
+            bp_smask_usos += c->usos_smask;
         }
         c->uso = ++bp_fb.hora;
         return c;
@@ -69,11 +88,14 @@ static bp_fb_copia *bp_fb_buscar(unsigned de, int obj_num, int recursos, int w, 
  * quien llama. trabajo: el bp_cupo.trabajo de antes. */
 static bp_fb_copia *bp_fb_guardar(bp_doc *doc, unsigned de, int obj_num, int recursos, int w, int h, float muestras, const double bbox[4], const uint8_t *clave,
                                   int n_clave, bp_form_antes antes, const bp_form_cuenta *cuenta, int64_t trabajo, float *rgba,
-                                  bp_rs_memoria *bordes) {
+                                  bp_rs_memoria *bordes, int depth) {
     const bp_form_gasto a = cuenta->gasto, b = bp_form_cuenta_abrir().gasto;
+    const unsigned usos_smask = bp_smask_usos - antes.usos_smask;
+    const bool mascaras = usos_smask != 0 || a.smask != b.smask || a.smask_tope != b.smask_tope;
+    if (mascaras && (de || bp_fb_dentro() || __atomic_load_n(&doc->cortado, __ATOMIC_RELAXED) || bp_smask_texturas != antes.texturas || bp_pagina_a_medias())) return NULL;
     if (!bp_fb.abierto || recursos == BP_FORM_AJENOS || bordes->fuera != 0 || bp_rt_gasto(antes.rt) != 0 || bp_dec_a_medias(doc) ||
-        bp_cupo.usos - antes.usos != bp_memo.usos - antes.usos_memo || a.grupos != b.grupos || a.heredados != b.heredados ||
-        a.smask != b.smask || a.smask_tope != b.smask_tope || a.inl != b.inl || a.patrones != b.patrones || a.guiones != b.guiones ||
+        bp_cupo.usos - antes.usos != bp_memo.usos - antes.usos_memo + usos_smask || a.grupos != b.grupos || a.heredados != b.heredados ||
+        a.inl != b.inl || a.patrones != b.patrones || a.guiones != b.guiones ||
         a.trabajo != b.trabajo) return NULL;
     size_t tope = BP_FB_BYTES;
     if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 8u < tope) tope = doc->mem_budget_bytes / 8u;
@@ -115,7 +137,9 @@ static bp_fb_copia *bp_fb_guardar(bp_doc *doc, unsigned de, int obj_num, int rec
     bordes->lugar = NULL;
     *c = (bp_fb_copia){.rgba = rgba, .bordes = *bordes, .obj_num = obj_num, .recursos = recursos, .w = w, .h = h, .n_clave = n_clave,
                        .contexto = bp_form_contexto(), .alto = bp_form_alto + 1, .muestras = muestras, .clave = copia, .memo = memo, .de = de,
-                       .trabajo = bp_cupo.trabajo - trabajo, .bytes = bytes, .uso = ++bp_fb.hora};
+                       .trabajo = bp_cupo.trabajo - trabajo, .smask = b.smask - a.smask, .smask_tope = b.smask_tope - a.smask_tope,
+                       .usos_smask = usos_smask, .n_pila = mascaras ? bp_smask_n : -1, .depth = depth, .bytes = bytes, .uso = ++bp_fb.hora};
     memcpy(c->bbox, bbox, sizeof(c->bbox));
+    memcpy(c->pila, bp_smask_pila, sizeof(c->pila));
     return c;
 }

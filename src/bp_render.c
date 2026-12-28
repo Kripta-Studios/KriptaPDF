@@ -934,11 +934,21 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
  * los siguientes, se dibujan sin sobremuestrear. */
 #define BP_FORM_SOBRE_PAGINA (128.0 * 1024.0 * 1024.0)
 
+/* Las máscaras suaves que se están calculando, unas dentro de otras (bp_render_smask_lum). */
+#define BP_SMASK_NIVELES 8
+static __thread int bp_smask_pila[BP_SMASK_NIVELES];
+static __thread int bp_smask_n;
+/* Para kripta_formulario_bordes.inc: de bp_cupo.usos, los de máscaras de dentro de otras; y cuántas
+ * texturas que se quedan en la caché han gastado en ellas, que no vuelven a gastar. */
+static _Thread_local unsigned bp_smask_usos, bp_smask_texturas;
+static void bp_cortar(bp_doc *doc) { __atomic_store_n(&doc->cortado, true, __ATOMIC_RELAXED); }
+
 /* La página al empezar a dibujar una textura: bp_cupo.usos, cuántos son de kripta_formulario_memo.inc y de kripta_herencia_cuenta.inc, que
  * se guardan con ella, y bp_rt_cupo.pintura. */
-typedef struct { unsigned usos, usos_memo, usos_her, orden; int64_t rt; } bp_form_antes;
+typedef struct { unsigned usos, usos_memo, usos_her, orden; int64_t rt; unsigned usos_smask, texturas; } bp_form_antes;
 static inline bp_form_antes bp_form_empezar(void) {
-    return (bp_form_antes){bp_cupo.usos, bp_memo.usos, bp_hc.veces, bp_memo_orden(), bp_rt_cupo.pintura};
+    return (bp_form_antes){bp_cupo.usos, bp_memo.usos, bp_hc.veces, bp_memo_orden(), bp_rt_cupo.pintura,
+                           bp_smask_usos, bp_smask_texturas};
 }
 
 static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
@@ -1631,6 +1641,7 @@ static void bp_form_apuntar(bp_doc *doc, const uint8_t *rgba, const bp_form_cuen
         e->gasto = (bp_form_gasto){a->grupos - b->grupos, a->heredados - b->heredados, a->smask - b->smask, a->smask_tope - b->smask_tope,
                                    a->inl - b->inl, a->patrones - b->patrones, a->guiones - b->guiones, a->trabajo - b->trabajo,
                                    a->repetidos - b->repetidos};
+        if (e->gasto.smask != 0 || e->gasto.smask_tope != 0) bp_smask_texturas++;
         const int n = ya.directos > c->directos ? ya.directos - c->directos : 0;
         free(e->directos);
         e->directos = n ? (int *)malloc((size_t)n * sizeof(int)) : NULL;
@@ -1659,6 +1670,7 @@ static void bp_form_pagar(bp_doc *doc, bp_form_cache_entry *e) {
     bp_form_gasto gasto = e->gasto;
     if (e->pagina == 0) gasto.repetidos = 0; /* las repeticiones y los directos, con bp_memo_usar */
     bp_form_gasto_poner(&gasto, true);
+    if (gasto.smask != 0 || gasto.smask_tope != 0) bp_smask_texturas++;
     for (int i = 0; e->pagina != 0 && i < e->n_directos; i++) {
         if (!bp_form_ya_directo(e->directos[i])) bp_form_directos[bp_form_n_directos++] = e->directos[i];
     }
@@ -1842,6 +1854,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     if (!form_stm || form_stm->type != BP_VAL_STREAM) return;
     if (depth >= BP_FORM_NIVELES) {
         bp_form_cortar(doc);
+        bp_cortar(doc);
         return;
     }
     bp_val *fdict = form_stm->u.stream.dict;
@@ -1867,7 +1880,10 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     double edge_w = hypot(form_ctm.a * bw, form_ctm.b * bw);
     double edge_h = hypot(form_ctm.c * bh, form_ctm.d * bh);
     if (edge_w <= 0.0 || edge_h <= 0.0) return;
-    if (depth > 8 && edge_w < 0.05 && edge_h < 0.05) return;
+    if (depth > 8 && edge_w < 0.05 && edge_h < 0.05) {
+        bp_cortar(doc);
+        return;
+    }
 
     /* Exact viewport culling: a Form XObject is clipped to its /BBox per ISO 32000-2,
      * so if its transformed /BBox misses [0, surf->w] x [0, surf->h] it contributes nothing. */
@@ -2234,7 +2250,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
         return;
     }
     if (con_bordes && en_textura && !cached_u8 && !graba && (!falta.id || !falta.repetir || falta.bordes)) {
-        bp_fb_copia *c = bp_fb_buscar(falta.bordes ? falta.id : 0, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
+        bp_fb_copia *c = bp_fb_buscar(doc, falta.bordes ? falta.id : 0, num_cache, recursos, cw, ch, muestras, region, clave, n_clave, depth);
         if (c) {
             if (falta.bordes) bp_memo_usar(&falta.memo);
             bp_form_reponer(NULL, &cuenta, &falta);
@@ -2355,7 +2371,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
             bp_surface *destino = en_lista ? BP_FJ_ABRIR() : surf;
             bp_fb_copia *c = en_textura && !graba && (!ahora || falta.bordes) && allow_cache && num_cache > 0 && cierre.agotada < 0
                                  ? bp_fb_guardar(doc, falta.bordes ? falta.id : 0, num_cache, bp_form_recursos(propios, parent_res), cw, ch,
-                                                 muestras, region, clave, n_clave, antes, &cuenta, trabajo_antes, frgba, &bordes)
+                                                 muestras, region, clave, n_clave, antes, &cuenta, trabajo_antes, frgba, &bordes, depth)
                                  : NULL;
             bp_hc_tirar(&cierre);
             bp_form_reponer(ahora, &cuenta, &falta);
@@ -3019,12 +3035,9 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
  * las anidadas que ya no caben en el tope de la página: BP_SMASK_PAGINAS veces la página (o BP_SMASK_PINTURA_MIN píxeles,
  * si es más) y, por cada máscara que no está dentro de otra, BP_SMASK_SUYAS superficies. Así una página con muchas máscaras
  * que llevan otras pocas dentro las tiene todas, y el tope corta el crecimiento exponencial. */
-#define BP_SMASK_NIVELES 8
 #define BP_SMASK_PAGINAS 64
 #define BP_SMASK_SUYAS 16
 #define BP_SMASK_PINTURA_MIN (1LL << 28)
-static __thread int bp_smask_pila[BP_SMASK_NIVELES];
-static __thread int bp_smask_n;
 
 static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                   const bp_val *smask_dict, const bp_val *parent_res,
@@ -3038,6 +3051,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     for (int i = 0; i < bp_smask_n && cabe && obj > 0; i++) cabe = bp_smask_pila[i] != obj;
     if (g_stm && !cabe) {
         bp_form_cortar(doc);
+        bp_cortar(doc);
         g_stm = NULL;
     }
     const int64_t npx = (int64_t)surf->w * (int64_t)surf->h, coste = npx > 16384 ? npx : 16384;
@@ -3045,7 +3059,11 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         bp_cupo.smask_tope += BP_SMASK_SUYAS * coste;
     } else if (g_stm) {
         bp_cupo.usos++;
-        if ((bp_cupo.smask += coste) > bp_cupo.smask_tope) g_stm = NULL;
+        bp_smask_usos++;
+        if ((bp_cupo.smask += coste) > bp_cupo.smask_tope) {
+            g_stm = NULL;
+            bp_cortar(doc);
+        }
     }
     if (g_stm) bp_smask_pila[bp_smask_n++] = obj;
     /* Los recortes de quien la usa no son del grupo, y puede servir luego sin ellos: sus imágenes giradas, con su borde entero. */
@@ -3105,6 +3123,7 @@ static const float *bp_mascara_suave(bp_doc *doc, bp_arena *arena, bp_func_cache
         m->lista = true;
     } else if (m->de_pagina) {
         bp_cupo.usos++;
+        bp_smask_usos++;
     }
     if (!clip) return m->lum;
     return *propia = bp_form_lum_caja(m->lum, clip, w, h, caja[0], caja[1], caja[2], caja[3], num_threads);
@@ -7577,6 +7596,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= BP_FORM_NIVELES || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) {
         bp_form_cortar(doc);
+        bp_cortar(doc);
         return 0;
     }
     if (!cr && !prog && (!stream_data || stream_len == 0)) return 0;

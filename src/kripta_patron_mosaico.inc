@@ -50,6 +50,7 @@ typedef struct bp_patron_en_curso {
     const struct bp_patron_en_curso *padre;
 } bp_patron_en_curso;
 static _Thread_local const bp_patron_en_curso *bp_patron_pila;
+static bool bp_patron_dentro(void) { return bp_patron_pila != NULL; }
 
 /* Los píxeles de una superficie: de la mesa y de los mosaicos que el lienzo diferido tiene guardados con ella. */
 typedef struct bp_patron_px {
