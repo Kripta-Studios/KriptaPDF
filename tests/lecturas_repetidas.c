@@ -153,6 +153,36 @@ static void en_circulo(void) {
     comprobar_punto(px, LADO, 0, LADO / 2, LADO / 2, color, 1);
 }
 
+/* Una página que solo pone un formulario dos veces, y encima un sello. Las anotaciones se miran cuando ya se sabe que el contenido es corto: con uno
+ * corto y con uno largo, el sello sale con cualquier número de hilos. */
+static void sello_encima(bool largo) {
+    static uint8_t una[LADO * LADO * 4], otra[LADO * LADO * 4];
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> "
+                   "/Annots [<< /Type /Annot /Subtype /Stamp /Rect [50 50 90 90] /AP << /N 6 0 R >> >>] >>");
+    texto t = {0};
+    poner(&t, "q .5 0 0 .5 0 0 cm /F Do Q q .5 0 0 .5 50 50 cm /F Do Q");
+    for (int i = 0; largo && i < 5000; i++) poner(&t, " ");
+    pdf_contenido(&p, t.b);
+    free(t.b);
+    static const char gris[] = ".5 g 0 0 100 100 re f";
+    pdf_flujo(&p, gris, sizeof(gris) - 1, FORMULARIO "/BBox [0 0 100 100]");
+    pdf_flujo(&p, ROJO, sizeof(ROJO) - 1, FORMULARIO "/BBox [0 0 50 50]");
+    pdf_acabar(&p);
+    static const uint8_t rojo[3] = {255, 0, 0}, medio[3] = {128, 128, 128};
+    for (int hilos = 1; hilos <= 8; hilos *= 2) {
+        bp_doc *d = pdf_abrir(&p);
+        uint8_t *const sale = hilos == 1 ? una : otra;
+        dibujar(d, 0, LADO, LADO, hilos, sale);
+        bp_close(d);
+        comprobar_punto(sale, LADO, 0, LADO * 7 / 10, LADO * 7 / 10, rojo, 0);
+        comprobar_punto(sale, LADO, 0, LADO / 5, LADO / 5, medio, 1);
+        COMPROBAR(memcmp(una, sale, sizeof(una)) == 0, "sello sobre un contenido %s: distinto con %d hilos", largo ? "largo" : "corto", hilos);
+    }
+    pdf_liberar(&p);
+}
+
 int main(void) {
     static const caso casos[] = {
         {"/BBox de un formulario", DO, "[0 0 50 50 @]", FORMULARIO "/BBox 5 0 R", ROJO},
@@ -188,5 +218,7 @@ int main(void) {
     mascara_compartida(false);
     mascara_compartida(true);
     en_circulo();
+    sello_encima(false);
+    sello_encima(true);
     return resultado("lecturas_repetidas");
 }

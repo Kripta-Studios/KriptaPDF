@@ -12552,14 +12552,6 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
         return 1;
     }
     bp_form_de_varias = !bp_dict_get(page.page_dict, "Resources");
-    {   /* con apariencias de anotaciones que dibujar, K0 */
-        const bp_val *ar = NULL;
-        size_t al = 0;
-        if (bp_anot_preparar(doc, &arena, &page, &ar, &al)) {
-            bp_arena_free(&arena);
-            return 1;
-        }
-    }
     /* antes de descomprimir nada: flujos de contenido (uno o una matriz de hasta 8) que sumen poco; si no, K0 los
      * descomprimiría dos veces */
     bp_val *cv = bp_dict_get_resolved(doc, &arena, page.page_dict, "Contents");
@@ -12578,6 +12570,14 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     if (!cabe || bruto > 4096u) {
         bp_arena_free(&arena);
         return 1;
+    }
+    {   /* con apariencias de anotaciones que dibujar, K0, que las vuelve a leer: solo si lo de arriba no ha bastado */
+        const bp_val *ar = NULL;
+        size_t al = 0;
+        if (bp_anot_preparar(doc, &arena, &page, &ar, &al)) {
+            bp_arena_free(&arena);
+            return 1;
+        }
     }
     size_t len = 0;
     uint8_t *data = bp_load_page_contents(doc, &arena, page.page_dict, &len);
