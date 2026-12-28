@@ -145,8 +145,10 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     it->a = gs->fill_alpha;
     it->bm = gs->bm;
     ld->n++;
-    memmove(ld->con_muestras + 1, ld->con_muestras, sizeof(ld->con_muestras) - sizeof(ld->con_muestras[0]));
-    ld->con_muestras[0] = ld->n;
+    if (bp_imagen_plan_se_suma(p)) { /* las pequeñas sin reducir pueden ser miles, y no hay nada que quitarles */
+        memmove(ld->con_muestras + 1, ld->con_muestras, sizeof(ld->con_muestras) - sizeof(ld->con_muestras[0]));
+        ld->con_muestras[0] = ld->n;
+    }
     return true;
 }
 

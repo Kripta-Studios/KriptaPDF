@@ -7857,6 +7857,9 @@ bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *im
 
 size_t bp_imagen_plan_bytes(const bp_imagen_plan *p) { return p->bytes; }
 
+/* ¿Guarda las muestras de una reducida, que bp_imagen_plan_sumar puede quitar? */
+bool bp_imagen_plan_se_suma(const bp_imagen_plan *p) { return p->caja && !p->caja->t.celdas; }
+
 size_t bp_imagen_plan_memoria(const bp_imagen_plan *p) { return p->por; }
 
 void bp_imagen_plan_caja(const bp_imagen_plan *p, int caja[4]) {

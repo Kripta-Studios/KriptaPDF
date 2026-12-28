@@ -989,8 +989,9 @@ static void bp_directa_fila(const bp_filas_tarea *t, const float *arriba, const 
 }
 
 static bool bp_imagen_guardar(const bp_filas_tarea *t, int32_t *cols, const bp_fina_plan *fina, int dy0, int dy1, size_t por) {
-    bp_imagen_plan *p = (bp_imagen_plan *)calloc(1, sizeof(*p));
+    bp_imagen_plan *p = (bp_imagen_plan *)malloc(sizeof(*p));
     if (!p) return false;
+    memset(&p->mascara, 0, sizeof(*p) - offsetof(bp_imagen_plan, mascara)); /* lo de antes se copia entero */
     const bp_mask_worker_args *w = &t->w;
     p->t = *t;
     p->t.w.surf = NULL;
