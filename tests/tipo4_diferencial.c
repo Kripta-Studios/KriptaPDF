@@ -8,7 +8,7 @@
  *  - con la referencia: el intérprete escalar más simple del motor (código de bytes plano, sin bloques
  *    repetidos, sin tramos, sin E1 ni JIT), que esta prueba compila a mano;
  *  - por cada ruta forzada: K0 (bloques repetidos, escalar y de 4 carriles con su JIT), F1 (tramos, Brent,
- *    R2_JIT, KP2_FIRM) y E1 (E1CF, KP_CADENA, KP16), y la función tal como la compila el motor;
+ *    R2_JIT, KP2_FIRM, también sin memoria para él) y E1 (E1CF, KP_CADENA, KP16), y la función tal como la compila el motor;
  *  - y por el motor completo (bp_render_shading_type1 con 1 y con 4 hilos) frente a los mismos píxeles pintados
  *    uno a uno con la referencia.
  * Aparte, prueba_familia pinta por la ruta directa y por F1 pasos cuadráticos a trozos al azar (abs, signos, orden y
@@ -18,6 +18,7 @@
  * [PROGRAMAS [SEMILLA [-v]]]; sale con 0 si no hay ninguna diferencia. */
 #include "bp_ps.c"
 #include "nivel.h"
+#include "falla_memoria.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -548,6 +549,7 @@ static void punto_a_punto(const sh_type1_ctx *c, int py, int w) {
 }
 
 static int fallos_internos = 0;
+static long sin_mesa = 0; /* programas en que a KP2_FIRM le ha faltado la memoria */
 
 /* Cobertura: programas en que se ha usado cada pieza (se mira en las estructuras compiladas). */
 enum { C_K0_REP, C_K0_JIT, C_F1_BRENT, C_R2_JIT, C_KP2, C_CERT, C_SOLO, C_GUARDAS, C_E1CF, C_CADENA, C_KP16, N_COB };
@@ -658,7 +660,21 @@ static void prueba_programa(int num) {
             printf("programa %d: F1 no evalúa\n", num);
             fallos_internos++;
         }
-        free(L); free(ws.stk); free(ws.isb); free(ws.reg);
+#if FALLA_MEMORIA
+        if (L && ws.stk && ws.isb && ws.kp2) { /* sin la mesa de KP2_FIRM sigue F2 */
+            free(ws.kp2);
+            ws.kp2 = NULL;
+            cuenta = cual = 0;
+            activo = 1;
+            const bool bien = f1_eval_batch(&ff, PUNTOS, u, v, o_b, NSAL, &ws, L);
+            activo = 0;
+            sin_mesa += cuenta > 0;
+            if (!bien) fallos_internos++;
+            for (int i = 0; bien && i < PUNTOS; i++)
+                anota(R_F1, !salidas_iguales(o_ref[i], &o_b[i * NSAL]), &f, u[i], v[i], o_ref[i], &o_b[i * NSAL]);
+        }
+#endif
+        free(L); free(ws.stk); free(ws.isb); free(ws.reg); free(ws.kp2);
     }
     if (e1p->e1) {
         e1_ws w;
@@ -1404,6 +1420,8 @@ int main(int argc, char **argv) {
         fallos_internos++;
     }
 #endif
+    printf("KP2_FIRM sin memoria para su mesa: %ld programas\n", sin_mesa);
+    if (FALLA_MEMORIA && n >= 1000 && cobertura[C_KP2] > 0 && sin_mesa == 0) fallos_internos++;
     printf("tipo4_diferencial: %d programas, %s\n", n, (total || fallos_internos) ? "FALLA" : "ok");
     return (total || fallos_internos) ? 1 : 0;
 }

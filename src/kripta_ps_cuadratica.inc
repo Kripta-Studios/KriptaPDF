@@ -32,6 +32,12 @@
 #define KP2_W0 16      /* primera ventana de Brent (vueltas) */
 #define KP2_WS 3       /* crecimiento: w += w >> KP2_WS */
 #define KP2_N 4096     /* puntos por llamada del núcleo (F1_CHUNK) */
+/* Entradas y salidas del núcleo. Van con la memoria de trabajo de quien pinta, y solo si hacen falta. No por hilo: macOS reserva y
+ * rellena todas las variables _Thread_local de un hilo la primera vez que toca una, y con estas eran cuatro veces más. */
+typedef struct kp2_mesa {
+    double ix[KP2_N], iy[KP2_N], icu[KP2_N], icv[KP2_N], ox[KP2_N], oy[KP2_N];
+    uint64_t adv[KP2_N];
+} kp2_mesa;
 /* Autoprueba (kp2_probar): vueltas de la ronda larga. Bastan para puntos fijos, ciclos, escapes y periodos largos; con
  * más, el intérprete tarda demasiado en los tramos con trampa de senos. */
 #define KP2_PRUEBA_LARGA 401
@@ -660,10 +666,6 @@ static bool kp2_probar(const kp2_ctx *c0) {
     return ok;
 }
 
-/* Entradas y salidas del núcleo, por hilo. */
-static _Thread_local double kp2_tb[8][KP2_N];
-static _Thread_local uint64_t kp2_tadv[KP2_N];
-
 /* Enganche desde f2_run_seq: el tramo para los puntos de la lista. false si no encaja (no se ha tocado nada). */
 static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const int *list, int nlist, const int *spv) {
     if (nlist <= 0 || nlist > KP2_N) return false;
@@ -697,7 +699,9 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
         for (int k = 0; k < s->n_consts; k++) ws->reg[(size_t)(s->R + k) * F1_L] = s->consts[k];
     }
     /* Entradas: banderas de los huecos modificados a 0 y contador entero acotado; si no, F2. */
-    double *IX = kp2_tb[0], *IY = kp2_tb[1], *ICU = kp2_tb[2], *ICV = kp2_tb[3], *OX = kp2_tb[4], *OY = kp2_tb[5];
+    if (!ws->kp2 && !(ws->kp2 = (kp2_mesa *)(calloc)(1, sizeof(kp2_mesa)))) return false; /* sin memoria, F2: los mismos bits */
+    kp2_mesa *const mesa = ws->kp2;
+    double *IX = mesa->ix, *IY = mesa->iy, *ICU = mesa->icu, *ICV = mesa->icv, *OX = mesa->ox, *OY = mesa->oy;
     kp2_plan psig;
     c.cert = s->kp2_sp > 0 && kp2_con_certificado(&c.p);
     if (c.cert && kp2_siguiente(prog, s, &c.p, &psig) && psig.trap) c.sig = &psig;
@@ -732,16 +736,16 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
         }
         if (!(B * km + 360.0 <= 1e7)) return false;
     }
-    kp2_io io = {IX, IY, ICU, ICV, OX, OY, kp2_tadv, NULL, nlist, 0, s->reps, 0};
+    kp2_io io = {IX, IY, ICU, ICV, OX, OY, mesa->adv, NULL, nlist, 0, s->reps, 0};
     kp2_correr(&c, &io);
     for (int q = 0; q < nlist; q++) {
         int px = list[q], sp = spv[px];
         double *stk = ws->stk + (size_t)px * ws->paso;
         stk[sp - 1 - c.p.xs] = OX[q];
         stk[sp - 1 - c.p.ys] = OY[q];
-        if (c.p.cnt >= 0 && kp2_tadv[q]) {
+        if (c.p.cnt >= 0 && mesa->adv[q]) {
             double *v = &stk[sp - 1 - c.p.cnt];
-            *v = *v + (double)((int64_t)kp2_tadv[q] * (int64_t)c.p.d);
+            *v = *v + (double)((int64_t)mesa->adv[q] * (int64_t)c.p.d);
         }
     }
     return true;

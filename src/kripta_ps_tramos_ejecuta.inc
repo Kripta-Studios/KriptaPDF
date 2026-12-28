@@ -112,6 +112,7 @@ static void f1_ir_list(const ir_insn *ins, int s, int e, double *reg, const int 
     }
 }
 
+struct kp2_mesa;
 typedef struct f1_ws {
     double *reg;                    /* n_regs * F1_L */
     double *stk;                    /* F1_CHUNK * BP_PS_STACK_MAX: la pila de cada punto del lote, a paso huecos */
@@ -120,6 +121,7 @@ typedef struct f1_ws {
     int paso;                       /* huecos por punto en stk e isb: F1_PASO o BP_PS_STACK_MAX (ver f1_pila_correr) */
     double pila[BP_PS_STACK_MAX];   /* pila entera en la que corre f1_exec_core */
     uint8_t pisb[BP_PS_STACK_MAX];
+    struct kp2_mesa *kp2;           /* de kripta_ps_cuadratica.inc; NULL hasta que hace falta */
 } f1_ws;
 
 typedef struct f1_lanes {
@@ -1403,7 +1405,7 @@ typedef struct f1_sh1_buf {
 static void f1_sh1_buf_free(f1_sh1_buf *b) {
     if (!b) return;
     free(b->L); free(b->pts); free(b->pu); free(b->ev); free(b->tmp);
-    free(b->ws.stk); free(b->ws.isb); free(b->ws.reg);
+    free(b->ws.stk); free(b->ws.isb); free(b->ws.reg); free(b->ws.kp2);
     free(b);
 }
 
