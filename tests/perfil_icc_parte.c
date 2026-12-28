@@ -4,7 +4,7 @@
  * mismos bytes: con las tablas delante o detrás del todo, con lo de detrás dañado o cortado, con una tabla que se sale, que no cabe en
  * lo que dice medir o que falta, y con etiquetas de más; comprimidos, sin comprimir y a medias. Los que valen no salen como DeviceCMYK;
  * los rotos, sí. Y los colores sueltos, que piden cada uno sus nodos, salen igual antes y después de que una imagen los pida todos, y con
- * varias páginas a la vez. */
+ * varias páginas a la vez. Tampoco se queda fuera uno que cabe por poco, ni uno con una cola detrás que no es suya. */
 #include "prueba.h"
 #include <pthread.h>
 #include <zlib.h>
@@ -26,20 +26,22 @@ static void en(texto *t, size_t de, uint32_t v) {
     for (int i = 0; i < 4; i++) t->b[de + (size_t)i] = (char)(uint8_t)(v >> (24 - 8 * i));
 }
 
-/* Una tabla lut16 de ni a no, de lado nodos, con la claridad que baja de la primera entrada a la última. */
-static texto tabla(int ni, int no, int lado) {
+/* Una tabla lut16 de ni a no, de lado nodos, con la claridad que baja de la primera entrada a la última; lisa, sin azar, comprime mucho.
+ * Las curvas de salida, de `curva` valores en línea recta. */
+static texto tabla(int ni, int no, int lado, bool lisa, int curva) {
     texto t = {0};
     anadir(&t, "mft2", 4);
     be(&t, 0, 4); be(&t, (uint32_t)ni, 1); be(&t, (uint32_t)no, 1); be(&t, (uint32_t)lado, 1); be(&t, 0, 1);
     for (int i = 0; i < 9; i++) be(&t, i % 4 == 0 ? 65536u : 0u, 4);
-    be(&t, 2, 2); be(&t, 2, 2);
+    be(&t, 2, 2); be(&t, (uint32_t)curva, 2);
     for (int i = 0; i < ni; i++) be(&t, 0x0000FFFFu, 4);
     int nodos = 1;
     for (int i = 0; i < ni; i++) nodos *= lado;
     for (int i = 0; i < nodos; i++)
         for (int q = 0; q < no; q++)
-            be(&t, ni == 3 ? 40000u + azar(20000) : q == 0 ? 0xFF00u - (uint32_t)((int64_t)0xA000 * i / nodos) : 0x7000u + azar(0x2000), 2);
-    for (int i = 0; i < no; i++) be(&t, 0x0000FFFFu, 4);
+            be(&t, ni == 3 ? 40000u + (lisa ? 0 : azar(20000)) : q == 0 ? 0xFF00u - ((uint32_t)((int64_t)0xA000 * i / nodos) & (lisa ? 0xFF00u : 0xFFFFu)) : 0x7000u + (lisa ? 0 : azar(0x2000)), 2);
+    for (int i = 0; i < no; i++)
+        for (int v = 0; v < curva; v++) be(&t, (uint32_t)(65535 * (int64_t)v / (curva - 1)), 2);
     return t;
 }
 
@@ -54,6 +56,9 @@ typedef struct {
     int mas;           /* etiquetas de más, delante */
     bool vale;         /* no sale como DeviceCMYK */
     enum { SUELTO, COMPRIMIDO, A_MEDIAS } como; /* a medias: comprimido hasta la mitad de la última tabla, y desde ahí en bloques sin comprimir */
+    int lado;          /* de la A2B1, si no es 0, y entonces todas lisas */
+    int curva;         /* valores de las curvas de salida, si no es 0 */
+    int cola;          /* ceros detrás del perfil, que no están en lo que dice medir */
 } caso;
 
 /* Los n bytes de c, comprimidos hasta mitad y lo demás sin comprimir. */
@@ -77,7 +82,9 @@ static texto comprimir(const char *c, size_t n, size_t mitad) {
 
 static texto perfil(const caso *c) {
     static const char firmas[3][5] = {"A2B1", "A2B0", "B2A0"};
-    texto t[3] = {tabla(4, 3, 8), tabla(4, 3, 7), tabla(3, 4, 14)}, p = {0};
+    const bool lisa = c->lado != 0;
+    const int curva = c->curva ? c->curva : 2;
+    texto t[3] = {tabla(4, 3, lisa ? c->lado : 8, lisa, curva), tabla(4, 3, 7, lisa, curva), tabla(3, 4, 14, lisa, 2)}, p = {0};
     int n = c->mas;
     for (int i = 0; i < 3; i++) n += i != c->quita;
     for (int i = 0; i < 128; i++) be(&p, 0, 1);
@@ -102,6 +109,7 @@ static texto perfil(const caso *c) {
     }
     if (!c->detras) for (int i = 0; i < RELLENO; i++) be(&p, azar(256), 1);
     en(&p, 0, (uint32_t)(p.n * (size_t)c->dice / 1000u));
+    for (int i = 0; i < c->cola; i++) be(&p, 0, 1);
     texto z = c->como == SUELTO ? zlib_sin_comprimir(p.b, p.n) : comprimir(p.b, p.n, c->como == A_MEDIAS ? mitad : p.n);
     free(p.b);
     if (c->corta != NADA) z.n = z.n * (size_t)c->corta / 1000u;
@@ -205,6 +213,10 @@ int main(void) {
         {"comprimido, cortado en las tablas", true, 700, NADA, NADA, NADA, 1000, 0, false, COMPRIMIDO},
         {"a medias, las tablas delante", false, NADA, NADA, NADA, NADA, 1000, 0, true, A_MEDIAS},
         {"a medias, las tablas detrás", true, NADA, NADA, NADA, NADA, 1000, 0, true, A_MEDIAS},
+        /* Lo que se guarda de este no llega a dieciséis veces el flujo, pero con lo que hace falta para dejar los nodos para luego, sí. */
+        {"una rejilla de 17 que cabe por poco", false, NADA, NADA, NADA, NADA, 1000, 0, true, COMPRIMIDO, 17},
+        {"curvas largas", false, NADA, NADA, NADA, NADA, 1000, 0, true, COMPRIMIDO, 0, 4096},
+        {"una cola que no cabe", false, NADA, NADA, NADA, NADA, 1000, 0, true, COMPRIMIDO, 0, 0, 6 << 20},
     };
     const size_t n = (size_t)LADO * LADO * 4u;
     uint8_t *una = malloc(n), *entero = malloc(n), *disp = malloc(n);
@@ -215,6 +227,19 @@ int main(void) {
         COMPROBAR(z.n > 65536, "%s: el flujo es pequeño, %zu bytes", c->que, z.n);
         pagina(&z, "/Filter /FlateDecode", true, 1, disp);
         pagina(&z, "/Filter /FlateDecode /DecodeParms << /Predictor 1 >>", false, 1, entero);
+        if (c->lado) COMPROBAR(z.n > 80000 && z.n < 115000, "%s: el flujo es de %zu bytes", c->que, z.n);
+        if (c->cola) { /* inflado entero no vale; por partes sí, y da lo mismo que sin la cola */
+            COMPROBAR(memcmp(disp, entero, n) == 0, "%s: inflado entero no sale como DeviceCMYK", c->que);
+            free(z.b);
+            caso sin = *c;
+            sin.cola = 0;
+            semilla = 5122026u;
+            z = perfil(&sin);
+            pagina(&z, "/Filter /FlateDecode", false, 1, entero);
+            free(z.b);
+            semilla = 5122026u;
+            z = perfil(c);
+        }
         COMPROBAR((memcmp(disp, entero, n) != 0) == c->vale, "%s: %s como DeviceCMYK", c->que, c->vale ? "sale" : "no sale");
         for (int hilos = 1; hilos <= 8; hilos *= 2) {
             pagina(&z, hilos == 2 ? "/Filter [/FlateDecode]" : "/Filter /FlateDecode", false, hilos, una);

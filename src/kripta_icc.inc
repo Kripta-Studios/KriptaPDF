@@ -17,7 +17,8 @@
  * si los va a usar una imagen o un degradado. */
 
 /* ICC_FLUJO e ICC_PERFIL: bytes de un perfil en el fichero y descomprimido; tampoco pasa de ICC_SUELTOS y ICC_VECES por cada uno
- * del fichero, que muchos muy inflados costarían segundos. Lo mismo, lo que se guarda de uno de tablas; si no cabe, sin perfil. Y entre
+ * del fichero, que muchos muy inflados costarían segundos. Lo mismo, lo que se guarda de uno de tablas, sin contar lo de icc_rejilla, que
+ * es a lo sumo la mitad más; si no cabe, sin perfil. Y entre
  * todos los de un documento, ICC_TOPE y cuatro veces el fichero: solo llegan los que hacen que miles de perfiles compartan sus bytes. */
 enum { ICC_SUELTOS = 1 << 16, ICC_FLUJO = 1 << 20, ICC_PERFIL = 8 << 20, ICC_TOPE = 64 << 20, ICC_VECES = 16, ICC_ETIQUETAS = 100 };
 
@@ -31,7 +32,7 @@ struct kripta_icc_tablas {
 
 /* De dónde salen los nodos de un perfil de cuatro tintas, y cuáles están ya en su rejilla. */
 typedef struct icc_rejilla {
-    struct kripta_icc_tablas t; /* con lo suyo detrás de `hecho` */
+    struct kripta_icc_tablas t; /* con los nodos y la salida detrás de `hecho`, y sin la entrada */
     size_t nodos;
     int todos;       /* con __atomic, como hecho: se pone después de los nodos, con doc->icc_mu */
     uint8_t hecho[]; /* uno por nodo */
@@ -39,7 +40,7 @@ typedef struct icc_rejilla {
 
 typedef struct icc_perfil {
     struct icc_perfil *sig;
-    icc_rejilla *rejilla; /* solo con cal.tintas */
+    icc_rejilla *rejilla; /* solo con cal.tintas; NULL: están todos los nodos */
     int obj;
     kripta_cal cal; /* !hay: el del dispositivo */
     float curva[];  /* una de CAL_CURVA + 2 por canal, o una para los tres si son iguales; o struct kripta_icc_tablas y lo suyo; o kripta_cmyk_perfil */
@@ -343,25 +344,32 @@ static icc_perfil *icc_de_tintas(const uint8_t *d, size_t largo, size_t tope, si
     if (!e) e = icc_etiqueta(d, largo, "A2B0", &l);
     if (!e || !icc_lut_leer(e, l, 4, 3, &t)) return NULL;
     const size_t g = (size_t)t.lado[0], nodos = g * g * g * g; /* 3 * nodos cabe en el perfil */
-    const size_t crudo = (4 * (size_t)t.n_entra + 3 * nodos + 3 * (size_t)t.n_sale) * (size_t)t.ancho;
+    const size_t crudo = (3 * nodos + 3 * (size_t)t.n_sale) * (size_t)t.ancho;
     const size_t suyo = sizeof(icc_perfil) + sizeof(kripta_cmyk_perfil) + nodos * 4u * sizeof(float);
     const size_t en = (suyo + _Alignof(icc_rejilla) - 1) / _Alignof(icc_rejilla) * _Alignof(icc_rejilla);
-    *bytes = en + sizeof(icc_rejilla) + nodos + crudo;
-    icc_perfil *p = *bytes <= tope ? (icc_perfil *)malloc(*bytes) : NULL;
+    /* Si lo que hace falta para dejar los nodos para luego es más de la mitad de lo suyo (pocos nodos, y curvas largas), se pasan ya. */
+    const size_t con = en + sizeof(icc_rejilla) + nodos + crudo;
+    const bool luego = con - suyo <= suyo / 2;
+    *bytes = suyo;
+    icc_perfil *p = suyo <= tope ? (icc_perfil *)malloc(luego ? con : suyo) : NULL;
     if (!p) return NULL;
     memset(&p->cal, 0, sizeof(p->cal));
     kripta_cmyk_perfil *q = (kripta_cmyk_perfil *)(void *)p->curva;
     p->cal.tintas = q;
     q->lado = (int)g;
     q->negro = 0.0f;
-    icc_rejilla *const r = p->rejilla = (icc_rejilla *)(void *)((uint8_t *)p + en);
-    memset(r, 0, sizeof(*r) + nodos);
-    memcpy(r->hecho + nodos, t.entra, crudo);
-    t.nodos = r->hecho + nodos + (t.nodos - t.entra);
-    t.sale = r->hecho + nodos + (t.sale - t.entra);
-    t.entra = r->hecho + nodos;
-    r->t = t;
-    r->nodos = nodos;
+    icc_rejilla *const r = p->rejilla = luego ? (icc_rejilla *)(void *)((uint8_t *)p + en) : NULL;
+    if (r) {
+        memset(r, 0, sizeof(*r) + nodos);
+        memcpy(r->hecho + nodos, t.nodos, crudo);
+        r->t = t;
+        r->t.entra = NULL;
+        r->t.nodos = r->hecho + nodos;
+        r->t.sale = r->t.nodos + (t.sale - t.nodos);
+        r->nodos = nodos;
+    } else {
+        for (size_t i = 0; i < nodos; i++) icc_nodo(&t, q, i);
+    }
     for (int i = 0; i < 4; i++)
         for (int v = 0; v < 256; v++)
             q->lugar8[i][v] = icc_tramo(t.entra + (size_t)i * (size_t)t.n_entra * (size_t)t.ancho, t.n_entra, t.ancho, (float)v / 255.0f) * (float)(g - 1);
@@ -375,7 +383,7 @@ static icc_perfil *icc_de_tintas(const uint8_t *d, size_t largo, size_t tope, si
         parte[i] = s - (float)j;
         base = base * g + j;
     }
-    icc_casilla(r, q, base);
+    if (r) icc_casilla(r, q, base);
     for (int k = 0; k < 16; k++) {
         float w = 1.0f;
         for (int i = 0; i < 4; i++) w *= k >> (3 - i) & 1 ? parte[i] : 1.0f - parte[i];
@@ -441,7 +449,8 @@ static bool icc_vale(const uint8_t *d, size_t largo, int n) {
 }
 
 /* El principio del perfil de cuatro tintas del flujo s, hasta donde acaban las tablas que se le miran: lo demás, que suele ser más de la
- * mitad y casi no comprime, no se infla. NULL si no se puede, o si algo no cuadra: hay que leerlo entero. Los bytes que da son los mismos. */
+ * mitad y casi no comprime, no se infla. NULL si no se puede, o si algo no cuadra: hay que leerlo entero. Los bytes que da son los mismos.
+ * Solo hay uno que leído entero no valdría: el que cabe en lo que dice medir y lleva detrás una cola que ya no; lo que sobra no es suyo. */
 static uint8_t *icc_principio(bp_doc *doc, bp_arena *arena, const bp_val *s, size_t cabe, size_t *largo) {
     static const char firmas[3][5] = {"A2B1", "A2B0", "B2A0"};
     bp_inicio *h = bp_inicio_abrir(doc, arena, s, ICC_SUELTOS);
@@ -584,7 +593,7 @@ const kripta_cmyk_perfil *kripta_icc_tintas(bp_doc *doc, bp_arena *arena, const 
     const icc_perfil *p = icc_de(doc, arena, cs);
     if (!p || !p->cal.tintas) return NULL;
     icc_rejilla *const r = p->rejilla;
-    if (!__atomic_load_n(&r->todos, __ATOMIC_ACQUIRE)) {
+    if (r && !__atomic_load_n(&r->todos, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&doc->icc_mu);
         if (!r->todos) {
             kripta_cmyk_perfil *const q = (kripta_cmyk_perfil *)(void *)p->curva;
@@ -600,7 +609,7 @@ const kripta_cmyk_perfil *kripta_icc_tintas(bp_doc *doc, bp_arena *arena, const 
 /* Deja en la rejilla los nodos que kripta_cmyk_perfil_nodos_rgb va a leer con ese lugar: la misma casilla, del mismo float. */
 static __attribute__((noinline)) void icc_color(bp_doc *doc, const icc_perfil *p, const float lugar[4]) {
     icc_rejilla *const r = p->rejilla;
-    if (__atomic_load_n(&r->todos, __ATOMIC_ACQUIRE)) return;
+    if (!r || __atomic_load_n(&r->todos, __ATOMIC_ACQUIRE)) return;
     kripta_cmyk_perfil *const q = (kripta_cmyk_perfil *)(void *)p->curva;
     const int lado = q->lado;
     size_t base = 0;
