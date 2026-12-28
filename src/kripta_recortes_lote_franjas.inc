@@ -122,7 +122,7 @@ typedef struct c1_tmp {
     int cap;           /* act, xs */
     int cap_e;         /* E, bp, S */
     c1_seg *Q;         /* intervalos de [0, w) donde el relleno de ruta sobrescribe */
-    int nq;
+    int nq, ns;        /* con q_ok en modo Normal, S conserva también las coberturas */
     bool q_ok;
     float *rc;         /* row_cov de K0 (w) */
     uint16_t *cov;     /* cobertura de rectángulos (w) */
@@ -1122,6 +1122,43 @@ static inline bool c1_sobrescribe(const c1_op *o, float suma) {
     return sa >= 0.9999f;
 }
 
+/* Al buscar dónde sobrescribe, c1_segmentos ya sumó la cobertura de K0, en el orden de las
+ * subfilas. Aprovecharla también donde no cubre toda la fila, sin expandirla a un float por
+ * píxel. Solo el interior opaco de un vano lleno admite escribir el color por tramos. */
+static bool c1_pintar_tramos(bp_c1_lote *l, const c1_tmp *t, const c1_op *o, int y) {
+    const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    const c1_fila *f = &l->F[y];
+    float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
+    const float rgb[3] = {o->r, o->g, o->b};
+    c1_cursor q = c1_llenos_fila(l, y);
+    bool toca = false;
+    for (int i = 0; i < t->ns; i++) {
+        const c1_seg *s = &t->S[i];
+        /* S se puede reutilizar en otra fila. El recorte de esta solo afecta al recorrido. */
+        if (s->s >= f->lx1) break;
+        if (s->e <= f->lx0) continue;
+        float cov = s->suma * 0.25f;
+        if (cov <= 1e-6f) continue;
+        if (cov > 1.0f) cov = 1.0f;
+        const int tope = s->e < f->lx1 ? s->e : f->lx1;
+        for (int px = s->s > f->lx0 ? s->s : f->lx0; px < tope; px++) {
+            if (!m[px]) continue;
+            const bool lleno = c1_lleno(l, y, px, &q);
+            if (lleno && cov >= 0.9999f) {
+                const int fin = tope < q.fb ? tope : q.fb;
+                c1_vivos_opacos(d, m, px, fin, rgb);
+                px = fin - 1;
+            } else {
+                float am = lleno ? 1.0f : c1_area_viva(l, y, px, &q);
+                if (am <= 0.0f) continue;
+                composite_straight_px(&d[(size_t)px * 4u], o->r, o->g, o->b, cov * am, BP_BM_NORMAL);
+            }
+            toca = true;
+        }
+    }
+    return toca;
+}
+
 /* Relleno de ruta: si K0 sobrescribe toda la parte viva de la fila, queda pendiente; si no, se
  * materializa y se compone la fila con el código de scanline_fill_worker (modo relleno). */
 static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const c1_ent *E, int n,
@@ -1132,8 +1169,8 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
         /* Tramos de [0, w) donde K0 sobrescribiría. */
         t->nq = 0;
         if (o->bm == BP_BM_NORMAL) {
-            int ns = c1_segmentos(E, n, 0, l->w, t->bp, t->S);
-            for (int i = 0; i < ns; i++) {
+            t->ns = c1_segmentos(E, n, 0, l->w, t->bp, t->S);
+            for (int i = 0; i < t->ns; i++) {
                 if (!c1_sobrescribe(o, t->S[i].suma)) continue;
                 if (t->nq > 0 && t->Q[t->nq - 1].e == t->S[i].s) t->Q[t->nq - 1].e = t->S[i].e;
                 else t->Q[t->nq++] = t->S[i];
@@ -1150,6 +1187,12 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
         return;
     }
     c1_materializar_fila(l, y, o->seq);
+    /* Con alfa distinto de 1 se conservan los tres factores en el bucle original.
+     * Adelantar el producto del alfa por la cobertura puede cambiar el redondeo. */
+    if (o->bm == BP_BM_NORMAL && o->a == 1.0f) {
+        if (c1_pintar_tramos(l, t, o, y)) c1_desunificar(l, y);
+        return;
+    }
     c1_cursor q = c1_llenos_fila(l, y);
     bool toca = false;
     float *row_cov = t->rc;
