@@ -244,6 +244,8 @@ if(PROJECT_IS_TOP_LEVEL)
     kripta_prueba(mosaico_memoria_celda FUENTE_PRIVADA)
     kripta_prueba(patron_interior FUENTE_PRIVADA)
     kripta_prueba(imagen_directa FUENTE_PRIVADA)
+    kripta_prueba(imagen_sin_hilo FUENTE_PRIVADA)
+    set_tests_properties(imagen_sin_hilo PROPERTIES SKIP_RETURN_CODE 77) # con un analizador y en Windows no se puede probar
     kripta_prueba(recorte_rectangular FUENTE_PRIVADA)
     kripta_prueba(relleno_union FUENTE_PRIVADA)
     kripta_prueba(punto_actual_oculto FUENTE_PRIVADA)

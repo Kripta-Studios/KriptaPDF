@@ -1871,6 +1871,7 @@ typedef struct bp_producer_args {
     int comps;
     uint8_t *arriba; /* con predictor PNG, la última fila de la ranura anterior; NULL: el filtro lo deshace quien lee la ranura */
     bool hay_arriba;
+    int64_t hechas; /* sin comprimir, las filas que ya están puestas */
 } bp_producer_args;
 
 static void *bp_reader_thread(void *arg) {
@@ -2155,40 +2156,45 @@ static void bp_ranura_sin_predictor(bp_producer_args *p, uint8_t *filas, int64_t
     }
 }
 
+/* Pone filas sin comprimir en las ranuras. espera: a que se vacíe alguna, hasta ponerlas todas; si no, solo en las que haya libres. */
+static void bp_filas_crudas(bp_producer_args *p, bool espera) {
+    bp_row_ring *const ring = p->ring;
+    const size_t row_bytes = ring->row_bytes;
+    while (p->hechas < ring->total_rows) {
+        if (!espera && ring->head - ring->tail >= ring->num_slots) return;
+        const size_t pos = (size_t)p->hechas * row_bytes;
+        int64_t rem_rows = ring->total_rows - p->hechas;
+        int64_t batch = rem_rows < ring->chunk_rows ? rem_rows : ring->chunk_rows;
+        const size_t quedan = (p->src_len - pos) / row_bytes; /* filas enteras */
+        if ((size_t)batch > quedan) batch = (int64_t)quedan;
+        if (batch == 0) {
+            bp_ring_finish_producer(ring, p->hechas > 0 ? 0 : -1);
+            return;
+        }
+        size_t need = (size_t)batch * row_bytes;
+        bp_chunk_slot *slot = bp_ring_acquire_slot(ring);
+        if (p->use_pread) {
+            if (bp_pread_fd(p->fd, slot->data, need, p->file_off + pos) != (int64_t)need) {
+                bp_ring_finish_producer(ring, -1);
+                return;
+            }
+        } else {
+            memcpy(slot->data, p->src + pos, need);
+        }
+        slot->row_count = batch;
+        bp_ring_commit_slot(ring);
+        p->hechas += batch;
+    }
+    bp_ring_finish_producer(ring, 0);
+}
+
 static void *bp_stream_producer_thread(void *arg) {
     bp_producer_args *p = (bp_producer_args *)arg;
     bp_row_ring *ring = p->ring;
     size_t row_bytes = ring->row_bytes;
 
     if (!p->is_flate) {
-        /* Raw uncompressed stream read in chunks directly into ring slots */
-        size_t pos = 0;
-        int64_t rows_done = 0;
-        while (rows_done < ring->total_rows) {
-            int64_t rem_rows = ring->total_rows - rows_done;
-            int64_t batch = rem_rows < ring->chunk_rows ? rem_rows : ring->chunk_rows;
-            const size_t quedan = (p->src_len - pos) / row_bytes; /* filas enteras */
-            if ((size_t)batch > quedan) batch = (int64_t)quedan;
-            if (batch == 0) {
-                bp_ring_finish_producer(ring, rows_done > 0 ? 0 : -1);
-                return NULL;
-            }
-            size_t need = (size_t)batch * row_bytes;
-            bp_chunk_slot *slot = bp_ring_acquire_slot(ring);
-            if (p->use_pread) {
-                if (bp_pread_fd(p->fd, slot->data, need, p->file_off + pos) != (int64_t)need) {
-                    bp_ring_finish_producer(ring, -1);
-                    return NULL;
-                }
-            } else {
-                memcpy(slot->data, p->src + pos, need);
-            }
-            slot->row_count = batch;
-            bp_ring_commit_slot(ring);
-            pos += need;
-            rows_done += batch;
-        }
-        bp_ring_finish_producer(ring, 0);
+        bp_filas_crudas(p, true);
         return NULL;
     }
 
@@ -4303,9 +4309,37 @@ static bool bp_amp_serie_iniciar(bp_amp_serie *s, bp_ampliada *amp, int64_t fila
     return s->filas && s->tmp;
 }
 
+enum { BP_GIGANTE_ENTERA = 256 << 20 }; /* bytes */
+/* Las filas de una imagen comprimida, infladas de una vez por el que llama, sin filtros y seguidas; en *n, sus bytes, que son menos si el
+ * flujo está roto. Solo si no hay otro hilo que las infle. NULL si no cabe: más de BP_GIGANTE_ENTERA o de un cuarto de la memoria que haya. */
+static uint8_t *bp_gigante_inflar(const bp_doc *doc, bp_producer_args p, const bp_image_info *info, size_t *n) {
+    const size_t row_bytes = (size_t)info->img_w * (size_t)info->comps, png = info->predictor >= 10 ? 1u : 0u, ancho = row_bytes + png;
+    const uint64_t hay = doc->mem_budget_bytes, bytes = (uint64_t)info->img_h * ancho;
+    if (bytes > BP_GIGANTE_ENTERA || (hay > 0 && bytes > hay / 4u)) return NULL;
+    uint8_t *const px = (uint8_t *)malloc((size_t)bytes + row_bytes); /* y la fila de antes */
+    if (!px) return NULL;
+    /* cabe en una ranura: no espera a nadie */
+    bp_row_ring una = {.num_slots = 1, .chunk_rows = info->img_h, .row_bytes = ancho, .total_rows = info->img_h};
+    una.slots[0].data = px;
+    pthread_mutex_init(&una.mu, NULL);
+    pthread_cond_init(&una.can_push, NULL);
+    pthread_cond_init(&una.can_pop, NULL);
+    p.ring = &una;
+    p.arriba = png ? px + bytes : NULL;
+    bp_stream_producer_thread(&p);
+    pthread_mutex_destroy(&una.mu);
+    pthread_cond_destroy(&una.can_push);
+    pthread_cond_destroy(&una.can_pop);
+    const size_t filas = una.head > 0 ? (size_t)una.slots[0].row_count : 0u;
+    for (size_t y = 0; png && y < filas; y++) memmove(px + y * row_bytes, px + y * ancho + 1u, row_bytes);
+    *n = filas * row_bytes;
+    return px;
+}
+
 /* La imagen, de fila en fila con un hilo que la infla. amp, si está ampliada; si no, NULL. decode, 256 bytes por componente
- * con lo que vale cada muestra, o NULL. Si el flujo está roto, sale lo que haya antes. */
-/* Con enteras, de ahí salen todas las filas, ya sin filtros. */
+ * con lo que vale cada muestra, o NULL. Si el flujo está roto, sale lo que haya antes.
+ * Con enteras, de ahí salen todas las filas, ya sin filtros. Si no se puede crear el hilo, las filas las pone el que llama entre vuelta y
+ * vuelta; si vienen comprimidas, las infla antes todas. */
 static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const uint8_t *enteras, const bp_image_info *info,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h, bp_ampliada *amp, bool *pintadas,
@@ -4444,14 +4478,27 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     if (png && !filtro_aqui) pargs.arriba = arriba;
 
     pthread_t prod_tid;
-    if (bp_hilo_crear(&prod_tid, NULL, bp_stream_producer_thread, &pargs) != 0) {
+    const bool sin_hilo = bp_hilo_crear(&prod_tid, NULL, bp_stream_producer_thread, &pargs) != 0;
+    if (sin_hilo && info->is_flate) {
         bp_serie_soltar(&serie);
         free(varias.filas); free(varias.tmp);
         free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf); bp_reparto_soltar(&reparto);
         pthread_mutex_destroy(&ring.mu);
         pthread_cond_destroy(&ring.can_push);
         pthread_cond_destroy(&ring.can_pop);
-        return -1;
+        size_t n = 0;
+        uint8_t *const px = bp_gigante_inflar(doc, pargs, info, &n);
+        if (!px) {
+            bp_reserva_falto(); /* se queda sin pintar */
+            return -1;
+        }
+        bp_image_info cruda = *info;
+        cruda.is_flate = false;
+        cruda.predictor = 1;
+        const int rc = bp_render_giant_serie(doc, off, n, px, &cruda, ctm, alpha, bm, surf, dx0, dy0, dst_w, dst_h, amp, pintadas, decode,
+                                             num_threads);
+        free(px);
+        return rc;
     }
 
     int cur_dy = -1;
@@ -4459,6 +4506,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
 
     /* Consumer loop on calling thread */
     for (;;) {
+        if (sin_hilo && !ring.producer_done) bp_filas_crudas(&pargs, false);
         pthread_mutex_lock(&ring.mu);
         while (ring.tail == ring.head && !ring.producer_done) {
             pthread_cond_wait(&ring.can_pop, &ring.mu);
@@ -4567,7 +4615,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
         pthread_mutex_unlock(&ring.mu);
     }
 
-    pthread_join(prod_tid, NULL);
+    if (!sin_hilo) pthread_join(prod_tid, NULL);
     int prod_err = ring.error;
 
     if (transposed && !amp && cur_dy >= 0) bp_girada_volcar(&girada, cur_dy, row_acc_buf);
