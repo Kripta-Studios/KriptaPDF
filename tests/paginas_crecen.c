@@ -23,7 +23,7 @@ int main(void) {
     const size_t mayor = (size_t)(HASTA / REDUCE) * (HASTA / REDUCE) * 4u;
     uint8_t *px = (uint8_t *)malloc(mayor), *sola = (uint8_t *)malloc(mayor);
     if (!px || !sola) return 2;
-    const clock_t t0 = clock();
+    const double t0 = cpu_s();
     for (int k = 0; k < 2 * PAGINAS; k++) { /* de menor a mayor y vuelta */
         const int i = k < PAGINAS ? k : 2 * PAGINAS - 1 - k, w = lado_de(i) / REDUCE > 0 ? lado_de(i) / REDUCE : 1;
         dibujar(d, i, w, w, k % 2 ? 8 : 1, px);
@@ -35,7 +35,7 @@ int main(void) {
         COMPROBAR(w < 40 || (q[0] == 0 && q[1] == 255 && q[2] == 0), "página %d: %d,%d,%d", i + 1, q[0], q[1], q[2]);
         bp_close(e);
     }
-    const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    const double t = cpu_s() - t0;
     COMPROBAR(ANALIZADOR || t < 3.0, "%.2f s de CPU", t);
     COMPROBAR(ANALIZADOR || memoria_mb() < COSTE_MB, "%.0f MB", memoria_mb());
     bp_close(d);

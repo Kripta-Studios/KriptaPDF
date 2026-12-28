@@ -5,7 +5,6 @@
 #define KRIPTA_COSTE_H
 
 #include <sys/resource.h>
-#include <time.h>
 
 #include "prueba.h"
 
@@ -24,6 +23,13 @@ static inline double memoria_mb(void) {
 #endif
 }
 
+/* Segundos de procesador del proceso, con todos sus hilos. No clock(): en Windows cuenta el tiempo de reloj. */
+static inline double cpu_s(void) {
+    struct rusage r;
+    getrusage(RUSAGE_SELF, &r);
+    return (double)(r.ru_utime.tv_sec + r.ru_stime.tv_sec) + 1e-6 * (double)(r.ru_utime.tv_usec + r.ru_stime.tv_usec);
+}
+
 /* Abre p, ya acabado, y dibuja su primera página a lado x lado: con 1 hilo, otra vez, y recién abierto con 8. Cada vez, en menos de
  * tope segundos de CPU, y con el mismo dibujo. Si color no es NULL, ese es el del centro. */
 static inline void ver_coste(const char *caso, const pdf *p, int lado, const uint8_t *color, double tope) {
@@ -32,10 +38,10 @@ static inline void ver_coste(const char *caso, const pdf *p, int lado, const uin
     if (!px || !otra) exit(2);
     bp_doc *d = NULL;
     for (int vez = 0; vez < 3; vez++) {
-        const clock_t t0 = clock();
+        const double t0 = cpu_s();
         if (vez != 1) d = pdf_abrir(p);
         dibujar(d, 0, lado, lado, vez == 2 ? 8 : 1, vez == 0 ? px : otra);
-        const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+        const double t = cpu_s() - t0;
         COMPROBAR(ANALIZADOR || t <= tope, "%s, vez %d: %.2f s de CPU", caso, vez + 1, t);
         COMPROBAR(vez == 0 || memcmp(px, otra, bytes) == 0, "%s: distinta %s", caso, vez == 1 ? "al repetirla" : "con 8 hilos");
         if (vez != 0) bp_close(d);
