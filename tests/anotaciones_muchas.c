@@ -1,17 +1,81 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Una página con miles de anotaciones (Kripta Studios; ISO 32000-1, 12.5.2: /Annots no tiene tope). Se dibujan también las
  * que van detrás de miles que no se ven, en su orden, y las que llevan un /ExtGState suyo no lo confunden con uno de la
- * página que se llame igual. Cada página, contra la misma sin las que no se ven o con el dibujo en el contenido. Con 1 y con
- * 8 hilos. Sale con 0 si va bien. */
+ * página que se llame igual. Cada página, contra la misma sin las que no se ven o con el dibujo en el contenido. Y un enlace con
+ * apariencia se dibuja se escriba como se escriba su /AP. Con 1 y con 8 hilos. Sale con 0 si va bien. */
 #include "prueba.h"
 
-enum { ENLACE = 3, FORMA, ROJO, AZUL, VELO, CONTENIDO, PRIMERA, LADO = 100 };
+/* Enlaces con apariencia, y el último, sin ella: lo que hay en su cadena no lo es. */
+static const char *const raros[] = {
+    "/Subtype /Link /AP << /N 4 0 R >>",
+    "/AP<</N 4 0 R>>/Subtype/Link",
+    "/Subtype /Link /A#50 << /N 4 0 R >>",
+    "/Subtype /Li#6ek /AP << /N 4 0 R >>",
+    "/Subtype /Link /A << /S /URI /URI (a\\)b>>endobj) >> /AP << /N 4 0 R >>",
+    "/Subtype /Link /Contents (a(b)c) /NM <2f4150> /AP << /N 4 0 R >>",
+    "/Subtype /Link % >> endobj\n /AP << /N 4 0 R >>",
+    "/A << /Subtype /Link >> /Subtype /Stamp /AP << /N 4 0 R >>",
+    "/Subtype /Link /Contents (/AP << /N 4 0 R >>)",
+};
+enum { RAROS = sizeof(raros) / sizeof(raros[0]) };
+enum { ENLACE = 3, FORMA, ROJO, AZUL, VELO, CONTENIDO, RARO, PRIMERA = RARO + RAROS, LADO = 100 };
 
 static void repetir(texto *t, int obj, int n) {
     for (int i = 0; i < n; i++) poner(t, "%d 0 R ", obj);
 }
 
+static void entrada(texto *x, int tipo, size_t donde, int cual) {
+    const uint8_t e[6] = {(uint8_t)tipo, (uint8_t)(donde >> 24), (uint8_t)(donde >> 16), (uint8_t)(donde >> 8), (uint8_t)donde, (uint8_t)cual};
+    anadir(x, e, sizeof(e));
+}
+
+/* Los raros, dentro de un object stream: cada uno en su página, tras un enlace normal que está con ellos. Y dos páginas más, con el sello y sin
+ * nada. Son la hoja 5 + k, y los enlaces, los objetos ENLACES + i. */
+static void en_object_stream(void) {
+    enum { ENLACES = 100, SIN = RAROS, SELLO, HOJAS };
+    pdf o = {0};
+    texto cab = {0}, t = {0}, x = {0};
+    pdf_arbol(&o, HOJAS, 5, 1);
+    pdf_objeto(&o, "<< /Type /Annot /Subtype /Stamp /F 4 /Rect [10 10 60 60] /AP << /N 4 0 R >> >>");
+    pdf_flujo(&o, "0 0 10 10 re f", 14, "/Type /XObject /Subtype /Form /BBox [0 0 10 10]");
+    for (int k = 0; k < HOJAS; k++)
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [%d 0 R %d 0 R] >>", (int)ENLACES,
+                   k == SELLO ? 3 : k == SIN ? ENLACES : ENLACES + 1 + k);
+    for (int i = 0; i <= RAROS; i++) {
+        poner(&cab, "%d %zu ", ENLACES + i, t.n);
+        poner(&t, "<< /Type /Annot /F 4 /Rect [10 10 60 60] %s >> ", i ? raros[i - 1] : "/Subtype /Link");
+    }
+    const size_t cabecera = cab.n;
+    anadir(&cab, t.b, t.n);
+    pdf_flujo(&o, cab.b, cab.n, "/Type /ObjStm /N %d /First %zu", RAROS + 1, cabecera);
+    const size_t xref = o.t.n;
+    const int flujo = o.n;
+    for (int i = 0; i <= ENLACES + RAROS; i++) {
+        if (i >= 1 && i <= flujo) entrada(&x, 1, o.pos[i - 1], 0);
+        else if (i == flujo + 1) entrada(&x, 1, xref, 0);
+        else if (i >= ENLACES) entrada(&x, 2, (size_t)flujo, i - ENLACES);
+        else entrada(&x, 0, 0, 0);
+    }
+    pdf_flujo(&o, x.b, x.n, "/Type /XRef /Size %d /W [1 4 1] /Root 1 0 R", ENLACES + RAROS + 1);
+    poner(&o.t, "startxref\n%zu\n%%%%EOF\n", xref);
+    static uint8_t a[LADO * LADO * 4], sello[LADO * LADO * 4], sin[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&o);
+    dibujar(d, SELLO, LADO, LADO, 1, sello);
+    dibujar(d, SIN, LADO, LADO, 1, sin);
+    COMPROBAR(memcmp(sello, sin, sizeof(sin)) != 0, "object stream: no se ve el sello");
+    for (int k = 0; k < RAROS; k++) {
+        dibujar(d, k, LADO, LADO, 1, a);
+        COMPROBAR(memcmp(a, k == RAROS - 1 ? sin : sello, sizeof(a)) == 0, "en un object stream, %s: no sale lo mismo", raros[k]);
+    }
+    bp_close(d);
+    pdf_liberar(&o);
+    free(cab.b);
+    free(t.b);
+    free(x.b);
+}
+
 int main(void) {
+    en_object_stream();
     static const struct {
         const char *nombre;
         int a[4][2], b[4][2]; /* {objeto, veces} */
@@ -22,6 +86,10 @@ int main(void) {
         {"el último, encima de 6.000", {{ROJO, 6000}, {AZUL, 1}}, {{ROJO, 1}, {AZUL, 1}}, false},
         {"velos, con los estados de la página", {{ROJO, 1}, {VELO, 40}}, {{ROJO, 1}, {VELO, 40}}, true},
         {"pocos velos, con los estados de la página", {{ROJO, 1}, {VELO, 3}}, {{ROJO, 1}, {VELO, 3}}, true},
+#define RARO_COMO_SELLO(i) {raros[i], {{RARO + (i), 1}}, {{ROJO, 1}}, false}
+        RARO_COMO_SELLO(0), RARO_COMO_SELLO(1), RARO_COMO_SELLO(2), RARO_COMO_SELLO(3),
+        RARO_COMO_SELLO(4), RARO_COMO_SELLO(5), RARO_COMO_SELLO(6), RARO_COMO_SELLO(7),
+        {raros[8], {{RARO + 8, 1}, {AZUL, 1}}, {{AZUL, 1}}, false},
     };
     enum { N = sizeof(casos) / sizeof(casos[0]) };
     pdf o = {0};
@@ -36,6 +104,7 @@ int main(void) {
     pdf_objeto(&o, "<< /Type /Annot /Subtype /Square /F 4 /Rect [30 30 90 90] /C [0 0 1] /IC [0 0 1] >>");
     pdf_objeto(&o, "<< /Type /Annot /Subtype /Square /F 4 /Rect [5 40 95 70] /C [0 .6 0] /IC [0 .6 0] /CA 0.03 >>");
     pdf_contenido(&o, "1 .9 .5 rg 0 0 100 100 re f");
+    for (int i = 0; i < RAROS; i++) pdf_objeto(&o, "<< /Type /Annot /F 4 /Rect [10 10 60 60] %s >>", raros[i]);
     for (int i = 0; i < 2 * N; i++) {
         texto lista = {0};
         for (int k = 0; k < 4; k++) {

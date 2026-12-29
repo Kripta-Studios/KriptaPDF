@@ -1325,6 +1325,82 @@ bool bp_flujo_a_mano(bp_doc *doc, int num, const bp_val *stm) {
     return p + 6 <= doc->data_len && memcmp(b + p, "endobj", 6) == 0;
 }
 
+/* ¿Es un enlace sin /AP el diccionario que hay en b[p..len)? Se miran sus nombres, a cualquier nivel: ninguno es AP, y Subtype sale una vez, en
+ * el de fuera y con /Link detrás. Con un nombre que lleve #, un comentario, algo mal cerrado o más de 4 KB, no se sabe. suelto: no está en
+ * un object stream, y detrás va endobj, no un flujo. */
+static bool enlace_a_secas_en(const uint8_t *b, size_t len, size_t p, bool suelto) {
+    if (p >= len) return false;
+    const size_t fin = len - p > 4096u ? p + 4096u : len;
+    while (p < fin && is_pdf_ws(b[p])) p++;
+    if (p + 2 > fin || memcmp(b + p, "<<", 2) != 0) return false;
+    int nivel = 0;
+    bool enlace = false, tipo = false; /* tipo: lo último ha sido /Subtype */
+    while (p < fin) {
+        const uint8_t c = b[p++];
+        if (c == '/') {
+            const size_t a = p;
+            while (p < fin && !is_pdf_sep(b[p]))
+                if (b[p++] == '#') return false;
+            const size_t n = p - a;
+            if (n == 2 && memcmp(b + a, "AP", 2) == 0) return false;
+            if (tipo) {
+                if (n != 4 || memcmp(b + a, "Link", 4) != 0) return false;
+                enlace = true;
+                tipo = false;
+            } else if (n == 7 && memcmp(b + a, "Subtype", 7) == 0) {
+                if (enlace || nivel != 1) return false;
+                tipo = true;
+            }
+            continue;
+        }
+        if (is_pdf_ws(c)) continue;
+        if (tipo || c == '%' || c == ')') return false;
+        if (c == '(') {
+            for (int hondo = 1; hondo > 0; p++) {
+                if (p >= fin) return false;
+                if (b[p] == '\\') p++;
+                else if (b[p] == '(') hondo++;
+                else if (b[p] == ')') hondo--;
+            }
+        } else if (c == '<') {
+            if (p < fin && b[p] == '<') {
+                p++;
+                nivel++;
+                continue;
+            }
+            while (p < fin && b[p] != '>') p++;
+            p++;
+        } else if (c == '>') {
+            if (p >= fin || b[p++] != '>') return false;
+            if (--nivel > 0) continue;
+            while (p < fin && is_pdf_ws(b[p])) p++;
+            return enlace && (!suelto || (p + 6 <= fin && memcmp(b + p, "endobj", 6) == 0));
+        }
+    }
+    return false;
+}
+
+bool bp_enlace_a_secas(bp_doc *doc, int num) {
+    if (bp_lee != BP_LEE_TODO || bp_lee_propia) return false;
+    pthread_mutex_lock(&doc->cache_mu);
+    const bp_xref_entry e = num > 0 && num < doc->xref_cap ? bp_xref_get(doc, num) : (bp_xref_entry){0};
+    bool enlace = false;
+    if (BP_XREF_TYPE(e) == 2) { /* solo si su object stream ya está inflado: si no, el primero se lee como siempre */
+        for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
+            bp_objstm_slot *s = &doc->objstm_cache[i];
+            if (!s->buf || s->stm_obj_num != (int)BP_XREF_HIGH(e)) continue;
+            const uint32_t idx = BP_XREF_LOW(e);
+            enlace = idx < (uint32_t)s->n_objs && enlace_a_secas_en(s->buf, s->buf_len, s->first_off + s->obj_offs[idx], false);
+            if (enlace) s->lru_tick = ++doc->objstm_tick;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    if (BP_XREF_TYPE(e) != 1) return enlace;
+    const size_t p = bp_a_mano(doc, num);
+    return p > 0 && enlace_a_secas_en(doc->data, doc->data_len, p, true);
+}
+
 bp_val *bp_load_obj(bp_doc *doc, bp_arena *arena, int obj_num) {
     return cargar_objeto(doc, arena, obj_num, false);
 }
