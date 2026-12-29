@@ -96,7 +96,7 @@ int main(void) {
 #define CERRADA "/OC /X BDC @ EMC "
 #define MENUDO "50 30 m 70 50 l 50 70 l 30 50 l h W n 1 0 0 rg 0 0 100 100 re f "
     char *tras[3] = {hondo(ROMBO "q " CERRADA OTRO "q /OC /X BDC EMC q q " MENUDO "Q 0 .5 0 rg 0 0 100 100 re f"),
-                     hondo("0 .5 0 rg q " CERRADA "q 1 0 0 rg /OC /X BDC EMC Q 20 20 50 50 re f"),
+                     hondo("1 0 0 rg q " CERRADA "0 .5 0 rg q 0 0 1 rg /OC /X BDC EMC Q 20 20 50 50 re f"),
                      hondo("0 .5 0 rg q " CERRADA ROMBO "q " OTRO "0 0 60 60 re f Q 50 50 50 50 re f")};
     const par capas[] = {
         {"capa oculta", "0 .5 0 rg 20 20 50 50 re f", Q8("q q q q q q q ") "q q q q q q " OCULTO "Q Q Q 0 .5 0 rg 20 20 50 50 re f", 200, 0},
