@@ -5,7 +5,7 @@
  * filas; la segunda, como ya se ha visto, entera para guardarla; y la tercera, de la guardada. Con 1, 2, 4 y 8 hilos, con cada nivel
  * de instrucciones, por ventanas (también cuando lo primero que se pide es una ventana), con el color submuestreado y sin
  * submuestrear, en gris, progresivo, en espejo, a media celda, medio fuera de la página y con el flujo cortado. Y la que no se pinta
- * leída entera, porque su RGB no cabe en un int, tampoco por filas. En la lista de la página cuenta por lo que miden sus planos: si
+ * leída entera, porque su RGB no cabe en un int, tampoco por filas. También el de cuatro tintas, y el que dice tenerlas y trae tres. En la lista de la página cuenta por lo que miden sus planos: si
  * caben, la página no se pinta aparte aunque su RGB no quepa; si no, puede entrar una sola, y de las demás se sabe antes de descodificarlas. */
 #include "prueba.h"
 
@@ -15,7 +15,7 @@
 
 extern size_t bp_ld_copias_max; /* kripta_lienzo.inc: lo que puede guardar la lista */
 
-enum { MEDIDA = 2064, LADO = 600, PAGINAS = 14, IMAGENES = 6 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
+enum { MEDIDA = 2064, LADO = 600, PAGINAS = 18, IMAGENES = 8 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
 
 typedef struct salida {
     texto t;
@@ -38,11 +38,14 @@ static void bits(salida *s, uint32_t v, int n) {
 /* Un JPEG de MEDIDA x MEDIDA con `comps` componentes; si `sub`, las de color a la mitad en los dos ejes. Cada bloque no trae más
  * que su nivel, que cambia de uno a otro sin orden: la diferencia DC es cero («0») o de 16 a 31 con su signo («10» y cinco bits), y
  * detrás va el fin de bloque («0»). Con `parte` < 1000 el barrido se corta ahí, en milésimas, y acaba con su EOI. Si `prog`, es
- * progresivo y no trae más que el primer barrido, el de los niveles, que va sin fin de bloque (T.81 G.1.2.1). */
+ * progresivo y no trae más que el primer barrido, el de los niveles, que va sin fin de bloque (T.81 G.1.2.1). El de cuatro lleva la
+ * marca de Adobe que dice que son YCCK. */
 static texto jpeg(int comps, bool sub, int parte, bool prog) {
     salida s = {0};
     uint8_t cab[128];
-    anadir(&s.t, "\xff\xd8\xff\xdb\x00\x43\x00", 7);
+    anadir(&s.t, "\xff\xd8", 2);
+    if (comps == 4) anadir(&s.t, "\xff\xee\x00\x0e" "Adobe" "\x00\x64\x00\x00\x00\x00\x02", 16);
+    anadir(&s.t, "\xff\xdb\x00\x43\x00", 5);
     for (int i = 0; i < 64; i++) anadir(&s.t, "\x08", 1);
     const uint8_t sof[10] = {0xff, (uint8_t)(prog ? 0xc2 : 0xc0), 0, (uint8_t)(8 + 3 * comps), 8, MEDIDA >> 8, MEDIDA & 255,
                              MEDIDA >> 8, MEDIDA & 255, (uint8_t)comps};
@@ -56,11 +59,12 @@ static texto jpeg(int comps, bool sub, int parte, bool prog) {
     anadir(&s.t, cab, n);
     const uint8_t sos[4] = {0xff, 0xda, 0, (uint8_t)(6 + 2 * comps)}, fin[3] = {0, (uint8_t)(prog ? 0 : 0x3f), 0};
     anadir(&s.t, sos, sizeof(sos));
-    anadir(&s.t, comps == 1 ? "\x01\x01\x00" : "\x03\x01\x00\x02\x00\x03\x00", comps == 1 ? 3 : 7);
+    anadir(&s.t, comps == 1 ? "\x01\x01\x00" : comps == 3 ? "\x03\x01\x00\x02\x00\x03\x00" : "\x04\x01\x00\x02\x00\x03\x00\x04\x00",
+           comps == 1 ? 3 : comps == 3 ? 7 : 9);
     anadir(&s.t, fin, sizeof(fin));
     const size_t barrido = s.t.n;
     const int lado = sub ? 16 : 8, mcus = (MEDIDA + lado - 1) / lado;
-    int nivel[3] = {0};
+    int nivel[4] = {0};
     uint32_t r = 2463534242u;
     for (int m = 0; m < mcus * mcus; m++) {
         for (int c = 0; c < comps; c++) {
@@ -103,19 +107,25 @@ static pdf documento(void) {
         /* con el color de un CalRGB, que tampoco es de la caja exacta: poco reducida y mucho */
         "600 0 0 600 0 0 cm /F Do",
         "0.2 0.3 0.8 rg 0 0 600 600 re f q -431.5 0 0 -300.25 520.25 410.5 cm /F Do Q 60 0 0 90 500 500 cm /F Do",
+        /* cuatro tintas: toda la página, y en espejo, muy reducida, bajo un recorte y con otra encima; y la que dice cuatro y trae tres */
+        "600 0 0 600 0 0 cm /G Do",
+        "0.2 0.3 0.8 rg 0 0 600 600 re f q -431.5 0 0 -300.25 520.25 410.5 cm /G Do Q q 100 0 0 90 480 480 cm /G Do Q"
+        " 60 200 m 60 280 200 280 200 200 c h W n 380 0 0 -380 20 500 cm /G Do",
+        "q 400 0 0 400 0 200 cm /G Do Q 1 0 0 rg 50 250 300 60 re f q 380 0 0 380 150 20 cm /A Do Q 250 0 0 250 300 300 cm /G Do",
+        "600 0 0 600 0 0 cm /H Do",
     };
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, 2);
     for (int i = 0; i < PAGINAS; i++) {
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /XObject <<"
-                       " /A %d 0 R /B %d 0 R /C %d 0 R /D %d 0 R /E %d 0 R /F %d 0 R >> >> >>", LADO, LADO, 4 + 2 * i, 3 + 2 * PAGINAS,
-                   4 + 2 * PAGINAS, 5 + 2 * PAGINAS, 6 + 2 * PAGINAS, 7 + 2 * PAGINAS, 8 + 2 * PAGINAS);
+                       " /A %d 0 R /B %d 0 R /C %d 0 R /D %d 0 R /E %d 0 R /F %d 0 R /G %d 0 R /H %d 0 R >> >> >>", LADO, LADO, 4 + 2 * i, 3 + 2 * PAGINAS,
+                   4 + 2 * PAGINAS, 5 + 2 * PAGINAS, 6 + 2 * PAGINAS, 7 + 2 * PAGINAS, 8 + 2 * PAGINAS, 9 + 2 * PAGINAS, 10 + 2 * PAGINAS);
         pdf_contenido(&p, contenido[i]);
     }
     for (int i = 0; i < IMAGENES; i++) {
-        texto j = jpeg(i == 2 ? 1 : 3, i != 1, i == 3 ? 600 : 1000, i == 4);
+        texto j = jpeg(i == 2 ? 1 : i == 6 ? 4 : 3, i != 1, i == 3 ? 600 : 1000, i == 4);
         pdf_flujo(&p, j.b, j.n, "/Type /XObject /Subtype /Image /ColorSpace %s /Width %d /Height %d /BitsPerComponent 8"
-                  " /Filter /DCTDecode", i == 2 ? "/DeviceGray" : i == 5 ? "[/CalRGB << /WhitePoint [0.95 1 1.09] /Gamma [2.2 1.8 2] >>]" : "/DeviceRGB", MEDIDA, MEDIDA);
+                  " /Filter /DCTDecode", i == 2 ? "/DeviceGray" : i >= 6 ? "/DeviceCMYK" : i == 5 ? "[/CalRGB << /WhitePoint [0.95 1 1.09] /Gamma [2.2 1.8 2] >>]" : "/DeviceRGB", MEDIDA, MEDIDA);
         free(j.b);
     }
     pdf_acabar(&p);

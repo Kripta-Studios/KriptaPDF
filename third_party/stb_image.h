@@ -4441,12 +4441,21 @@ static void stbi__convertir_filas(const stbi__conversion *v, stbi_uc *lineas, co
             // YCCK (Adobe transform other than 0) becomes CMYK, nothing is inverted or converted to RGB.
             if (z->app14_color_transform > 0) {
                z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
-               for (i=0; i < z->s->img_x; ++i) {
-                  out[0] = 255 - out[0];
-                  out[1] = 255 - out[1];
-                  out[2] = 255 - out[2];
-                  out[3] = coutput[3][i];
-                  out += n;
+               i = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+               for (; i < z->s->img_x; ++i) { // the same, a whole sample at a time, which compilers vectorize
+                  stbi__uint32 v;
+                  memcpy(&v, out + 4 * (size_t) i, 4);
+                  v = (~v & 0xffffff) | (stbi__uint32) coutput[3][i] << 24;
+                  memcpy(out + 4 * (size_t) i, &v, 4);
+               }
+#endif
+               for (; i < z->s->img_x; ++i) {
+                  stbi_uc *q = out + 4 * (size_t) i;
+                  q[0] = 255 - q[0];
+                  q[1] = 255 - q[1];
+                  q[2] = 255 - q[2];
+                  q[3] = coutput[3][i];
                }
             } else {
                for (i=0; i < z->s->img_x; ++i) {

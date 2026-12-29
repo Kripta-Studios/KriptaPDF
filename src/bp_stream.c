@@ -6259,6 +6259,8 @@ typedef struct bp_caja_tarea {
     int xa, xb;        /* las columnas de la imagen que usan las celdas */
     const uint8_t *vale; /* de cada columna de salida, si su centro cae en la imagen; NULL: se mira píxel a píxel */
     uint8_t *sitio;    /* bp_caja_sitio bytes, alineados a 16 */
+    int *tira;         /* la siguiente sin coger, de BP_CAJA_TIRA filas de salida; NULL: la tarea es [y0, y1) */
+    const int32_t *filas; /* con tiras: las filas de la imagen que tocan cada una de salida, de filas[2 * y] a filas[2 * y + 1] */
     struct bp_celdas *celdas; /* aquí, en vez de pintar (bp_caja_plan_sumar) */
 } bp_caja_tarea;
 
@@ -6351,7 +6353,7 @@ typedef uint32_t bp_v4u __attribute__((vector_size(16)));
 #define BP_CAJA_LOTE 16
 static size_t bp_caja_sitio_jpeg(const bp_image_info *info) {
     if (!info->jpeg) return 0;
-    return (size_t)BP_CAJA_LOTE * (size_t)info->img_w * 3u + 8u + stbi_kripta_sitio((const stbi_kripta_planos *)info->jpeg);
+    return (size_t)BP_CAJA_LOTE * (size_t)info->img_w * (size_t)info->comps + 8u + stbi_kripta_sitio((const stbi_kripta_planos *)info->jpeg);
 }
 
 static size_t bp_caja_sitio(const bp_image_info *info, int m, int dst_w) {
@@ -6447,15 +6449,12 @@ static const uint8_t *bp_caja_fila_rgb(const bp_caja_tarea *t, const uint8_t *fi
     return rgb;
 }
 
-static void *bp_caja_obrero(void *arg) {
-    bp_caja_tarea *t = (bp_caja_tarea *)arg;
+static void bp_caja_sumar(const bp_caja_tarea *t, kripta_cmyk8_visto *cmyk) {
     const size_t m = (size_t)(t->xb - t->xa) * (size_t)bp_caja_canales(t->info), n = (m + 19u) & ~(size_t)15u;
     uint64_t *acc = (uint64_t *)(void *)t->sitio;
     uint32_t *sumas = (uint32_t *)(void *)(acc + (size_t)t->dst_w * 4u);
     uint16_t *enteras = (uint16_t *)(void *)(sumas + n);
     uint8_t *rgb = (uint8_t *)(void *)(enteras + n);
-    kripta_cmyk8_visto cmyk[1 << CMYK_BITS_IMAGEN]; /* para todas las filas del hilo, y por eso con más sitio */
-    if (t->info->cs_type == BP_CS_CMYK) memset(cmyk, 0, sizeof(cmyk));
     const uint32_t uno = 1u << t->rp->bits;
     memset(sumas, 0, n * (sizeof(uint32_t) + sizeof(uint16_t)));
     int cur = -1;
@@ -6494,7 +6493,48 @@ static void *bp_caja_obrero(void *arg) {
         }
     }
     if (cur >= 0) bp_caja_volcar(t, cur, enteras, sumas, peso, acc);
-    return NULL;
+}
+
+/* Los hilos cogen tiras de estas filas de salida: con una parte fija para cada uno se espera al que va en un núcleo lento. */
+#define BP_CAJA_TIRA 8
+
+/* Las filas de la imagen que tocan las de salida [y0, y1). */
+static void bp_caja_de_filas(bp_caja_tarea *t, const int32_t *filas) {
+    t->r0 = t->info->img_h;
+    t->r1 = 0;
+    for (int y = t->y0; y < t->y1; y++) {
+        const int32_t *f = filas + 2 * y;
+        if (f[1] > 0 && f[0] < t->r0) t->r0 = f[0];
+        if (f[1] > t->r1) t->r1 = f[1];
+    }
+}
+
+static void *bp_caja_obrero(void *arg) {
+    bp_caja_tarea t = *(const bp_caja_tarea *)arg;
+    kripta_cmyk8_visto cmyk[1 << CMYK_BITS_IMAGEN]; /* para todas las filas del hilo, y por eso con más sitio */
+    if (t.info->cs_type == BP_CS_CMYK) memset(cmyk, 0, sizeof(cmyk));
+    if (!t.tira) {
+        bp_caja_sumar(&t, cmyk);
+        return NULL;
+    }
+    for (;;) {
+        t.y0 = __atomic_fetch_add(t.tira, 1, __ATOMIC_RELAXED) * BP_CAJA_TIRA;
+        if (t.y0 >= t.dst_h) return NULL;
+        t.y1 = t.y0 + BP_CAJA_TIRA < t.dst_h ? t.y0 + BP_CAJA_TIRA : t.dst_h;
+        bp_caja_de_filas(&t, t.filas);
+        bp_caja_sumar(&t, cmyk);
+    }
+}
+
+/* De cada fila de salida, las de la imagen que la tocan, en filas, que viene a cero. */
+static void bp_caja_filas_de(const int *dy, int64_t h, int32_t *filas) {
+    for (int64_t r = 0; r < h; r++) {
+        for (int k = 0; k < dy[3 * r]; k++) {
+            int32_t *f = filas + 2 * dy[3 * r + 1 + k];
+            if (f[1] == 0) f[0] = (int32_t)r;
+            f[1] = (int32_t)r + 1;
+        }
+    }
 }
 
 static void bp_caja_plan_liberar(struct bp_caja_plan *c) {
@@ -6529,13 +6569,7 @@ static bool bp_caja_guardar(const bp_caja_tarea *t, size_t sitio, int *dy, uint3
     c->t.surf = NULL;
     c->t.sitio = NULL;
     if (t->vale) c->t.vale = (const uint8_t *)memcpy(vale, t->vale, (size_t)t->dst_w);
-    for (int64_t r = t->r0; r < t->r1; r++) {
-        for (int k = 0; k < dy[3 * r]; k++) {
-            int32_t *f = filas + 2 * dy[3 * r + 1 + k];
-            if (f[1] == 0) f[0] = (int32_t)r;
-            f[1] = (int32_t)r + 1;
-        }
-    }
+    bp_caja_filas_de(dy, t->info->img_h, filas);
     p->caja = c;
     p->dy0 = t->dy0;
     p->dy1 = t->dy0 + t->dst_h;
@@ -6553,11 +6587,7 @@ static bp_caja_tarea bp_caja_plan_tarea(const struct bp_caja_plan *c, void *mem,
     t.y1 = y1 - t.dy0;
     t.r0 = t.info->img_h;
     t.r1 = 0;
-    for (int y = t.y0; c->filas && y < t.y1; y++) {
-        const int32_t *f = c->filas + 2 * y;
-        if (f[1] > 0 && f[0] < t.r0) t.r0 = f[0];
-        if (f[1] > t.r1) t.r1 = f[1];
-    }
+    if (c->filas) bp_caja_de_filas(&t, c->filas);
     return t;
 }
 
@@ -6642,12 +6672,16 @@ static inline bool bp_caja_medida_vale(const bp_image_info *info, bp_mat ctm) {
 /* Desde cuántas muestras se lee por filas un JPEG que va a la caja: por debajo, entero son 12 MiB, y puede venir ya descodificado
  * por otro hilo (kripta_imagen_adelantada.inc) o guardado. */
 #define BP_FILAS_MIN ((int64_t)4 << 20)
+/* El de cuatro tintas, desde menos: entero son cuatro bytes por muestra que se escriben y se vuelven a leer una sola vez, y al que da
+ * para repartirse entre hilos no lo adelanta nadie. */
+#define BP_FILAS_MIN_TINTAS ((int64_t)1 << 20)
 /* ¿Es un JPEG que bp_pintar_imagen lee por filas, si no lleva máscara ni clave de color? Con lejos, también los que no son de la
  * caja exacta y pinta bp_imagen_lejos: los que se reducen más y los que llevan perfil o Cal. */
 static bool bp_por_filas_vale(const bp_image_info *info, bp_mat ctm, bool lejos) {
     return info->is_dct && !info->is_mask && !info->transformacion && (lejos || !info->cal.hay) && info->is_default_decode &&
-           (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY) && info->comps == (info->cs_type == BP_CS_RGB ? 3 : 1) &&
-           info->img_w * info->img_h >= BP_FILAS_MIN && (lejos ? bp_caja_ejes_vale(info, ctm) : bp_caja_medida_vale(info, ctm)) &&
+           ((info->cs_type == BP_CS_RGB && info->comps == 3) || (info->cs_type == BP_CS_GRAY && info->comps == 1) ||
+            (info->cs_type == BP_CS_CMYK && info->comps == 4 && !info->cal.tintas)) &&
+           info->img_w * info->img_h >= (info->comps == 4 ? BP_FILAS_MIN_TINTAS : BP_FILAS_MIN) && (lejos ? bp_caja_ejes_vale(info, ctm) : bp_caja_medida_vale(info, ctm)) &&
            bp_reducida((double)info->img_w / fabs(ctm.a), (double)info->img_h / fabs(ctm.d));
 }
 static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, size_t row_bytes) {
@@ -6703,10 +6737,12 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
     uint8_t *mem = (uint8_t *)malloc((size_t)nt * sitio + (size_t)dst_w);
     int *dy = (int *)malloc((size_t)h * 3u * sizeof(int));
     uint32_t *peso = (uint32_t *)malloc((size_t)h * 2u * sizeof(uint32_t));
-    if (!mem || !dy || !peso) {
+    int32_t *filas = (int32_t *)calloc((size_t)dst_h, 2u * sizeof(int32_t));
+    if (!mem || !dy || !peso || !filas) {
         free(mem);
         free(dy);
         free(peso);
+        free(filas);
         free(rp.cols);
         return false;
     }
@@ -6717,27 +6753,20 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
         vale[dx] = !(u < 0.0 || u > 1.0);
     }
     for (int64_t r = 0; r < h; r++) dy[3 * r] = bp_reparto_filas(&rp, r, dst_h, dy + 3 * r + 1, peso + 2 * r);
+    bp_caja_filas_de(dy, h, filas);
+    int tira = 0;
     bp_caja_tarea ta[32];
-    for (int t = 0; t < nt; t++)
+    for (int t = 0; t < nt; t++) {
         ta[t] = (bp_caja_tarea){pixels, row_bytes, info, &rp, surf, alpha, bm,
                                 !info->is_default_decode && (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY),
-                                dx0, dy0, dst_w, dst_h, (int)((int64_t)dst_h * t / nt), (int)((int64_t)dst_h * (t + 1) / nt),
-                                0, 0, inv, dy, peso, xa, xb, vale, mem + (size_t)t * sitio, NULL};
-    /* Las filas de la imagen de cada tarea: de la primera a la última que toca alguna de sus filas de salida. */
-    for (int t = 0; t < nt; t++) {
-        int64_t r0 = h, r1 = 0;
-        for (int64_t r = 0; r < h; r++)
-            for (int k = 0; k < dy[3 * r]; k++)
-                if (dy[3 * r + 1 + k] >= ta[t].y0 && dy[3 * r + 1 + k] < ta[t].y1) {
-                    if (r < r0) r0 = r;
-                    r1 = r + 1;
-                }
-        ta[t].r0 = r0;
-        ta[t].r1 = r1 > r0 ? r1 : r0;
+                                dx0, dy0, dst_w, dst_h, 0, dst_h, 0, 0, inv, dy, peso, xa, xb, vale, mem + (size_t)t * sitio,
+                                nt > 1 ? &tira : NULL, filas, NULL};
+        bp_caja_de_filas(&ta[t], filas);
     }
     if (bp_img_captura) {
         const bool guardada = bp_caja_guardar(ta, sitio, dy, peso);
         free(mem);
+        free(filas);
         if (guardada) return true;
         free(dy);
         free(peso);
@@ -6746,6 +6775,7 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
     }
     bp_lanzar(bp_caja_obrero, ta, sizeof(ta[0]), nt);
     free(mem);
+    free(filas);
     free(dy);
     free(peso);
     free(rp.cols);

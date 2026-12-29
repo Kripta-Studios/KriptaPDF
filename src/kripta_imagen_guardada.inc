@@ -104,7 +104,7 @@ static void bp_muestras_a_bytes(bp_muestras *m, bp_image_info *info, size_t *row
 
 static int bp_color_transform(bp_doc *doc, bp_arena *arena, const bp_val *dict);
 
-/* Cambia el JPEG que hay en m, de la imagen stm, por sus muestras. Las de una máscara, en gris. Con filas, de uno que saldría en RGB
+/* Cambia el JPEG que hay en m, de la imagen stm, por sus muestras. Las de una máscara, en gris. Con filas, de uno que saldría en RGB o CMYK
  * se dan sus planos (m->jpeg), y quien lo pinta pide las filas con stbi_kripta_filas: son las mismas muestras, sin que lleguen a estar
  * todas a la vez. filas son los bytes que pueden medir; con más, m->no_cabe. */
 static bool bp_muestras_jpeg(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
@@ -131,7 +131,7 @@ static bool bp_muestras_jpeg(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
         stbi__color_transform_pdf = bp_color_transform(doc, arena, stm->u.stream.dict);
     }
     stbi__hilos = hilos;
-    if (filas && !mascara && !m->propias && pide == 3 && stbi_kripta_es_jpeg(d, n)) {
+    if (filas && !mascara && !m->propias && pide >= 3 && stbi_kripta_es_jpeg(d, n)) {
         m->no_cabe = stbi_kripta_miden(d, n) > filas;
         stbi_kripta_planos *jp = m->no_cabe ? NULL : stbi_kripta_abrir(d, n, pide, hilos);
         stbi__color_transform_pdf = -1;
@@ -145,6 +145,20 @@ static bool bp_muestras_jpeg(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
         if (!jp) {
             m->n = 0;
             return false;
+        }
+        if (pide == 4 && jp->ch != 4) { /* el /ColorSpace dice cuatro y trae menos: entero, que quien lo pinta lo deja en tres */
+            m->n = (size_t)jp->w * (size_t)jp->h * 4u;
+            m->px = (uint8_t *)malloc(m->n + 8u);
+            if (m->px && !stbi_kripta_todo(jp, m->px)) {
+                free(m->px);
+                m->px = NULL;
+            }
+            m->w = jp->w;
+            m->h = jp->h;
+            m->ch = jp->ch;
+            stbi_kripta_cerrar(jp);
+            if (!m->px) m->n = 0;
+            return m->px != NULL;
         }
         m->jpeg = jp;
         m->w = jp->w;
@@ -519,7 +533,7 @@ static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
         if (d->imagenes && (d->imagenes->hay == BP_IMG_SITIOS || mide > BP_IMG_PAGADAS - d->imagenes->bytes)) bp_img_pagada_quitar(&d->imagenes->ultima[mascara]);
     /* la que no va a caber guardada se lee sin más: si gasta mucho, abajo habría que leerla otra vez */
     if (info->is_raw || (repetida && holgada && !info->is_dct && mide > bp_img_tope(doc))) repetida = false;
-    if (repetida && filas && (uint64_t)info->img_w * (uint64_t)info->img_h * 3u > bp_img_tope(doc)) repetida = false; /* ni el JPEG */
+    if (repetida && filas && (uint64_t)info->img_w * (uint64_t)info->img_h * (info->comps == 4 ? 4u : 3u) > bp_img_tope(doc)) repetida = false; /* ni el JPEG */
     const bool cogida = holgada && bp_adl_coger(doc, &k, info->is_dct, m, &aparte);
     bool vale = cogida;
     if (!cogida && (!repetida || !holgada)) {
