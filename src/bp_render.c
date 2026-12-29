@@ -1549,6 +1549,7 @@ enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2, /* de bp_grupo_modo */
        BP_GRUPO_FORMA = 4 };                              /* solo: la forma de lo que pinta (bp_ko_silueta) */
 static _Thread_local bool bp_ko_pide_forma; /* el formulario que se va a dibujar, con BP_GRUPO_FORMA (bp_form_xobject_dibujar lo recoge) */
 static _Thread_local bool bp_ko_sin_forma;  /* después: no ha podido ser */
+static _Thread_local bool bp_ko_quita;      /* y al pintarla se ha quitado alguna opacidad, máscara suave o imagen con alfa */
 static _Thread_local const float *bp_ko_forma_en; /* donde se pinta el objeto en curso si de él solo cuenta la forma, o NULL */
 static _Thread_local bool bp_ko_en_formas; /* bp_cupo.heredados es bp_cupo.formas (bp_ko_silueta) */
 static const float *bp_ko_debajo(const bp_surface *surf);
@@ -7772,7 +7773,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_v4_lote_init(&v4l);
     suaves.rectas = &v4l;
 #endif
-    bp_rs_tls = ko || otros ? NULL : &suaves; /* pintan en varias superficies */
+    bp_rs_tls = (ko && !(ko->forma && ko->suave)) || otros ? NULL : &suaves; /* pintan en varias superficies */
     const bp_ld_marco ld_marco = {gs_stack, &gs_top, surf, depth};
     const bp_ld_marco *const ld_marco_prev = bp_ld_marco_tls;
     bp_ld_marco_tls = &ld_marco;

@@ -367,7 +367,48 @@ static void con_cm(void) {
     }
 }
 
+/* Un formulario opaco cuyos recursos nombran un /ca .5 que nadie usa: su forma es su alfa, también en los bordes de un recorte curvo y a otra
+ * escala, y el knockout da lo mismo que el grupo sin /K. Con uno que sí lo usa, encima de otro del mismo color, el borde no deja ver el fondo. */
+static void bordes(void) {
+    enum { L = 1000, N = L * L * 4 };
+    uint8_t *lado[2] = {(uint8_t *)malloc(N), (uint8_t *)malloc(N)};
+    for (int usa = 0; usa < 2; usa++) {
+        for (int con = 0; con < 2; con++) {
+            pdf p = {0};
+            const char *a = usa ? ".9 .1 .1 rg 0 0 100 100 re f /B Do" : ".7 .1 .5 rg 0 0 100 30 re f q .45 0 0 .45 5 10 cm /B Do Q .1 .8 .7 rg 10 15 30 20 re f q .45 0 0 .45 5 10 cm /B Do Q q .3 0 0 .3 20 15 cm /B Do Q";
+            const char *b = usa ? "q 10 30 m 35 5 65 5 90 30 c 65 60 35 60 10 30 c W n .9 .1 .1 rg 0 0 100 100 re f Q /M5 gs 0 0 1 rg 45 25 10 10 re f"
+                                : "q 10 30 m 35 5 65 5 90 30 c 65 60 35 60 10 30 c W n .8 .7 .6 rg 0 0 100 100 re f Q";
+            const char *b1 = usa ? b : "/C Do", *rec = usa ? "/Resources 5 0 R" : "";
+            if (usa && !con) continue;
+            pdf_arbol(&p, 1, 3, 1);
+            pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>");
+            pdf_contenido(&p, "/A Do");
+            pdf_objeto(&p, "<< /XObject << /A 6 0 R /B 7 0 R /C 8 0 R >> /ExtGState << /M5 << /ca .5 >> >> >>");
+            pdf_flujo(&p, a, strlen(a), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /K %s /I true >> /Resources 5 0 R", con ? "true" : "false");
+            pdf_flujo(&p, b1, strlen(b1), "/Type /XObject /Subtype /Form /BBox [0 0 %d 70] /Group << /S /Transparency /I true >> %s", usa ? 100 : 98, rec);
+            pdf_flujo(&p, b, strlen(b), "/Type /XObject /Subtype /Form /BBox [0 0 98 70] /Group << /S /Transparency /I false >>");
+            pdf_acabar(&p);
+            bp_doc *d = pdf_abrir(&p);
+            dibujar(d, 0, L, L, 1, lado[con]);
+            bp_close(d);
+            pdf_liberar(&p);
+        }
+        int malos = 0, peor = 0;
+        for (int i = 0; i < N; i++) {
+            const int x = i / 4 % L, y = L - 1 - i / 4 / L;
+            if (usa && x > 440 && x < 560 && y > 240 && y < 360) continue; /* lo translúcido */
+            const int e = usa ? abs(lado[1][i] - (i % 4 == 0 ? 230 : i % 4 == 3 ? 255 : 26)) : abs(lado[1][i] - lado[0][i]);
+            malos += e > 0;
+            peor = e > peor ? e : peor;
+        }
+        COMPROBAR(peor <= 2, "bordes de un recorte curvo en un knockout, %s /ca: %d distintos, %d niveles", usa ? "con" : "sin usar", malos, peor);
+    }
+    free(lado[0]);
+    free(lado[1]);
+}
+
 int main(void) {
+    bordes();
     con_cm();
     lineas();
     hojas();

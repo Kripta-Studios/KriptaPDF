@@ -557,6 +557,7 @@ typedef struct bp_ko {
     bool agotado;        /* se acabó el presupuesto: el grupo se rehace por el camino de siempre */
     size_t todo;         /* si es un tramo de un grupo, los píxeles del entero */
     bool forma;          /* solo se busca la forma del contenido: cada objeto se pinta en el grupo, sin su opacidad */
+    bool suave;          /* con forma: los recortes, suaves; en un knockout no lo son, y su forma tiene que llevar los mismos bordes */
     float *silueta;      /* la del objeto en curso si es un formulario y no es su alfa (bp_ko_silueta), en el alfa de un RGBA; o NULL */
     float *hoja;         /* la superficie donde se pintan, a ceros entre objeto y objeto; NULL: ninguna aún */
     double pintado[4];   /* la caja de los objetos que ya ha compuesto; vacía si pintado[0] >= pintado[2] */
@@ -629,6 +630,7 @@ static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op, bp_surface *grupo
     bp_ko_actual = ko;
     gs->bm = BP_BM_NORMAL;
     if (ko->forma && gs->alfa_forma) return; /* son forma */
+    if (ko->forma && (ko->ca != 1.0f || ko->CA != 1.0f || ko->smask)) bp_ko_quita = true;
     gs->fill_alpha = 1.0f;
     gs->stroke_alpha = 1.0f;
     gs->smask_dict = NULL;
@@ -869,6 +871,8 @@ static bool bp_ko_silueta(bp_ko *ko, bp_res_cache *rc, const bp_val *res, const 
     if (!ko->forma) bp_ko_gasto_poner(doc, &ko->gasto);
     bp_ko_en_formas = true;
     bp_ko_pide_forma = true;
+    const bool quita = bp_ko_quita;
+    if (!ko->forma) bp_ko_quita = false;
     bp_ko_sin_forma = false;
     bp_do_formulario(doc, ko->arena, ko->fc, stm, res, gs, base_ctm, false, &s, ko->num_threads, ko->depth);
     bp_ko_pide_forma = false;
@@ -904,7 +908,10 @@ static bool bp_ko_silueta(bp_ko *ko, bp_res_cache *rc, const bp_val *res, const 
     const bool hecha = !bp_ko_sin_forma;
     bp_ko_sin_forma = false;
     if (ko->forma) return hecha;
-    if (hecha) ko->silueta = s.rgba;
+    /* Si no se ha quitado nada, su alfa es su forma, y con los bordes con que se dibujó: por una textura no son los de la pasada. */
+    const bool otra = hecha && bp_ko_quita;
+    bp_ko_quita = quita;
+    if (otra) ko->silueta = s.rgba;
     else memset(s.rgba, 0, (size_t)s.w * (size_t)s.h * 4u * sizeof(float));
     return false;
 }
@@ -919,7 +926,10 @@ static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, const bp_val *res, bp_masca
     gs->smask_dict = ko->smask;
     gs->ko_partes = false;
     if (ko->forma) {
-        if (mascara == BP_IM_ALFA) bp_ko_forma_imagen(ko, gs);
+        if (mascara == BP_IM_ALFA) {
+            bp_ko_quita = true;
+            bp_ko_forma_imagen(ko, gs);
+        }
         return true;
     }
     const int toda[4] = {0, 0, ko->grupo->w, ko->grupo->h};
@@ -1077,7 +1087,8 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
             bp_grupo_filas f = {.g = g, .fondo = en_surf, .paso = (size_t)surf->w, .copia = fondo, .tw = tw, .th = th};
             bp_grupo_por_filas(&f, num_threads);
         }
-        bp_ko ko = {.doc = doc, .arena = arena, .elem = gs_surf, .fondo = fondo, .alfa_g = alfa_g, .forma = forma, .sigue = todo.y1 > 0 && iy0 > todo.y0,
+        bp_ko ko = {.doc = doc, .arena = arena, .elem = gs_surf, .fondo = fondo, .alfa_g = alfa_g, .forma = forma,
+                    .suave = forma && !(bp_grupo_modo(doc, arena, form_stm, form_res) & BP_GRUPO_KNOCKOUT), .sigue = todo.y1 > 0 && iy0 > todo.y0,
                     .todo = (size_t)(todo.y1 - todo.y0) * (size_t)tw};
         ko.elem.rgba = elem;
         const bp_herencia *her = bp_her_semilla; /* lo recoge cada pasada */
