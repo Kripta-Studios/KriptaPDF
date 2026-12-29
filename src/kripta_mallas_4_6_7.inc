@@ -303,12 +303,11 @@ static void bp_malla_tensor(const double P[4][4][2], double u, double v, double 
 }
 
 /* pts: los 16 puntos del parche en el orden del flujo (ya en el dispositivo): p11 p12 p13 p14 p24 p34 p44
- * p43 p42 p41 p31 p21 y, en el tipo 7, p22 p23 p33 p32. col: colores en p11, p14, p44 y p41. */
-static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tensor,
-                            const double col[4][BP_MALLA_MAX_COMPS]) {
+ * p43 p42 p41 p31 p21 y, en el tipo 7, p22 p23 p33 p32. Los deja en P, y en b la caja [x0, y0, x1, y1] que los encierra.
+ * Devuelve en cuántas partes se divide cada lado, o 0 si no se puede ver nada de él. */
+static int bp_malla_puntos(const bp_malla_ctx *m, const double pts[16][2], bool tensor, double P[4][4][2], double b[4]) {
     static const int pos[16][2] = {{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 3}, {2, 3}, {3, 3}, {3, 2},
                                    {3, 1}, {3, 0}, {2, 0}, {1, 0}, {1, 1}, {1, 2}, {2, 2}, {2, 1}};
-    double P[4][4][2];
     for (int k = 0; k < (tensor ? 16 : 12); k++) {
         P[pos[k][0]][pos[k][1]][0] = pts[k][0];
         P[pos[k][0]][pos[k][1]][1] = pts[k][1];
@@ -326,20 +325,37 @@ static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tenso
     double minx = 1e300, maxx = -1e300, miny = 1e300, maxy = -1e300;
     for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++) {
-            if (!bp_finito(P[i][j][0]) || !bp_finito(P[i][j][1])) return;
+            if (!bp_finito(P[i][j][0]) || !bp_finito(P[i][j][1])) return 0;
             minx = fmin(minx, P[i][j][0]);
             maxx = fmax(maxx, P[i][j][0]);
             miny = fmin(miny, P[i][j][1]);
             maxy = fmax(maxy, P[i][j][1]);
         }
-    if (maxx < 0.0 || maxy < 0.0 || minx > (double)m->surf->w || miny > (double)m->surf->h) return;
+    if (maxx < 0.0 || maxy < 0.0 || minx > (double)m->surf->w || miny > (double)m->surf->h) return 0;
     double ext = fmax(maxx - minx, maxy - miny);
     int n = ext > 256.0 ? 32 : (int)ceil(ext / 8.0); /* ext puede pasar de INT_MAX o ser infinito */
     if (n < 2) n = 2;
     if (n > 32) n = 32;
-    /* Fuera de la caja donde se pinta, con el margen de bp_malla_tri, ninguno de sus triángulos cuenta más que como triángulo. */
-    if ((maxx < m->caja[0] - 4.0 || maxy < m->caja[1] - 4.0 || minx > m->caja[2] + 4.0 || miny > m->caja[3] + 4.0) &&
-        m->tri + 2u * (unsigned)(n * n) <= BP_MALLA_MAX_TRI) {
+    b[0] = minx;
+    b[1] = miny;
+    b[2] = maxx;
+    b[3] = maxy;
+    return n;
+}
+
+/* Fuera de la caja donde se pinta, con el margen de bp_malla_tri. */
+static inline bool bp_malla_fuera(const bp_malla_ctx *m, const double b[4]) {
+    return b[2] < m->caja[0] - 4.0 || b[3] < m->caja[1] - 4.0 || b[0] > m->caja[2] + 4.0 || b[1] > m->caja[3] + 4.0;
+}
+
+/* col: colores en p11, p14, p44 y p41. */
+static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tensor,
+                            const double col[4][BP_MALLA_MAX_COMPS]) {
+    double P[4][4][2], b[4];
+    const int n = bp_malla_puntos(m, pts, tensor, P, b);
+    if (n == 0) return;
+    /* Fuera de la caja, ninguno de sus triángulos cuenta más que como triángulo. */
+    if (bp_malla_fuera(m, b) && m->tri + 2u * (unsigned)(n * n) <= BP_MALLA_MAX_TRI) {
         m->tri += 2u * (unsigned)(n * n);
         return;
     }
@@ -364,11 +380,155 @@ static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tenso
     }
 }
 
+/* Parches por lotes y franjas (Kripta Studios, 2026-12-29). Se leen BP_MALLA_LOTE parches y se pintan entre varios hilos: cada
+ * uno pinta, en el orden del flujo, lo que cae en sus filas, así que en cada píxel se pisan en el mismo orden que con un hilo.
+ * Las cuentas de cada franja son las de sus filas y suman las de la caja entera. Los topes cortan en un triángulo que depende
+ * de todo lo anterior: un lote que podría llegar a alguno, según lo que como mucho recorre cada parche, va con un hilo. Un parche
+ * se prepara entero en cada franja que toca, así que con muchos altos tampoco compensa (bp_malla_lote_compensa). */
+#define BP_MALLA_LOTE       8192
+#define BP_MALLA_LOTE_COMPS 4       /* con más componentes, uno a uno */
+#define BP_MALLA_LOTE_MIN   200000u /* trabajo desde el que compensa: 40 por triángulo y uno por píxel */
+#define BP_MALLA_TROZO      256     /* parches que mide cada tarea */
+#define BP_MALLA_FRANJAS    64
+
+typedef struct {
+    double pts[16][2], col[4][BP_MALLA_LOTE_COMPS];
+} bp_malla_leido;
+
+typedef struct {
+    uint64_t tri, pix; /* los triángulos, y los píxeles que recorren como mucho */
+    uint64_t area;     /* la de las cajas de los parches */
+    int caja[4];
+} bp_malla_medida;
+
+typedef struct {
+    bp_malla_ctx *m;
+    bool tensor;
+    int hilos, n;
+    bp_malla_leido *p; /* NULL: uno a uno */
+    int (*filas)[3];   /* [y0, y1) que puede tocar cada uno, y sus triángulos */
+    bp_malla_medida medida[BP_MALLA_LOTE / BP_MALLA_TROZO];
+    int y0, y1, franjas;
+    uint64_t pix[BP_MALLA_FRANJAS], vistos[BP_MALLA_FRANJAS];
+} bp_malla_lote;
+
+static void bp_malla_lote_medir(void *arg, int t) {
+    bp_malla_lote *l = (bp_malla_lote *)arg;
+    const bp_malla_ctx *m = l->m;
+    bp_malla_medida z = {0, 0, 0, {m->caja[2], m->caja[3], m->caja[0], m->caja[1]}};
+    const int fin = (t + 1) * BP_MALLA_TROZO < l->n ? (t + 1) * BP_MALLA_TROZO : l->n;
+    for (int k = t * BP_MALLA_TROZO; k < fin; k++) {
+        double P[4][4][2], b[4], lado[2];
+        const int n = bp_malla_puntos(m, (const double (*)[2])l->p[k].pts, l->tensor, P, b);
+        l->filas[k][0] = l->filas[k][1] = l->filas[k][2] = 0;
+        z.tri += 2u * (unsigned)(n * n);
+        if (n == 0 || bp_malla_fuera(m, b)) continue;
+        int c[4]; /* con el margen de bp_malla_tri */
+        for (int e = 0; e < 4; e++) c[e] = (int)bp_clampd(e < 2 ? floor(b[e]) - 2.0 : ceil(b[e]) + 3.0, m->caja[e & 1], m->caja[2 + (e & 1)]);
+        if (c[0] >= c[2] || c[1] >= c[3]) continue;
+        l->filas[k][0] = c[1];
+        l->filas[k][1] = c[3];
+        l->filas[k][2] = 2 * n * n;
+        z.area += (uint64_t)(c[2] - c[0]) * (uint64_t)(c[3] - c[1]);
+        for (int e = 0; e < 2; e++) {
+            if (c[e] < z.caja[e]) z.caja[e] = c[e];
+            if (c[2 + e] > z.caja[2 + e]) z.caja[2 + e] = c[2 + e];
+            /* Entre dos puntos seguidos de la retícula no hay más que 3 / n veces lo que se separan los de control. */
+            double du = 0.0, dv = 0.0;
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 4; j++) {
+                    du = fmax(du, fabs(P[i + 1][j][e] - P[i][j][e]));
+                    dv = fmax(dv, fabs(P[j][i + 1][e] - P[j][i][e]));
+                }
+            const double todo = c[2 + e] - c[e];
+            lado[e] = 3.0 * (du + dv) / n + 6.0;
+            if (!(lado[e] < todo)) lado[e] = todo;
+        }
+        z.pix += (uint64_t)(2.0 * n * n * lado[0] * lado[1]) + 1u;
+    }
+    l->medida[t] = z;
+}
+
+static void bp_malla_lote_uno(bp_malla_ctx *m, const bp_malla_lote *l, int k) {
+    double col[4][BP_MALLA_MAX_COMPS];
+    for (int e = 0; e < 4; e++) memcpy(col[e], l->p[k].col[e], (size_t)m->nc * sizeof(col[0][0]));
+    bp_malla_parche(m, (const double (*)[2])l->p[k].pts, l->tensor, (const double (*)[BP_MALLA_MAX_COMPS])col);
+}
+
+static void bp_malla_lote_franja(void *arg, int t) {
+    bp_malla_lote *l = (bp_malla_lote *)arg;
+    bp_malla_ctx m = *l->m;
+    const int64_t alto = l->y1 - l->y0;
+    m.caja[1] = l->y0 + (int)(alto * t / l->franjas);
+    m.caja[3] = l->y0 + (int)(alto * (t + 1) / l->franjas);
+    m.tri = 0;
+    m.pix = m.vistos = 0;
+    m.aparte = false; /* lo que pisa el lote ya está apuntado y limpio */
+    for (int k = 0; k < l->n; k++)
+        if (l->filas[k][0] < m.caja[3] && l->filas[k][1] > m.caja[1]) bp_malla_lote_uno(&m, l, k);
+    l->pix[t] = m.pix;
+    l->vistos[t] = m.vistos;
+}
+
+/* Deja en l las franjas de las filas [y0, y1) y dice si con ellas se tarda bastante menos que con un hilo: lo que cuesta preparar los
+ * triángulos de cada parche, una vez por cada franja que toca, y pintar sus píxeles, entre los hilos. area es la de sus cajas. */
+#define BP_MALLA_PIXEL 4u /* lo que cuesta un píxel; un triángulo, 40 */
+static bool bp_malla_lote_compensa(bp_malla_lote *l, int y0, int y1, uint64_t area) {
+    const int64_t alto = y1 - y0;
+    l->y0 = y0;
+    l->y1 = y1;
+    l->franjas = 3 * l->hilos < BP_MALLA_FRANJAS ? 3 * l->hilos : BP_MALLA_FRANJAS;
+    if (l->franjas > alto) l->franjas = (int)alto;
+    if (alto <= 0) return true; /* no se ve ninguno: solo se cuentan */
+    uint64_t una = 0, todas = 0;
+    for (int k = 0; k < l->n; k++) {
+        if (l->filas[k][2] == 0) continue;
+        const int64_t a = ((l->filas[k][0] - y0 + 1) * (int64_t)l->franjas - 1) / alto, b = ((l->filas[k][1] - y0) * (int64_t)l->franjas - 1) / alto;
+        una += (uint64_t)l->filas[k][2];
+        todas += (uint64_t)l->filas[k][2] * (uint64_t)(b - a + 1);
+    }
+    const uint64_t pinta = area * BP_MALLA_PIXEL;
+    return (todas * 40u + pinta) * 4u <= (una * 40u + pinta) * 3u * (uint64_t)l->hilos;
+}
+
+static void bp_malla_lote_pintar(bp_malla_lote *l) {
+    bp_malla_ctx *m = l->m;
+    const int trozos = (l->n + BP_MALLA_TROZO - 1) / BP_MALLA_TROZO;
+    if (l->n == 0 || m->lleno) return;
+    bp_p_repartir(bp_malla_lote_medir, l, trozos, l->hilos);
+    bp_malla_medida z = l->medida[0];
+    for (int t = 1; t < trozos; t++) {
+        const bp_malla_medida *o = &l->medida[t];
+        z.tri += o->tri;
+        z.pix += o->pix;
+        z.area += o->area;
+        for (int e = 0; e < 2; e++) {
+            if (o->caja[e] < z.caja[e]) z.caja[e] = o->caja[e];
+            if (o->caja[2 + e] > z.caja[2 + e]) z.caja[2 + e] = o->caja[2 + e];
+        }
+    }
+    if (m->tri + z.tri > BP_MALLA_MAX_TRI || m->vistos + z.pix > BP_MALLA_MAX_VISTOS || z.tri * 40u + z.pix < BP_MALLA_LOTE_MIN ||
+        !bp_malla_lote_compensa(l, z.caja[1], z.caja[3], z.area)) {
+        for (int k = 0; k < l->n && !m->lleno; k++) bp_malla_lote_uno(m, l, k);
+    } else {
+        m->tri += (uint32_t)z.tri;
+        if (z.caja[0] < z.caja[2] && z.caja[1] < z.caja[3]) {
+            if (m->aparte) bp_malla_pisar(m, z.caja[0], z.caja[1], z.caja[2], z.caja[3]);
+            bp_p_repartir(bp_malla_lote_franja, l, l->franjas, l->hilos);
+            for (int t = 0; t < l->franjas; t++) {
+                m->pix += l->pix[t];
+                m->vistos += l->vistos[t];
+            }
+        }
+    }
+    l->n = 0;
+}
+
 /* Dibuja un sombreado de malla tipo 4, 5 (con lo dicho arriba), 6 o 7. Devuelve 0 si lo dibujó (aunque sea en parte) y
  * -1 si no. */
 int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm,
                            const uint8_t *clip_mask, const int *caja, float alpha, bp_blend_mode bm,
-                           bp_surface *surf) {
+                           bp_surface *surf, int num_threads) {
     if (!doc || !sh_stm || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) return -1;
     bp_val *st = bp_resolve(doc, arena, (bp_val *)sh_stm);
     if (!st || st->type != BP_VAL_STREAM) return -1;
@@ -444,6 +604,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     if (caja) memcpy(m.caja, caja, sizeof(m.caja));
     m.alpha = alpha;
     m.bm = bm;
+    bp_malla_lote *lote = NULL;
     bp_cs_info base = cs; /* el espacio en que se interpola */
     const bool indice = cs.kind == BP_CS_INDEXED && !has_fn;
     if (indice) {
@@ -543,6 +704,23 @@ otra:
         }
     } else {
         bool tensor = (tipo == 7);
+        /* Con función o tinta el color no se puede pedir desde varios hilos. Un parche ocupa como poco lo de uno con borde común. */
+        const size_t cada = (size_t)(bflag + (tensor ? 24 : 16) * bcoord + 2 * nc * bcomp + 7) / 8u;
+        if (num_threads > 1 && !has_fn && cs.kind != BP_CS_TINT && m.nc <= BP_MALLA_LOTE_COMPS && len / cada > 1) {
+            const size_t caben = len / cada + 1u < BP_MALLA_LOTE ? len / cada + 1u : BP_MALLA_LOTE;
+            lote = (bp_malla_lote *)calloc(1, sizeof(*lote));
+            if (lote) {
+                lote->m = &m;
+                lote->tensor = tensor;
+                lote->hilos = num_threads;
+                lote->p = (bp_malla_leido *)malloc(caben * sizeof(*lote->p));
+                lote->filas = (int (*)[3])malloc(caben * sizeof(*lote->filas));
+                if (!lote->filas) {
+                    free(lote->p);
+                    lote->p = NULL;
+                }
+            }
+        }
         int npts = tensor ? 16 : 12;
         double pts[16][2], prev[16][2];
         double col[4][BP_MALLA_MAX_COMPS], pcol[4][BP_MALLA_MAX_COMPS];
@@ -570,7 +748,14 @@ otra:
             for (int k = desde; k < npts; k++) BP_MALLA_PUNTO(pts[k][0], pts[k][1]);
             for (int k = cdesde; k < 4; k++) BP_MALLA_COLOR(col[k]);
             bp_malla_alinear(&b);
-            bp_malla_parche(&m, (const double (*)[2])pts, tensor, (const double (*)[BP_MALLA_MAX_COMPS])col);
+            if (lote && lote->p) {
+                bp_malla_leido *p = &lote->p[lote->n++];
+                memcpy(p->pts, pts, sizeof(pts));
+                for (int k = 0; k < 4; k++) memcpy(p->col[k], col[k], (size_t)m.nc * sizeof(col[0][0]));
+                if (lote->n == BP_MALLA_LOTE) bp_malla_lote_pintar(lote);
+            } else {
+                bp_malla_parche(&m, (const double (*)[2])pts, tensor, (const double (*)[BP_MALLA_MAX_COMPS])col);
+            }
             memcpy(prev, pts, sizeof(prev));
             memcpy(pcol, col, sizeof(pcol));
             hay_prev = true;
@@ -579,6 +764,12 @@ otra:
 #undef BP_MALLA_PUNTO
 #undef BP_MALLA_COLOR
 fin:
+    if (lote) {
+        bp_malla_lote_pintar(lote);
+        free(lote->p);
+        free(lote->filas);
+        free(lote);
+    }
     /* La del tipo 5 que no cabe la pinta entera bp_render_shading_type5, en vez de quedarse a medias. */
     if (m.cuenta && !(tipo == 5 && m.lleno)) {
         if (has_fn && m.pix > BP_MALLA_TABLA_PIX) {
@@ -624,11 +815,11 @@ static bool bp_malla5_no_rgb(const bp_cs_info *cs, bool has_func) {
  * false si no la ha pintado: es tan densa que basta con el color de los vértices. */
 static bool bp_malla5_exacta(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm, const uint8_t *clip_mask,
                              float alpha, bp_blend_mode bm, bp_surface *surf, uint8_t *out_rgba8) {
-    if (!out_rgba8) return bp_render_shading_mesh(doc, arena, sh_stm, ctm, clip_mask, NULL, alpha, bm, surf) == 0;
+    if (!out_rgba8) return bp_render_shading_mesh(doc, arena, sh_stm, ctm, clip_mask, NULL, alpha, bm, surf, 1) == 0;
     const size_t n = (size_t)surf->w * (size_t)surf->h * 4u;
     bp_surface ts = {surf->w, surf->h, (float *)calloc(n, sizeof(float)), false, NULL, 0.0f};
     if (!ts.rgba) return false;
-    const bool hecho = bp_render_shading_mesh(doc, arena, sh_stm, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts) == 0;
+    const bool hecho = bp_render_shading_mesh(doc, arena, sh_stm, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts, 1) == 0;
     for (size_t i = 0; hecho && i < n; i++) out_rgba8[i] = (uint8_t)(bp_clampf(ts.rgba[i], 0.0f, 1.0f) * 255.0f + 0.5f);
     free(ts.rgba);
     return hecho;

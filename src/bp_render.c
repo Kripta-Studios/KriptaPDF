@@ -3542,14 +3542,14 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                 return;
             }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
-            bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts);
+            bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
             const float *lum = bp_mascara_suave(doc, arena, fc, smask_dict, smask_ctm, resources, clip_mask, surf, caja,
                                                 num_threads, depth, &propia);
             bp_composite_surface_caja(surf, &ts, caja, lum, alpha, bm, num_threads);
             free(propia);
             free(srgba);
         } else {
-            bp_render_shading_mesh(doc, arena, sh_val, ctm, clip_mask, limite, alpha, bm, surf);
+            bp_render_shading_mesh(doc, arena, sh_val, ctm, clip_mask, limite, alpha, bm, surf, num_threads);
         }
         return;
     }
