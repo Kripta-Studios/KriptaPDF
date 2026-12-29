@@ -14,7 +14,8 @@
 #include "kripta_anot_dibujadas.inc"
 #include "kripta_anot_campos.inc"
 
-#define BP_ANOT_MAX 4096
+/* Las que se miran de una página. La norma no pone tope; este es de memoria y de tiempo: cada una leída se queda en la arena de la página. */
+#define BP_ANOT_MAX 65536
 
 /* Los tipos de la tabla 169, y los dos que añade ISO 32000-2. */
 static bool bp_anot_de_la_norma(const bp_val *tipo) {
@@ -174,6 +175,7 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     xd->type = BP_VAL_DICT;
     xd->u.dict.kvs = xkv;
     xd->u.dict.len = nx;
+    if (nx > BP_DIC_CORTO && bp_dict_juntar(arena, xkv, nx, &xd->u.dict.orden) < 0) return NULL; /* miles: que el Do no las recorra */
     xd->u.dict.cap = n;
     const bp_val *pr = page->resources;
     int np = (pr && pr->type == BP_VAL_DICT) ? pr->u.dict.len : 0;
@@ -195,10 +197,14 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
         const int ns = suyo && suyo->type == BP_VAL_DICT ? suyo->u.dict.len : 0;
         bp_dict_kv *kv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)(ne + ns) * sizeof(bp_dict_kv));
         if (!kv) return NULL;
-        memcpy(kv, ekv, (size_t)ne * sizeof(bp_dict_kv));
-        if (ns > 0) memcpy(kv + ne, suyo->u.dict.kvs, (size_t)ns * sizeof(bp_dict_kv));
+        const bool ancho = ne + ns > BP_DIC_CORTO; /* bp_dict_juntar deja el último de cada nombre, y al recorrerlo vale el primero */
+        memcpy(kv + (ancho ? ns : 0), ekv, (size_t)ne * sizeof(bp_dict_kv));
+        if (ns > 0) memcpy(kv + (ancho ? 0 : ne), suyo->u.dict.kvs, (size_t)ns * sizeof(bp_dict_kv));
+        int *orden = NULL;
+        const int juntos = ancho ? bp_dict_juntar(arena, kv, ne + ns, &orden) : ne + ns;
+        if (juntos < 0) return NULL;
         rkv[nr].key = "ExtGState";
-        rkv[nr].val = bp_anot_val(arena, (bp_val){.type = BP_VAL_DICT, .u.dict = {.kvs = kv, .len = ne + ns, .cap = ne + ns}});
+        rkv[nr].val = bp_anot_val(arena, (bp_val){.type = BP_VAL_DICT, .u.dict = {.kvs = kv, .len = juntos, .cap = ne + ns, .orden = orden}});
         if (!rkv[nr++].val) return NULL;
     }
     if (fuentes) { /* las de los campos, delante de las de la página */
