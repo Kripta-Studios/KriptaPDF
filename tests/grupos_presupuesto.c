@@ -6,14 +6,18 @@
 
 #define GRUPO "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceRGB >> "
 #define AISLADO "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true /CS /DeviceRGB >> "
+/* Su borde, fuera de los grupos. */
+#define GRANDE "/Type /XObject /Subtype /Form /BBox [-50 -50 150 150] /Group << /S /Transparency /I true /CS /DeviceRGB >> "
+#define FONDO "0.9 1 0.6 rg -50 -50 200 200 re "
 #define MEZCLA "/ExtGState << /M << /BM /Multiply >> /T << /ca 0.7 >> >> "
 
-enum { LADO = 500, VECES = 12, PROPIOS = 4, CASOS = 1 }; /* PROPIOS: objetos de cada repetición, para que ninguna aproveche las texturas de otra */
+enum { LADO = 500, VECES = 12, PROPIOS = 4, CASOS = 2 }; /* PROPIOS: objetos de cada repetición, para que ninguna aproveche las texturas de otra */
 static uint8_t una[LADO * LADO * 4], dos[LADO * LADO * 4], solas[LADO * LADO * 4];
 
 /* Los grupos G, donde la pasada aislada no hace falta y donde sí. */
 static const char *const donde[CASOS][2] = {
     {"/G Do 0 0 1 rg 1 1 3 3 re f", "0 0 1 rg 1 1 3 3 re f /G Do"}, /* sobre nada; con una esquina pintada */
+    {FONDO "f /G Do 0 0 1 rg 1 1 4.5 4.5 re f", FONDO "2 2 3 3 re f* /G Do 0 0 1 rg 1 1 4.5 4.5 re f"}, /* sobre un fondo opaco, que redondea de otra forma: hasta un nivel; con un hueco, que se tapa después */
 };
 
 /* Los píxeles en que difieren a y b en más de tol, en la muestra k o, con k < 0, en todos. */
@@ -44,7 +48,7 @@ static void probar(int caso) {
         /* Uno aislado, que va por su textura, con el 3 dentro; el grupo que lo lleva, y los dos sitios de este. */
         poner(&dic[i][0], AISLADO "/Resources << /XObject << /D 3 0 R >> >>");
         poner(&dic[i][1], GRUPO "/Resources << " MEZCLA "/XObject << /F %d 0 R >> >>", num);
-        for (int j = 0; j < 2; j++) poner(&dic[i][2 + j], AISLADO "/Resources << /XObject << /G %d 0 R >> >>", num + 1);
+        for (int j = 0; j < 2; j++) poner(&dic[i][2 + j], GRANDE "/Resources << /XObject << /G %d 0 R >> >>", num + 1);
         const char *const datos[PROPIOS] = {
             "0.9 0.9 0.4 rg 0 0 50 50 re f /D Do",
             "q /M gs 0.8 0.9 0.7 rg 5 5 80 80 re f Q q 0.7 0 0 0.7 9 20 cm /T gs /F Do Q",

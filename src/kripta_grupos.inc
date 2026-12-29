@@ -1014,14 +1014,18 @@ static void bp_grupo_por_filas(bp_grupo_filas *f, int num_threads) {
     bp_p_repartir(bp_grupo_filas_trozo, f, (f->th + BP_GRUPO_TROZO - 1) / BP_GRUPO_TROZO, nt);
 }
 
-/* ¿No hay nada pintado en los tw x th píxeles de f, de paso píxeles por fila? */
-static bool bp_grupo_vacio(const float *f, size_t paso, int tw, int th) {
+/* El fondo de un grupo no aislado, los tw x th píxeles de f, de paso píxeles por fila. */
+enum { BP_FONDO_MIXTO, BP_FONDO_VACIO, BP_FONDO_OPACO };
+static int bp_grupo_fondo(const float *f, size_t paso, int tw, int th) {
+    const bool opaco = f[3] == 1.0f;
+    if (!opaco && f[3] != 0.0f) return BP_FONDO_MIXTO;
     for (int y = 0; y < th; y++, f += paso * 4u) {
-        int hay = 0;
-        for (size_t i = 0; i < (size_t)tw * 4u; i++) hay |= f[i] != 0.0f;
-        if (hay) return false;
+        int otro = 0;
+        if (opaco) for (size_t i = 0; i < (size_t)tw; i++) otro |= f[4u * i + 3u] != 1.0f;
+        else for (size_t i = 0; i < (size_t)tw * 4u; i++) otro |= f[i] != 0.0f;
+        if (otro) return BP_FONDO_MIXTO;
     }
-    return true;
+    return opaco ? BP_FONDO_OPACO : BP_FONDO_VACIO;
 }
 
 /* Lo que queda de pintura de texto (bp_kf_gastar), los bytes descodificados en la página y las texturas guardadas que han gastado
@@ -1036,9 +1040,9 @@ static bp_grupo_leido bp_grupo_leer_cupos(bp_doc *doc) {
                             bp_grupos_texturas + bp_smask_texturas};
 }
 
-/* Un grupo no aislado sobre un fondo vacío se acaba de dibujar, desde antes, trabajo y rt: ¿daría lo mismo la pasada aislada? Si
- * es que sí, la página queda como si se hubiera hecho. Es que no si en ella se podría acabar un presupuesto, o si gastaría menos que la
- * primera: las texturas que esta ha guardado o pagado ya no gastan. marcas: las que había en bp_mg_libro. */
+/* Un grupo no aislado se acaba de dibujar sobre su fondo, desde antes, trabajo y rt, y la pasada aislada no haría falta: ¿se puede dejar la
+ * página como si se hubiera hecho? Es que no si en ella se podría acabar un presupuesto, o si gastaría menos que la primera: las texturas que
+ * esta ha guardado o pagado ya no gastan. marcas: las que había en bp_mg_libro. */
 static bool bp_grupo_sobra_pasada(bp_doc *doc, const bp_form_cuenta *antes, int64_t trabajo, int64_t rt, const bp_grupo_leido *leido,
                                   int marcas) {
     const bp_grupo_leido ya = bp_grupo_leer_cupos(doc);
@@ -1071,9 +1075,10 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
     float *elem = knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
     float *alfa_g = no_aislado && knockout ? (float *)calloc(n, sizeof(float)) : NULL;
     const bool dentro = bp_grupo_en_pasada, dos = no_aislado && !knockout; /* dos: con la pasada aislada */
-    bool vacio = dos && !dentro && todo.y1 == 0 && bp_vt.w == 0 && bp_grupo_vacio(en_surf, (size_t)surf->w, tw, th);
-    float *iso = dos && !vacio ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
-    bool hecho = g && (!no_aislado || (knockout ? fondo && alfa_g : vacio || iso != NULL)) && (!knockout || elem);
+    int de = dos && !dentro && todo.y1 == 0 ? bp_grupo_fondo(en_surf, (size_t)surf->w, tw, th) : BP_FONDO_MIXTO;
+    if ((de == BP_FONDO_VACIO && bp_vt.w != 0) || (de == BP_FONDO_OPACO && (bm != BP_BM_NORMAL || inicial))) de = BP_FONDO_MIXTO; /* inicial: se compone en otra superficie */
+    float *iso = dos && de == BP_FONDO_MIXTO ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
+    bool hecho = g && (!no_aislado || (knockout ? fondo && alfa_g : de != BP_FONDO_MIXTO || iso != NULL)) && (!knockout || elem);
     if (!hecho) bp_pintura_dudosa(); /* se pintará sin ser un grupo */
     bp_surface gs_surf = *surf; /* con sus muestras por píxel */
     gs_surf.w = tw;
@@ -1084,7 +1089,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
     sub_ctm.f -= (double)iy0;
     bp_rs_memoria bordes = {.en_sitio = true, .x0 = ix0, .y0 = iy0, .bbox = caja, .bbox_ctm = sub_ctm}, primeros = bordes; /* de la pasada aislada y de la primera */
     if (hecho) {
-        if (no_aislado && !vacio) {
+        if (no_aislado && de != BP_FONDO_VACIO) {
             bp_grupo_filas f = {.g = g, .fondo = en_surf, .paso = (size_t)surf->w, .copia = fondo, .tw = tw, .th = th};
             bp_grupo_por_filas(&f, num_threads);
         }
@@ -1112,7 +1117,11 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
         bp_rs_prestada = NULL;
         bp_ko_semilla = NULL;
         bool sin_memoria = false; /* para la pasada aislada */
-        if (vacio) {
+        if (de == BP_FONDO_OPACO && (primeros.n > 0 || !bp_grupo_sobra_pasada(doc, &cuenta, trabajo, rt, &leido, marcas))) {
+            de = BP_FONDO_MIXTO;
+            if (!ko.agotado && !(iso = (float *)calloc(n * 4u, sizeof(float)))) sin_memoria = true;
+        }
+        if (de == BP_FONDO_VACIO) { /* lo mismo que la pasada aislada (11.4.8 con a0 = 0) */
             const bool sobra = bp_grupo_sobra_pasada(doc, &cuenta, trabajo, rt, &leido, marcas);
             if (!sobra || primeros.n > 0) iso = (float *)calloc(n * 4u, sizeof(float));
             if (sobra) { /* sus bordes son los de esta */
@@ -1123,7 +1132,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                 else bordes.n = 0; /* sin memoria para juntarlos con otros */
                 if (!iso && primeros.n + esta.n > 0) bp_pintura_dudosa();
             } else {
-                vacio = false;
+                de = BP_FONDO_MIXTO;
                 if (!iso) sin_memoria = true;
             }
         }
@@ -1131,7 +1140,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
             ko.agotado = true;
             bp_pintura_dudosa(); /* se pintará sin ser un grupo */
         }
-        if (dos && !vacio && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
+        if (dos && de == BP_FONDO_MIXTO && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
             /* Con los bordes de la otra pasada: un formulario que allí se dibujó directo, aquí también. En un grupo dentro de
              * otro no se repite, porque el trabajo se doblaría con cada nivel. */
             if (!dentro) {
@@ -1153,9 +1162,11 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
         hecho = !ko.agotado;
     }
     if (hecho) {
-        if (no_aislado) {
+        /* Sobre un fondo opaco c0 no hay que quitarlo: con la opacidad que sea, a, la del grupo sin él y el peso w de la composición, sale
+         * c0 + w * (g - c0), que es g puesto encima como si fuera opaco (11.4.8 con a0 = 1). */
+        if (no_aislado && de != BP_FONDO_OPACO) {
             bp_grupo_filas f = {.g = g, .fondo = en_surf, .paso = (size_t)surf->w, .tw = tw, .th = th,
-                                .ag = knockout ? alfa_g : (vacio ? g : iso) + 3, .paso_ag = knockout ? 1u : 4u};
+                                .ag = knockout ? alfa_g : (de == BP_FONDO_VACIO ? g : iso) + 3, .paso_ag = knockout ? 1u : 4u};
             bp_grupo_por_filas(&f, num_threads);
         }
         bordes.imagen |= primeros.imagen;
