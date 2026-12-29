@@ -2101,7 +2101,7 @@ static inline int8_t bp_edge_dir(const bp_edge *e) {
 
 typedef struct bp_act_x {
     float x;
-    int8_t dir;
+    int dir; /* lo que suma a la vuelta: 1 o -1, o las veces que va (scanline_fill_task.veces) */
     int e; /* índice de la arista: desempata cortes en la misma x */
 } bp_act_x;
 
@@ -2521,6 +2521,7 @@ typedef struct scanline_fill_task {
     bool trayecto;  /* las aristas, sin ordenar: en el orden del trayecto (kripta_relleno_letras.inc) */
     bool cobertura; /* clip_mask_out recibe la cobertura en vez de quedarse con los píxeles cubiertos a medias o más */
     const struct relleno_directo *directo; /* con trayecto: a la salida de 8 bits (kripta_relleno_directo.inc), o NULL */
+    const int *veces; /* cuántas veces va cada arista, con su sentido (kripta_recorte_juntas.inc); NULL: una, con el que tiene */
 } scanline_fill_task;
 
 /* Listas del barrido en un solo bloque de capacidad *cap (0 la primera vez): xs (cortes de una subfila), aux y cub
@@ -2720,6 +2721,7 @@ static void *scanline_fill_worker(void *arg) {
     int ne = t->num_edges;
     const int *left_w = t->left_w;
     int left_y0 = t->left_y0;
+    const int *const veces = t->veces;
 
     float *row_cov = (float *)calloc((size_t)w, sizeof(float));
     if (!row_cov) return NULL;
@@ -2778,7 +2780,7 @@ static void *scanline_fill_worker(void *arg) {
                 const bp_edge *e = &edges[act[i]];
                 if (e->ymin <= ys && ys < bp_edge_ymax(e)) {
                     double ex = e->x0 + (ys - e->ymin) * e->dx_dy;
-                    int d = bp_edge_dir(e);
+                    const int d = veces ? veces[act[i]] : bp_edge_dir(e);
                     if (ex <= 0.0) {
                         winding += d;
                     } else if (ex < (double)w) {
@@ -2952,6 +2954,7 @@ static void k0_barrer(const scanline_fill_task *t, int num_threads) {
 
 #ifdef KRIPTA_KR_LS
 #include "kripta_relleno_rejilla.inc"
+#include "kripta_recorte_juntas.inc"
 #define BP_V4G_REG "+x" /* para BP_V4G_OPACO; en arm64, "+w" */
 #else
 #define BP_V4G_REG "+m" /* puede no haber registro de coma flotante */
@@ -3047,7 +3050,7 @@ void bp_rast_fill_path_fino(const bp_path *path, bp_mat ctm, bool even_odd,
         }
 
         k0_barrer(&(scanline_fill_task){edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-                                        surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL}, num_threads);
+                                        surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL, NULL}, num_threads);
         free(edges);
         free(left_w);
     }
@@ -3100,7 +3103,7 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
     if (ty0 < ty1) {
         scanline_fill_task t = {
             edges, ne, left_w, 0, even_odd, ty0, ty1, surf->w,
-            surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL
+            surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL, NULL
         };
         scanline_fill_worker(&t);
     }
@@ -3257,7 +3260,7 @@ static void relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_
     if (ty0 >= ty1) return;
     scanline_fill_task t = {
         f->edges, f->ne, f->left_w, 0, f->even_odd, ty0, ty1, surf->w,
-        surf, clip_mask, NULL, f->r, f->g, f->b, f->a, f->bm, f->trayecto, false, directo
+        surf, clip_mask, NULL, f->r, f->g, f->b, f->a, f->bm, f->trayecto, false, directo, NULL
     };
     /* en el orden del trayecto, las de estas filas están repartidas por toda la lista: se apartan, y en el mismo orden */
     enum { CABEN = 256 };
@@ -3441,6 +3444,7 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
             if (bp_rast_clip_caja(path, ctm, even_odd, clip_mask, w, h, caja, true) >= 0) return;
         }
 #ifdef KRIPTA_KR_LS
+        if (juntas_recortar(path, ctm, even_odd, clip_mask, w, h, f0, f1, num_threads)) return;
         if (kr_recortar(path, ctm, even_odd, clip_mask, w, h, f0, f1, num_threads)) return;
 #endif
         edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
@@ -3457,7 +3461,7 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     memset(&clip_mask[(size_t)f0 * (size_t)w], 0, (size_t)(y0 - f0) * (size_t)w);
     memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(f1 - y1) * (size_t)w);
     k0_barrer(&(scanline_fill_task){edges, ne, left_w, 0, even_odd, y0, y1, w,
-                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false, false, NULL}, num_threads);
+                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false, false, NULL, NULL}, num_threads);
     free(edges);
     free(left_w);
 }

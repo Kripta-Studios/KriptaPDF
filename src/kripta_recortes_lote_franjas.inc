@@ -218,6 +218,8 @@ typedef struct { bp_c1_lote *l; int part; } c1_arg;
 /* Aristas de una operación de C1 (las de su banda son a lo sumo puntos + subtrayectos de la ruta). Con más, la
  * operación va por K0: el trabajo por fila (8 entradas por arista y el doble en intervalos) desbordaría int. */
 #define C1_MAX_ARISTAS (1 << 26)
+/* Un recorte de más puntos no va en el lote, que los copia y los guarda: lo hace K0 con la ruta que hay (kripta_recorte_juntas.inc). */
+#define BP_C1_RECORTE_PUNTOS (1 << 20)
 
 static bool c1_tmp_asegurar(c1_tmp *t, int act_need, int w) {
     if (act_need > C1_MAX_ARISTAS) return false;
@@ -2472,6 +2474,7 @@ static void c1_quizas_ejecutar(bp_c1_lote *l) {
 bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd) {
     if (!l || !l->activo || !path) return false;
     if (!l->recortado && l->nops + l->faltan > 0) return false; /* lo ha abierto un relleno (bp_rs_c1_abrir): este recorte abre otro */
+    if (path->pt_len >= BP_C1_RECORTE_PUNTOS) return false; /* K0, sin copiarla */
     c1_op *o = c1_op_nueva(l);
     if (!o) return false;
     o->tipo = C1_RECORTE;
