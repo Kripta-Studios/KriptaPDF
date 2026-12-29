@@ -13058,7 +13058,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         } else if (p.r != 0) {
             p.r = r;
         }
-        if (!cabe && p.falta == 0) p.falta = 1; /* falta lo de más adentro, y es por memoria */
+        if (!cabe) { /* falta lo de más adentro, y es por memoria: un error */
+            p.falta = 2;
+            p.r = -1;
+        }
     }
     bp_estreno_acabar(&e);
     bp_a_medias = !hecha || p.falta != 0;

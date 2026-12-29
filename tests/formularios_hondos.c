@@ -110,9 +110,12 @@ int main(void) {
     dibujar(d, 0, LADO, LADO, 1, a);
     COMPROBAR(bp_render_incomplete() == 0, "300 niveles: dice que falta algo y no falta");
     if (!ANALIZADOR && acotar(200)) { /* la pila son 256 */
-        dibujar(d, 0, LADO, LADO, 1, b);
-        COMPROBAR(memcmp(a, b, sizeof(a)) == 0 || bp_render_incomplete() == 1, "300 niveles, sin memoria: falta algo y no lo dice");
+        const bp_render_opts uno = {.num_threads = 1};
+        memset(b, 0, sizeof(b));
+        const int r = bp_render_page(d, 0, LADO, LADO, &uno, b);
         COMPROBAR(memcmp(a, b, sizeof(a)) != 0, "300 niveles, sin memoria: ha cabido, y así no se prueba nada");
+        COMPROBAR(r != 0 && bp_render_incomplete() == 1, "300 niveles, sin memoria: falta algo y da %d, sin decirlo", r);
+        COMPROBAR(b[3] == 255, "300 niveles, sin memoria: no deja lo que sí se ha podido pintar");
     }
     bp_close(d);
     pdf_liberar(&p);
