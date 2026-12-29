@@ -6,7 +6,7 @@
 
 #include "prueba.h"
 
-enum { LADO = 80 };
+enum { LADO = 640 }; /* ocho píxeles por punto: el coste es por muestra */
 #define CPU_MAX SEGUN_SANEADOR(2.0, 10.0, 15.0)
 
 static void probar(int niveles, int copias) {
