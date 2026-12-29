@@ -6081,11 +6081,16 @@ static bool bp_oc_restaurar(bp_gstate *gs_stack, int *gs_top_io, const bp_surfac
 }
 
 /* Los q que no caben en la pila de BP_MAX_GSTATE niveles: su estado se guarda aquí y se sigue en el último nivel, y Q lo
- * devuelve a él. Pasados BP_GS_HONDOS_MAX, o sin memoria, solo se cuentan, para que cada Q cierre su q. Tampoco se guardan
- * más de BP_MAX_GSTATE con recorte propio, que es una máscara de toda la superficie: así no ocupan más que los de la pila. */
+ * devuelve a él. Los seguidos que guardan el mismo estado comparten uno, y van contados: miles de q sin nada en medio no ocupan
+ * más que el primero. Pasados BP_GS_HONDOS_MAX distintos, o sin memoria, solo se cuentan, para que cada Q cierre su q. Tampoco se
+ * guardan más de BP_MAX_GSTATE con recorte propio, que es una máscara de toda la superficie: así no ocupan más que los de la pila. */
 enum { BP_GS_HONDOS_MAX = 1024 };
+typedef struct bp_gs_hondo {
+    bp_gstate gs;
+    uint64_t veces; /* los q que lo comparten */
+} bp_gs_hondo;
 typedef struct bp_gs_hondos {
-    bp_gstate *v;
+    bp_gs_hondo *v;
     int n, cap, mascaras;
     int nivel; /* con alguno, el nivel de la pila que comparten */
     uint64_t sobran;
@@ -6102,20 +6107,35 @@ static void bp_gs_hondos_vaciar(void) {
 static void bp_gs_hondos_podar(bp_gs_hondos *h) {
     if ((h->n == 0 && h->sobran == 0) || h->cierres == bp_mc.cierres) return;
     bp_gs_hondos_vaciar();
-    while (h->n > 0) bp_gstate_clip_soltar(&h->v[--h->n]);
+    while (h->n > 0) bp_gstate_clip_soltar(&h->v[--h->n].gs);
     h->mascaras = 0;
     h->sobran = 0;
     bp_mc.hondos = 0;
     bp_rs_podar(h->nivel);
 }
 
+/* ¿Sigue gs como lo guardó el último q, sin nada que quitar al cerrarlo? El de la máscara es quien la guardó. */
+static bool bp_gs_hondos_igual(const bp_gs_hondos *h, const bp_gstate *gs) {
+    if (h->n == 0 || h->sobran > 0 || gs->clip_owned || bp_rs_en_nivel(gs)) return false;
+    bp_gstate *const v = &h->v[h->n - 1].gs;
+    const bool suya = v->clip_owned;
+    v->clip_owned = false;
+    const bool igual = memcmp(v, gs, sizeof(*gs)) == 0;
+    v->clip_owned = suya;
+    return igual;
+}
+
 static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
     bp_gs_hondos_podar(h);
     if (h->n == 0 && h->sobran == 0) h->cierres = bp_mc.cierres;
     bp_mc.hondos++;
+    if (bp_gs_hondos_igual(h, gs)) {
+        h->v[h->n - 1].veces++;
+        return;
+    }
     if (h->sobran == 0 && h->n == h->cap && h->cap < BP_GS_HONDOS_MAX) {
         const int cap = h->cap ? 2 * h->cap : 64;
-        bp_gstate *v = (bp_gstate *)realloc(h->v, (size_t)cap * sizeof(bp_gstate));
+        bp_gs_hondo *v = (bp_gs_hondo *)realloc(h->v, (size_t)cap * sizeof(bp_gs_hondo));
         if (v) {
             h->v = v;
             h->cap = cap;
@@ -6126,7 +6146,8 @@ static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
         return;
     }
     bp_gs_hondos_vaciar();
-    h->v[h->n++] = *gs;
+    memcpy(&h->v[h->n].gs, gs, sizeof(*gs)); /* con su relleno: se compara entero */
+    h->v[h->n++].veces = 1;
     h->mascaras += gs->clip_owned;
     gs->clip_owned = false;
 }
@@ -6144,7 +6165,13 @@ static bool bp_gs_hondos_Q(bp_gs_hondos *h, bp_gstate *gs) {
     bp_gs_hondos_vaciar();
     bp_rs_cerrar(gs);
     bp_gstate_clip_retirar(gs);
-    *gs = h->v[--h->n];
+    bp_gs_hondo *const v = &h->v[h->n - 1];
+    memcpy(gs, &v->gs, sizeof(*gs));
+    if (--v->veces > 0) { /* queda otro q con él, que es quien tiene la máscara */
+        gs->clip_owned = false;
+        return true;
+    }
+    h->n--;
     h->mascaras -= gs->clip_owned;
     return true;
 }
@@ -6174,7 +6201,7 @@ static inline void bp_gs_q(bp_gstate *pila, int *tope, int niveles, bp_gs_hondos
 }
 
 static void bp_gs_hondos_liberar(bp_gs_hondos *h) {
-    while (h->n > 0) bp_gstate_clip_soltar(&h->v[--h->n]);
+    while (h->n > 0) bp_gstate_clip_soltar(&h->v[--h->n].gs);
     free(h->v);
     h->v = NULL;
 }

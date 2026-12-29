@@ -21,6 +21,29 @@ int main(void) {
     };
     char *largo[2] = {pares_largo("0 0 0 0 re f 0 0 m n ", ANTES "q " DIBUJO "Q " DESPUES),
                       pares_largo("0 0 0 0 re f 0 0 m n ", ANTES HONDO("q ") DIBUJO HONDO("Q ") DESPUES)};
+    /* Cinco mil q seguidos comparten su estado: al volver está el de fuera, también si a media escalera cambia algo, y con recortes
+     * que no alteran nada más, que cada Q quite solo el suyo. */
+    char *miles[4];
+    for (int k = 0; k < 4; k++) {
+        texto t = {0};
+        const int n = k & 1 ? 5000 : 1;
+        poner(&t, "%s", k < 2 ? ANTES : "0 .5 0 rg ");
+#define VECES(s) for (int i = 0; i < n; i++) poner(&t, "%s", s)
+        VECES("q ");
+        if (k < 2) {
+            poner(&t, "0 0 1 rg 1.2 .1 0 .8 2 1 cm ");
+            VECES("q ");
+            poner(&t, "%s", DIBUJO);
+            VECES("Q ");
+            poner(&t, "40 5 20 15 re f ");
+            VECES("Q ");
+        } else {
+            poner(&t, "%s", "10 5 m 90 20 l 80 90 l 5 70 l h W n q 50 0 m 99 50 l 50 99 l 0 50 l h W n 0 0 60 60 re f Q 1 0 0 rg 50 50 50 50 re f ");
+            VECES("Q ");
+        }
+        poner(&t, "%s", DESPUES);
+        miles[k] = t.b;
+    }
     char *muchos = pares_largo("q q q q q q q q q q ", DIBUJO);
     const par pares[] = {
         {"en la página", ANTES "q " DIBUJO "Q " DESPUES, ANTES HONDO("q ") DIBUJO HONDO("Q ") DESPUES, 200, 0},
@@ -28,6 +51,8 @@ int main(void) {
         {"un formulario dentro", ANTES "q /D Do Q " DESPUES, ANTES HONDO("q ") "/D Do " HONDO("Q ") DESPUES, 200, 0},
         {"dentro de un formulario", ANTES "/U Do", ANTES "/H Do", 200, 0},
         {"en paralelo", largo[0], largo[1], 200, 0},
+        {"cinco mil", miles[0], miles[1], 200, 0},
+        {"cinco mil y recortes", miles[2], miles[3], 200, 0},
         /* aquí Q ya no devuelve el estado, pero cada uno cierra su q */
         {"dos millones", "0 .5 0 rg 5 60 30 30 re f", muchos, 40, 255},
     };
@@ -44,5 +69,6 @@ int main(void) {
     free(largo[0]);
     free(largo[1]);
     free(muchos);
+    for (int k = 0; k < 4; k++) free(miles[k]);
     return fallos != 0;
 }

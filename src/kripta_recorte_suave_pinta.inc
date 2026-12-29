@@ -15,7 +15,7 @@ static int bp_rs_nivel(const bp_rs_marco *m, const bp_gstate *gs) {
 static bp_gstate *bp_rs_estado(const bp_rs_marco *m, int nivel) {
     const int tope = bp_rs_tope(m);
     if (nivel < tope) return &m->base[nivel];
-    return nivel - tope < m->hondos->n ? &m->hondos->v[nivel - tope] : &m->base[tope];
+    return nivel - tope < m->hondos->n ? &m->hondos->v[nivel - tope].gs : &m->base[tope];
 }
 
 /* Un número para el trayecto, con las cajas que no se ven, y su matriz: el mismo si se repite. */

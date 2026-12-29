@@ -248,6 +248,14 @@ static inline void bp_rs_cerrar(const bp_gstate *gs) {
     if (nivel >= 0) bp_rs_cerrar_desde(m, nivel);
 }
 
+/* ¿Quitaría algo bp_rs_cerrar con gs? Entonces otro q no puede quedarse en su nivel. */
+static inline bool bp_rs_en_nivel(const bp_gstate *gs) {
+    const bp_rs_marco *m = bp_rs_tls;
+    if (!m || (m->n == 0 && m->roto == BP_RS_SANO)) return false;
+    const int nivel = bp_rs_nivel(m, gs);
+    return nivel < 0 || (m->n > 0 && m->e[m->n - 1].nivel >= nivel) || (m->roto != BP_RS_SANO && m->roto >= nivel);
+}
+
 /* Han desaparecido los q que no cabían: lo que haya en el nivel de la pila que compartían es suyo. */
 static void bp_rs_podar(int tope) {
     bp_rs_marco *m = bp_rs_tls;
