@@ -6114,13 +6114,27 @@ static void bp_gs_hondos_podar(bp_gs_hondos *h) {
     bp_rs_podar(h->nivel);
 }
 
+/* Los bytes de dos estados. Sin pararse en el primero distinto, que así el compilador lo hace a bloques: casi siempre son iguales. */
+static bool bp_gs_mismos(const bp_gstate *a, const bp_gstate *b) {
+    enum { PALABRAS = sizeof(bp_gstate) / sizeof(uint64_t) };
+    _Static_assert(sizeof(bp_gstate) % sizeof(uint64_t) == 0, "bp_gstate a palabras");
+    uint64_t d = 0;
+    for (size_t i = 0; i < PALABRAS; i++) {
+        uint64_t x, y;
+        memcpy(&x, (const char *)a + i * sizeof(x), sizeof(x));
+        memcpy(&y, (const char *)b + i * sizeof(y), sizeof(y));
+        d |= x ^ y;
+    }
+    return d == 0;
+}
+
 /* ¿Sigue gs como lo guardó el último q, sin nada que quitar al cerrarlo? El de la máscara es quien la guardó. */
 static bool bp_gs_hondos_igual(const bp_gs_hondos *h, const bp_gstate *gs) {
     if (h->n == 0 || h->sobran > 0 || gs->clip_owned || bp_rs_en_nivel(gs)) return false;
     bp_gstate *const v = &h->v[h->n - 1].gs;
     const bool suya = v->clip_owned;
     v->clip_owned = false;
-    const bool igual = memcmp(v, gs, sizeof(*gs)) == 0;
+    const bool igual = bp_gs_mismos(v, gs);
     v->clip_owned = suya;
     return igual;
 }
