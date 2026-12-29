@@ -606,13 +606,20 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx, double celda) 
     size_t en_tablas = 0;
     for (int i = 0; i < n; i++) {
         bp_pa_est *e = &est[i];
-        if (!e->menuda && e->prof < BP_PA_PROF) {
+        /* Si al agotar la pila aún se ve el dibujo, la media de la celda lo borraría.
+         * Las muestras bajan con su propia pila. Una celda ya menuda sí vale su media. */
+        if (!e->menuda && e->prof >= BP_PA_PROF) {
+            plan->n = n;
+            bp_pa_plan_liberar(plan);
+            return NULL;
+        }
+        if (!e->menuda) {
             e->p = bp_pa_a_escala(bp_pat_afinar(e->p, fmax(hypot(e->D[0], e->D[2]), hypot(e->D[1], e->D[3]))), e->jac);
         }
         const bp_pat_node *p = e->p;
         lejos = fmax(lejos, e->lejos);
         plan->piezas = plan->piezas || p->pa_piezas;
-        if (e->menuda || e->prof >= BP_PA_PROF) continue;
+        if (e->menuda) continue;
         const int hijos = n;
         if (hijos + p->n_pa_hijos > BP_PA_MAX_EST) {
             lejos = DBL_MAX;

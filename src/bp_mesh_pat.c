@@ -3258,6 +3258,7 @@ typedef struct bp_pat_op {
  * también por kripta_patron_mosaico.inc, que pinta la celda una vez. No depende del relleno ni de lo que se pinta de él: una
  * tesela o una banda tienen que decidir lo mismo que la página. */
 #define BP_PAT_MUCHO 1000.0
+#define BP_PAT_VISITAS 256  /* nodos que puede recorrer una muestra, contando cada uso de un hijo */
 #define BP_PAT_LEJOS 1e6    /* y a cuántos puede estar del origen de su /BBox */
 
 struct bp_pat_node {
@@ -3268,7 +3269,8 @@ struct bp_pat_node {
     double cell_x1, cell_y1;
     double tx0, ty0, tx1, ty1; /* si las celdas se pisan (!ops_within_cell), lo que pinta una, dentro de su /BBox */
     double pisadas; /* celdas en las que cae un punto, de media: las suyas por las del hijo que más tenga */
-    double peso;    /* figuras y lados que se miran en un punto, a lo más: los suyos y los del hijo que más tenga */
+    double peso;    /* figuras y lados de la celda y de los hijos que puede visitar una muestra */
+    int visitas;    /* incluye el propio nodo */
     const struct bp_pat_rej *rej; /* qué figuras hay cerca de un punto (kripta_patron_rejilla.inc), o NULL */
     double cutoff_pstep;
     bp_mat matrix;
@@ -4842,19 +4844,31 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     /* Las celdas se pisan si lo que pinta una, y no solo su /BBox, sale del paso. */
     bp_pat_tinta(node);
     if (bp_pat_lejos(node)) bp_pat_cenir(node);
-    double hijo = 0.0;
+    /* bp_pat_eval_sample vuelve de cada hijo con huecos para mirar lo de debajo, aunque sea
+     * el mismo hijo otra vez. Puede visitar todos esos hijos, pero a lo sumo uno opaco. */
+    double debajo = 0.0, opaco = 0.0;
+    int visitas = 1, fin = 0;
     for (int i = 0; i < node->n_ops; i++) {
-        const bp_pat_op *op = &node->ops[i];
-        if (op->child) hijo = fmax(hijo, op->child->peso);
-        if (op->child) node->pisadas = fmax(node->pisadas, op->child->pisadas);
+        const bp_pat_node *h = node->ops[i].child;
+        if (!h) continue;
+        node->pisadas = fmax(node->pisadas, h->pisadas);
+        if (h->has_transparency) {
+            debajo += h->peso;
+            visitas += h->visitas;
+            if (visitas > BP_PAT_VISITAS) break; /* cada sumando también está acotado */
+        } else {
+            opaco = fmax(opaco, h->peso);
+            if (fin < h->visitas) fin = h->visitas;
+        }
     }
+    node->visitas = visitas + fin;
     bp_pat_rej_hacer(node, arena);
-    node->peso += hijo;
+    node->peso += debajo + opaco;
     if (!node->ops_within_cell) {
         node->pisadas *= fmax((node->tx1 - node->tx0) * node->inv_xstep, 1.0) *
                          fmax((node->ty1 - node->ty0) * node->inv_ystep, 1.0);
     }
-    if (!(node->pisadas <= BP_PAT_PISADAS) || bp_pat_lejos(node)) {
+    if (node->visitas > BP_PAT_VISITAS || !(node->pisadas <= BP_PAT_PISADAS) || bp_pat_lejos(node)) {
         cache->rechazado = true; /* demasiadas en cada punto, o demasiado lejos: mejor pintarlas una vez */
         if (rechazado && bp_pat_culpa(cache, arena, depth) && !bp_dec_dudar(doc))
             __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
