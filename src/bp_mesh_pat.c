@@ -4277,13 +4277,15 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
 
     bool used_exact = false;
     if (node->all_rects && node->ops_within_cell && node->n_ops <= 200) {
-        int max_c = 2 + node->n_ops * 4;
+        int max_c = 3 + node->n_ops * 4;
         double *xs = (double *)malloc((size_t)max_c * sizeof(double));
         double *ys = (double *)malloc((size_t)max_c * sizeof(double));
         if (xs && ys) {
             int nx = 0, ny = 0;
             xs[nx++] = cx0; xs[nx++] = cx1;
             ys[ny++] = cy0; ys[ny++] = cy1;
+            if (node->bx1 < cx1) xs[nx++] = node->bx1; /* la /BBox recorta lo que pinta la celda */
+            if (node->by1 < cy1) ys[ny++] = node->by1;
             for (int i = 0; i < node->n_ops; i++) {
                 const bp_pat_op *op = &node->ops[i];
                 double ax0 = bp_clampd(op->x0, cx0, cx1);
@@ -4307,9 +4309,11 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
                 for (int j = 0; j < ny - 1; j++) {
                     double dy = ys[j + 1] - ys[j];
                     double my = 0.5 * (ys[j] + ys[j + 1]);
+                    if (my > node->by1) break;
                     for (int i = 0; i < nx - 1; i++) {
                         double dx = xs[i + 1] - xs[i];
                         double mx = 0.5 * (xs[i] + xs[i + 1]);
+                        if (mx > node->bx1) break;
                         double area = dx * dy;
                         float pm[3], a;
                         bp_pat_eval_point_in_cell(node, mx, my, NULL, pm, &a);

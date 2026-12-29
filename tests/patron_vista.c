@@ -40,6 +40,9 @@ static const caso casos[] = {
     /* con huecos y algo debajo no hay partición por áreas: va por puntos */
     {"con huecos, sobre un color", "0 1 0 rg 0 0 1 1 re f " H "0 0 1 1 re f", UNA, "1 0 0 rg 0 0 .5 .5 re f", UNA, IGUAL, 0.25, 0.75, 0.0},
     {"con huecos, media celda", "0 1 0 rg 0 0 1 1 re f " H "0 0 .5 1 re f", UNA, "1 0 0 rg 0 0 .5 1 re f", UNA, IGUAL, 0.5, 0.5, 0.0},
+    /* la /BBox recorta lo que la celda pinta fuera de ella: por ahí se ve lo de debajo */
+    {"fondo tras uno de /BBox corta", "0 1 0 rg 0 0 1 1 re f " H "0 0 1 1 re f", UNA, FRANJAS, "[0 0 .5 1]", IGUAL, 0.5, 0.5, 0.0},
+    {"y de /BBox baja", "0 1 0 rg 0 0 1 1 re f " H "0 0 1 1 re f", UNA, FRANJAS, "[0 0 1 .5]", IGUAL, 0.25, 0.5, 0.25},
     {"el trazo de una línea", "0 1 0 rg 0 0 1 1 re f " H "0 0 .5 1 re f 0 0 0 RG .5 w .25 0 m .25 1 l S", UNA, FRANJAS, UNA, IGUAL, 0.0, 0.5, 0.0},
     /* celdas que se pisan: cada una pinta 1,5 de ancho y la siguiente la tapa: se ve [0, 1) de cada una */
     {"celdas que se pisan", H "0 0 1.5 1 re f", "[0 0 1.5 1]", FRANJAS " 0 1 0 rg 1 0 .5 1 re f", "[0 0 2 1]", IGUAL, 0.5, 0.0, 0.5},
