@@ -90,20 +90,21 @@ static void ventanas(bp_doc *d, int k, int i) {
 
 /* El grupo ocupa un cuarto de página y toda la ventana. Cabe al contar la página completa. Cada objeto
  * sustituye al anterior en la misma celda, de modo que tiene que salir el color de una sola pasada. */
-static void comparar_repetido(pdf *p, int i, const char *tipo) {
+static void comparar_repetido(pdf *p, int i, const char *tipo, int v) {
     static const uint8_t dentro[3] = {191, 191, 64};
-    enum { V = 320, P = 2 * V };
-    static uint8_t pagina[4 * P * P], ventana[4 * V * V];
+    enum { MAX_V = 512 };
+    static uint8_t pagina[4 * 4 * MAX_V * MAX_V], ventana[4 * MAX_V * MAX_V];
+    const int lado = 2 * v;
     bp_doc *d = pdf_abrir(p);
     bp_render_opts o = {.num_threads = 4, .use_viewport = 1, .vx1 = .5, .vy0 = .5, .vy1 = 1};
-    COMPROBAR(!bp_render_page(d, i, V, V, &o, ventana), "ventana del mosaico repetido");
-    dibujar(d, i, P, P, 1, pagina);
-    comprobar_punto(pagina, P, i, 50, V / 2, dentro, 2);
-    comprobar_punto(ventana, V, i, 50, V / 2, dentro, 2);
+    COMPROBAR(!bp_render_page(d, i, v, v, &o, ventana), "ventana del mosaico repetido");
+    dibujar(d, i, lado, lado, 1, pagina);
+    comprobar_punto(pagina, lado, i, v * 5 / 32, v / 2, dentro, 2);
+    comprobar_punto(ventana, v, i, v * 5 / 32, v / 2, dentro, 2);
     int peor = 0;
-    for (int y = 0; y < V; y++) {
-        for (int a = 0; a < 4 * V; a++) {
-            const int m = abs(pagina[4 * P * (y + V) + a] - ventana[4 * V * y + a]);
+    for (int y = 0; y < v; y++) {
+        for (int a = 0; a < 4 * v; a++) {
+            const int m = abs(pagina[4 * lado * (y + v) + a] - ventana[4 * v * y + a]);
             if (m > peor) peor = m;
         }
     }
@@ -118,7 +119,7 @@ static void muchas(bool en_formulario) {
     const caso c = {t.b, "/A gs " TINTA, {191, 191, 64}};
     pdf p = hacer(&c, 192);
     free(t.b);
-    comparar_repetido(&p, 1, en_formulario ? "en formulario" : "directo");
+    comparar_repetido(&p, 1, en_formulario ? "en formulario" : "directo", 320);
 }
 
 /* La mitad azul no lleva máscara. En la otra mitad, /AIS conserva en la pasada de la forma
@@ -142,7 +143,30 @@ static void mascaras_anidadas(void) {
               "/Resources << /ExtGState << /M << /SMask << /S /Luminosity /G 8 0 R >> >> >> >>");
     pdf_flujo(&p, b, strlen(b), FORM "/Group << /S /Transparency /I true /CS /DeviceGray >> /Resources << >>");
     pdf_acabar(&p);
-    comparar_repetido(&p, 0, "con máscaras anidadas");
+    comparar_repetido(&p, 0, "con máscaras anidadas", 320);
+}
+
+/* Cada grupo de dentro se funde con el fondo. El coste de repetirlo está contado para la página.
+ * El azul del mosaico, a la izquierda, no toca el rectángulo que se pinta con Multiply. */
+static void grupos_repetidos(void) {
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 128 128] /Contents 4 0 R /Resources << /XObject << /K 5 0 R >> >> >>");
+    pdf_contenido(&p, "1 1 0 rg 0 0 128 128 re f /K Do");
+    texto t = {0};
+    poner(&t, "1 0 0 rg 0 0 64 64 re f ");
+    for (int j = 0; j < 19; j++) poner(&t, "/F Do ");
+    pdf_flujo(&p, t.b, t.n, "/Type /XObject /Subtype /Form /BBox [0 0 64 64] /Group << /S /Transparency /I false /K true >> "
+                            "/Resources << /XObject << /F 6 0 R >> >>");
+    free(t.b);
+    const char *grupo = "q /M gs .5 .5 .5 rg 40 40 20 20 re f Q /Pattern cs /P scn 0 0 64 64 re f";
+    pdf_flujo(&p, grupo, strlen(grupo), "/Type /XObject /Subtype /Form /BBox [0 0 64 64] /Group << /S /Transparency /I false >> "
+              "/Resources << /Pattern << /P 7 0 R >> /ExtGState << /M << /BM /Multiply /ca .5 >> >> >>");
+    const char *celda = "/A gs 0 0 1 rg 0 0 28 64 re f";
+    pdf_flujo(&p, celda, strlen(celda), "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 64 64] /XStep 64 /YStep 64 "
+              "/Resources << /ExtGState << /A << /ca .25 >> >> >>");
+    pdf_acabar(&p);
+    comparar_repetido(&p, 0, "con grupos no aislados", 512);
 }
 
 int main(void) {
@@ -172,5 +196,6 @@ int main(void) {
     muchas(false);
     muchas(true);
     mascaras_anidadas();
+    grupos_repetidos();
     return resultado("knockout_mosaico");
 }

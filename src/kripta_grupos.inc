@@ -922,34 +922,39 @@ static bool bp_ko_trama(const bp_surface *surf, const bp_func_cache *fc) {
            (ko->pintado[0] < ko->pintado[2] || ko->partes) && bp_cupo.formas < bp_cupo.tope;
 }
 
-/* Lo gastado va a la cuenta de las formas, lo que de cada tope, del suyo, y todo queda como después de dibujar el objeto: una ventana no sabe si
- * el knockout que no ve lo ha hecho. */
+/* Solo el exceso de la segunda pasada, sin que ahorrar en una cuenta dé margen en otra.
+ * También con contadores sin signo (copias, bytes de Type 3), de ahí la conversión antes de restar. */
+static inline double bp_ko_mas(double gastado, double cubierto) {
+    return gastado > cubierto ? gastado - cubierto : 0.0;
+}
+
+/* Con mosaicos o glifos, la cota ya incluye repetir los grupos y cada presupuesto del color acota
+ * también una repetición del mismo trabajo. Cobrarlo entero otra vez en píxeles de la ventana cortaba
+ * antes que en la página, aun con la misma celda. La cuenta de formas pone tope a lo que la segunda
+ * pasada gaste de más. Al salir, todo queda como tras la primera. */
 static void bp_ko_silueta_acabar(bp_ko *ko, const bp_ko_otra *o) {
     bp_doc *doc = ko->doc;
     bp_ko_solo = o->solo;
     const bp_ko_gasto g = bp_ko_gastado(doc);
-    const double parte = (double)(g.inl - ko->gasto.inl + g.patrones - ko->gasto.patrones) / BP_INL_MAX_PINTURA +
-                         (double)(g.rt - ko->gasto.rt) / (double)bp_rt_cupo.tope + (double)(bp_hc.gastado - ko->cupos.herencias) / BP_HER_TRABAJO +
-                         (double)(bp_hc.px - ko->cupos.her_px) / (double)(bp_cupo.her_px + BP_HER_PX_MIN) +
-                         (double)(ko->gasto.texto - g.texto) / KF_MAX_PINTURA + (double)(ko->gasto.sueltas - g.sueltas) / KF_MAX_SUELTAS +
-                         (double)(g.bytes - ko->gasto.bytes) / (double)bp_dec_para(doc, 0) +
-                         (double)(g.copias - ko->gasto.copias) / BP_FORM_HOJAS_COPIAS + (g.hojas - ko->gasto.hojas) / BP_FORM_HOJAS_TOPE +
-                         (double)(ko->gasto.t3.glifos - g.t3.glifos) / BP_T3_PRESUPUESTO + (double)(ko->gasto.t3.bytes - g.t3.bytes) / BP_T3_BYTES +
-                         (double)(g.imagenes - ko->gasto.imagenes) / (double)BP_DEC_IMAGENES + (double)(g.capas - ko->gasto.capas) / (double)BP_OC_BYTES +
-                         (double)(g.pasos_capas - ko->gasto.pasos_capas) / (double)BP_OC_PASOS + (double)(g.rehechas - ko->gasto.rehechas) / BP_MEMO_REPETIR +
-                         (double)(ko->gasto.pasos - g.pasos) / (double)KF_MAX_PASOS + (double)(ko->gasto.baratas - g.baratas) / (double)KF_MAX_PASOS;
-    int64_t mascaras = bp_cupo.smask - ko->cupos.smask;
+    const bp_ko_gasto *a = bp_cota_pagina.tramas ? &o->gasto : &ko->gasto;
+    const bp_ko_cupos *c = bp_cota_pagina.tramas ? &o->cupos : &ko->cupos;
+    const double parte = (bp_ko_mas(g.inl, a->inl) + bp_ko_mas(g.patrones, a->patrones)) / BP_INL_MAX_PINTURA +
+                         bp_ko_mas(g.rt, a->rt) / (double)bp_rt_cupo.tope + bp_ko_mas(bp_hc.gastado, c->herencias) / BP_HER_TRABAJO +
+                         bp_ko_mas(bp_hc.px, c->her_px) / (double)(bp_cupo.her_px + BP_HER_PX_MIN) +
+                         bp_ko_mas(a->texto, g.texto) / KF_MAX_PINTURA + bp_ko_mas(a->sueltas, g.sueltas) / KF_MAX_SUELTAS +
+                         bp_ko_mas(g.bytes, a->bytes) / (double)bp_dec_para(doc, 0) +
+                         bp_ko_mas(g.copias, a->copias) / BP_FORM_HOJAS_COPIAS + bp_ko_mas(g.hojas, a->hojas) / BP_FORM_HOJAS_TOPE +
+                         bp_ko_mas(a->t3.glifos, g.t3.glifos) / BP_T3_PRESUPUESTO + bp_ko_mas(a->t3.bytes, g.t3.bytes) / BP_T3_BYTES +
+                         bp_ko_mas(g.imagenes, a->imagenes) / (double)BP_DEC_IMAGENES + bp_ko_mas(g.capas, a->capas) / (double)BP_OC_BYTES +
+                         bp_ko_mas(g.pasos_capas, a->pasos_capas) / (double)BP_OC_PASOS + bp_ko_mas(g.rehechas, a->rehechas) / BP_MEMO_REPETIR +
+                         bp_ko_mas(a->pasos, g.pasos) / (double)KF_MAX_PASOS + bp_ko_mas(a->baratas, g.baratas) / (double)KF_MAX_PASOS;
+    bp_cupo.formas += (int64_t)(parte * (double)bp_cupo.tope + bp_ko_mas(g.guiones, a->guiones) + bp_ko_mas(bp_cupo.grupos, c->grupos) +
+                               bp_ko_mas(bp_cupo.heredados, c->heredados) + bp_ko_mas(bp_cupo.smask, c->smask));
     if (bp_cota_pagina.tramas) {
-        /* Una máscara de forma (/AIS) se calcula también al pintar el color. Las anidadas ya tienen allí su tope
-         * (bp_render_smask_lum_ampliar). Repetirlas una vez cuesta como mucho lo mismo más lo que se cobre aquí.
-         * Cobrarlo todo en píxeles de la ventana agotaría las formas antes que en la página, aun con la misma celda.
-         * En un objeto con varias partes, lo pagado por una no se descuenta otra vez en la siguiente. */
-        mascaras = bp_cupo.smask > o->cupos.smask ? bp_cupo.smask - o->cupos.smask : 0;
-        ko->cupos.smask = o->cupos.smask;
-        ko->cupos.smask_tope = o->cupos.smask_tope;
+        /* En un objeto con varias partes, lo pagado por una no se descuenta otra vez en la siguiente. */
+        ko->gasto = o->gasto;
+        ko->cupos = o->cupos;
     }
-    bp_cupo.formas += (int64_t)(parte * (double)bp_cupo.tope + g.guiones - ko->gasto.guiones) + (bp_cupo.grupos - ko->cupos.grupos) +
-                      (bp_cupo.heredados - ko->cupos.heredados) + mascaras;
     bp_ko_gasto_poner(doc, &o->gasto);
     bp_ko_cupos_poner(&o->cupos);
     bp_hc_volver(&o->herencias);
