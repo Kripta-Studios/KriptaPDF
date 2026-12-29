@@ -29,7 +29,8 @@
  * Coste: estos grupos se dibujan a la resolución del destino, sin caché, y el knockout recorre el grupo una vez
  * por objeto. Cada pasada por el contenido (sus píxeles más sus bytes) y cada objeto del knockout (sus píxeles) se
  * descuentan de un presupuesto por página (bp_grupos_pagina); si se acaba, o si sus superficies pasan de la
- * cuarta parte de la memoria del documento, el grupo sigue por el camino de siempre. Por eso la textura de un
+ * cuarta parte de la memoria del documento, el grupo sigue por el camino de siempre. Donde los knockouts llevan la forma de lo de dentro no se
+ * acaba: antes del primero se ha contado que cabe todo lo de la página (kripta_grupos_cota.inc). Como en los demás se puede acabar, la textura de un
  * formulario que gasta presupuesto solo vale para la página que la dibujó (bp_form_cache_entry.pagina): en otra puede
  * quedar más, o menos, y la imagen dependería de qué páginas se hayan visto antes. */
 
@@ -49,7 +50,8 @@ static double bp_densos_pagina = 17179869184.0;
 
 /* Presupuesto de la página de wpx x hpx píxeles: BP_GRUPO_PINTURA_PAGINA veces sus píxeles, al menos
  * BP_GRUPO_PINTURA_MIN. */
-static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
+static void bp_grupos_pagina(bp_doc *doc, int pagina, int wpx, int hpx) {
+    bp_cota_pagina = (struct bp_cota_de){doc, pagina, 0};
     int64_t tope = (int64_t)wpx * (int64_t)hpx * BP_GRUPO_PINTURA_PAGINA;
     bp_cupo.tope = tope > BP_GRUPO_PINTURA_MIN ? tope : BP_GRUPO_PINTURA_MIN;
     bp_cupo.grupos = bp_cupo.heredados = bp_cupo.formas = 0;
@@ -62,18 +64,20 @@ static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
     while (bp_cupo.pagina == 0u);
 }
 
-/* Descuenta n unidades de trabajo de la página, de cuenta (bp_cupo.grupos o bp_cupo.heredados); false si ya no quedan. */
+/* Descuenta n unidades de trabajo de la página, de cuenta (bp_cupo.grupos o bp_cupo.heredados); false si ya no quedan. Si ya se ha contado que
+ * cabe todo lo de la página (bp_cota_formas), siempre quedan. */
 static bool bp_grupos_cobrar_de(int64_t *cuenta, size_t n) {
     bp_cupo.usos++;
-    return (*cuenta += (int64_t)n) <= bp_cupo.tope;
+    return (*cuenta += (int64_t)n) <= bp_cupo.tope || bp_cota_formas();
 }
 
 static bool bp_grupos_cobrar(size_t n) { return bp_grupos_cobrar_de(&bp_cupo.grupos, n); }
 /* Lo mismo, pero si no cabe no se queda cobrado: quien lo pide lo pinta de otra manera, y el resto es para los grupos. */
 static bool bp_grupos_cobrar_si_cabe(size_t n) {
-    if (bp_grupos_cobrar(n)) return true;
-    bp_cupo.grupos -= (int64_t)n;
-    return false;
+    bp_cupo.usos++;
+    if (bp_cupo.grupos + (int64_t)n > bp_cupo.tope) return false;
+    bp_cupo.grupos += (int64_t)n;
+    return true;
 }
 
 /* El /Group de un formulario, si es de transparencia; si no, NULL. */
@@ -618,9 +622,9 @@ static __thread bp_ko *bp_ko_semilla;
 static __thread bp_ko *bp_ko_actual;
 
 /* Lo que tiene debajo un grupo que se dibuja en surf, si es el objeto en curso de un knockout: el fondo inicial de este, no lo que el
- * knockout lleva pintado (11.4.6). NULL: lo que haya en surf. */
+ * knockout lleva pintado (11.4.6). NULL: lo que haya en surf, también si en la página no van con su forma (bp_cota_formas). */
 static const float *bp_ko_debajo(const bp_surface *surf) {
-    return bp_ko_actual && surf->rgba == bp_ko_actual->elem.rgba ? bp_ko_actual->fondo : NULL;
+    return bp_cota_pagina.formas > 0 && bp_ko_actual && surf->rgba == bp_ko_actual->elem.rgba ? bp_ko_actual->fondo : NULL;
 }
 
 /* Operadores que pintan un objeto. */
@@ -855,7 +859,7 @@ static bool bp_ko_pisa(bp_ko *ko, const bp_val *stm, const bp_gstate *gs) {
  * sin memoria, su alfa vale por su forma. */
 static bool bp_ko_silueta_empezar(bp_ko *ko, bp_res_cache *rc, const bp_val *res, const char *nombre, const bp_gstate *gs, bp_ko_otra *o) {
     bp_doc *doc = ko->doc;
-    if (bp_ko_solo_forma()) return false; /* ya va sin opacidad */
+    if (bp_cota_pagina.formas <= 0 || bp_ko_solo_forma()) return false; /* ya va sin opacidad */
     const bp_val *stm = bp_res_lookup(rc, doc, ko->arena, res, "XObject", nombre);
     if (!stm || stm->type != BP_VAL_STREAM || !bp_val_is_name(bp_dict_get_resolved(doc, ko->arena, stm->u.stream.dict, "Subtype"), "Form") ||
         (doc->oc_hay && !bp_oc_visible(doc, ko->arena, bp_dict_get(stm->u.stream.dict, "OC")))) return false;
@@ -1043,7 +1047,7 @@ static bool bp_grupo_sobra_pasada(bp_doc *doc, const bp_form_cuenta *antes, int6
     const bp_form_gasto a = antes->gasto, b = bp_form_cuenta_abrir().gasto;
     const bp_form_gasto mas = {.grupos = b.grupos - a.grupos, .heredados = b.heredados - a.heredados, .smask = b.smask - a.smask,
                                .smask_tope = b.smask_tope - a.smask_tope, .formas = b.formas - a.formas};
-    if (b.grupos + mas.grupos > bp_cupo.tope || b.heredados + mas.heredados > bp_cupo.tope || b.formas + mas.formas > bp_cupo.tope || b.smask + mas.smask > bp_cupo.smask_tope ||
+    if ((bp_cota_pagina.formas <= 0 && (b.grupos + mas.grupos > bp_cupo.tope || b.heredados + mas.heredados > bp_cupo.tope)) || b.smask + mas.smask > bp_cupo.smask_tope ||
         b.inl != a.inl || b.patrones != a.patrones || b.guiones != a.guiones || b.trabajo != a.trabajo || b.repetidos != a.repetidos ||
         bp_rt_cupo.pintura != rt || bp_hc_ahora().gastado != antes->her.gastado || bp_dec_a_medias(doc) || bp_dec_agotada(doc)) return false;
     bp_form_gasto_poner(&mas, true);
@@ -1196,6 +1200,7 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     if (tw <= 0 || th <= 0) return true;
     const bool no_aislado = (modo & BP_GRUPO_NO_AISLADO) != 0, knockout = (modo & BP_GRUPO_KNOCKOUT) != 0;
     const size_t n = (size_t)tw * (size_t)th;
+    if (knockout) bp_cota_formas(); /* antes de gastar */
     /* Superficies RGBA de n píxeles: el grupo y el fondo con la pasada aislada o el objeto del knockout. */
     const size_t ancho = (no_aislado ? 3u : 2u) * (size_t)tw * 4u * sizeof(float), cuarto = doc->mem_budget_bytes / 4u;
     /* Si pasan de un cuarto del presupuesto, por tramos de filas: el contenido se lee en cada uno. */

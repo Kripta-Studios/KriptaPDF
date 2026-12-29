@@ -83,7 +83,7 @@ static bool bp_rs_girado(const bp_path *path, bp_mat m) {
  * siguiente. Los de lados rectos no cuentan. */
 static unsigned bp_rs_lados(const bp_rs_entrada *e, const bp_pt p[4]) {
     unsigned lados = 0u;
-    if (e->ruta.pt_len + e->ruta.callados > BP_RS_LADOS) return 0u; /* en una ventana, como en la página */
+    if (e->ruta.pt_len + (bp_ko_con_forma() ? e->ruta.callados : 0) > BP_RS_LADOS) return 0u; /* en una ventana, como en la página */
     for (int i = 0; i < 4; i++) {
         const bp_pt s = p[i], f = p[(i + 1) & 3];
         const double dx = f.x - s.x, dy = f.y - s.y, largo = hypot(dx, dy);

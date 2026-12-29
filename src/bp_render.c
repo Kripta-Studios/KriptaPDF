@@ -734,6 +734,7 @@ static _Thread_local bool bp_t3_sin_color; /* tras d1, el glifo se pinta con el 
 static _Thread_local int bp_t3_nivel;
 
 static bool bp_ko_solo_forma(void);
+static bool bp_ko_con_forma(void);
 
 #define BP_T3_PRESUPUESTO 4096u
 #define BP_T3_BYTES       (16u << 20)
@@ -745,10 +746,11 @@ static _Thread_local bp_t3_cupo *bp_t3_presupuesto;
 
 /* Lo que no está en la clave de una textura ni en los recursos y cambia cómo sale: con una ventana de la página se deciden de otra forma
  * su región y sus bordes; dentro de un grupo knockout, las imágenes giradas van sin borde, y sin cupo no hay juntas; en un glifo de una
- * fuente Type3 no todos los trazos van por el mismo camino, y tras d1 no valen los colores; y la de una forma va sin opacidad. */
+ * fuente Type3 no todos los trazos van por el mismo camino, y tras d1 no valen los colores; la de una forma va sin opacidad; y en un knockout
+ * con la forma de lo de dentro, los recortes se miran de otra manera. */
 static int bp_form_contexto(void) {
     return (bp_vt_hay() ? 1 : 0) | (bp_rs_sin_imagenes ? 2 : 0) | (bp_jt_sin_cupo ? 4 : 0) | (bp_t3_nivel > 0 ? 8 : 0) | (bp_t3_sin_color ? 16 : 0) |
-           (bp_ko_solo_forma() ? 32 : 0);
+           (bp_ko_solo_forma() ? 32 : 0) | (bp_ko_con_forma() ? 64 : 0);
 }
 
 /* Una textura que valdría, pero se ha expulsado (id 0: no la hay). repetir: ya valía en la página, y ahora podría salir de otra forma.
@@ -1589,6 +1591,11 @@ static const float *bp_ko_debajo(const bp_surface *surf);
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static bool bp_grupo_knockout_sobra(bp_doc *doc, const bp_val *form_stm);
 static _Thread_local bool bp_ko_dentro; /* se está pintando el contenido de un grupo como knockout */
+/* La página que dibuja este hilo, y si los grupos knockout llevan en ella la forma de lo de dentro (bp_cota_formas): 1, sí; -1, no; 0, aún no se
+ * ha mirado. Quien dibuja otra cosa no lo sabe, y es que no. */
+static _Thread_local struct bp_cota_de { bp_doc *doc; int pagina, formas; } bp_cota_pagina;
+static bool bp_cota_formas(void);
+static bool bp_ko_con_forma(void) { return bp_ko_dentro && bp_cota_pagina.formas > 0; }
 static int bp_grupo_sin_fondo(const bp_surface *surf, double sx0, double sy0, double sx1, double sy1, int modo);
 static inline void bp_grupo_quitar_fondo_px(float g[4], const float fondo[4], float a);
 struct bp_her_quien;
@@ -2641,9 +2648,10 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
     if (en && depth == en->nivel) en->vistos++;
     /* Sin /Group cada objeto hereda la opacidad, la máscara y el modo de fusión del Do. */
     const bp_her_quien *q = bp_her_do;
+    const struct bp_gs_opacidad suya = q ? bp_gs_suya(q->gs) : (struct bp_gs_opacidad){1.0f, 1.0f, BP_BM_NORMAL, NULL};
     unsigned objetos = 0;
     if (q && form_stm && form_stm->type == BP_VAL_STREAM && depth < 48 &&
-        (bp_gs_suya(q->gs).ca != 1.0f || bp_gs_suya(q->gs).CA != 1.0f || bp_gs_suya(q->gs).smask || bp_gs_suya(q->gs).bm != BP_BM_NORMAL) &&
+        (suya.ca != 1.0f || suya.CA != 1.0f || (q->gs->sin_opacidad ? suya.smask != NULL : smask_lum != NULL) || suya.bm != BP_BM_NORMAL) &&
         !bp_dict_get(form_stm->u.stream.dict, "Group")) {
         /* Los de pocos objetos sencillos se guardan en la caché, con una textura por objeto; los demás se pintan sin ella. */
         if (q->gs->fill_cs != BP_CS_PATTERN && q->gs->stroke_cs != BP_CS_PATTERN)
@@ -2660,7 +2668,7 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
     if (objetos == 3) alpha = q->gs->stroke_alpha; /* un solo trazo */
     if (objetos >= 4) {
         uno = *q;
-        if (!smask_lum && !bp_gs_suya(q->gs).smask && bp_form_asociativo(bp_gs_suya(q->gs).bm) &&
+        if (!smask_lum && !suya.smask && bp_form_asociativo(suya.bm) &&
             bp_form_tinta_unica(doc, arena, q, objetos)) {
             uno.capa = -1;
             bp_her_do = &uno;
@@ -7639,6 +7647,7 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 #include "kripta_path_normalizar.inc"
 #endif
 #include "kripta_grupos.inc" /* grupos de transparencia no aislados y knockout */
+#include "kripta_grupos_cota.inc"
 
 static inline bool bp_op_acaba_ruta(uint32_t op) {
     return op == BP_OP1('n') || op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*') || op == BP_OP1('S');
@@ -11734,7 +11743,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (!bp_fichero_entero(doc)) return -1;
     bp_kf_pagina(doc, wpx, hpx);
     bp_inl_pagina();
-    bp_grupos_pagina(doc, wpx, hpx);
+    bp_grupos_pagina(doc, page_idx, wpx, hpx);
     bp_rt_pagina(wpx, hpx);
     bp_patron_pagina();
     bp_dec_pagina(doc);
@@ -12733,7 +12742,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina();
-        bp_grupos_pagina(doc, wpx, hpx);
+        bp_grupos_pagina(doc, page_idx, wpx, hpx);
         bp_rt_pagina(wpx, hpx);
         bp_patron_pagina();
         bp_dec_pagina(doc);

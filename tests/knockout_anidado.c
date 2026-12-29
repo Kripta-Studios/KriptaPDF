@@ -179,14 +179,22 @@ static void norma(int g, int x, int y, const double c0[3], double a0, double c[3
     *forma = fg;
 }
 
-static void al_azar(int k) {
-    grupos = 1;
-    llenar(0, 0);
+/* En toda la página, muchos no caben en el presupuesto (kripta_grupos_cota.inc), y entonces solo tienen que salir igual con cualquier número de hilos y por
+ * ventanas. En un trozo de ella, en medio, caben todos: ahí, la norma. */
+static void al_azar(int k, bool grande) {
+    const int lado = grande ? 200 : 48, desde = (PX - lado) / 2; /* en píxeles */
+    if (grande) {
+        grupos = 1;
+        llenar(0, 0);
+    }
     const int por = k % 3; /* 1: dentro de un grupo no aislado, que no cambia nada; 2: de uno aislado */
     pdf p = {0};
     pdf_arbol(&p, 1, 3, 1);
     pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R /Resources << /XObject << /G0 5 0 R /P %d 0 R >> >> >>", 5 + grupos);
-    pdf_contenido(&p, por ? ".9 .8 .4 rg 0 0 80 80 re f /P Do" : ".9 .8 .4 rg 0 0 80 80 re f /G0 Do");
+    texto c = {0};
+    poner(&c, ".9 .8 .4 rg 0 0 80 80 re f %s 0 0 %s %s cm /%s Do", grande ? "1" : ".24", grande ? "1 0" : ".24 30.4", grande ? "0" : "30.4", por ? "P" : "G0");
+    pdf_contenido(&p, c.b);
+    free(c.b);
     for (int g = 0; g < grupos; g++) {
         const grupo *a = &arbol[g];
         texto t = {0}, gs = {0}, xo = {0};
@@ -211,14 +219,15 @@ static void al_azar(int k) {
     }
     pdf_flujo(&p, "/G0 Do", 6, "/Type /XObject /Subtype /Form /BBox [0 0 80 80] /Group << /S /Transparency /I %s >> /Resources << /XObject << /G0 5 0 R >> >>", por == 2 ? "true" : "false");
     pdf_acabar(&p);
-    pintar(&p, "azar", k);
+    pintar(&p, grande ? "azar" : "azar en pequeño", k);
     pdf_liberar(&p);
+    if (grande) return;
     for (int y = 0; y < CELDAS; y++) {
         for (int x = 0; x < CELDAS; x++) {
             double c[3], alfa, forma;
             norma(0, x, y, F, por == 2 ? 0.0 : 1.0, c, &alfa, &forma);
             for (int e = 0; e < 3; e++) c[e] = (1.0 - alfa) * F[e] + alfa * c[e];
-            mirar("azar", k, (2 * x + 1) * PX / (2 * CELDAS), PX - 1 - (2 * y + 1) * PX / (2 * CELDAS), c, 4);
+            mirar("azar", k, desde + (2 * x + 1) * lado / (2 * CELDAS), PX - 1 - desde - (2 * y + 1) * lado / (2 * CELDAS), c, 4);
         }
     }
 }
@@ -325,8 +334,8 @@ static void tipo3(void) {
         for (int k = 0; k < 2; k++)
             pdf_objeto(&p, "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [.01 0 0 .01 0 0] /CharProcs << /a %d 0 R >> /Encoding << /Type /Encoding "
                            "/Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [0] /Resources 5 0 R >>", 10 + k);
-        pdf_flujo(&p, g, strlen(g), "");
-        pdf_flujo(&p, u, strlen(u), "");
+        pdf_flujo(&p, g, strlen(g), "%s", "");
+        pdf_flujo(&p, u, strlen(u), "%s", "");
         pdf_acabar(&p);
         bp_doc *d = pdf_abrir(&p);
         dibujar(d, 0, PX, PX, 1, con ? uno : otro);
@@ -442,7 +451,9 @@ static int por_partes(const pdf *p, const char *que, int L, uint8_t *a, uint8_t 
  * de su forma no son los de su dibujo, asoma el fondo, que es blanco: dentro del rectángulo todo lo que se pinta es más oscuro. */
 static void repetido(void) {
     enum { MAX = 600 };
-    static const char *const gira[] = {"-.9 .3 .3 .9 85 -10", ".96 .28 -.28 .96 10 -10", ".95 0 0 1.05 2 1"};
+    /* El tercero no gira: con 2 y 1 de desplazamiento, un borde de la imagen caía a 300 px justo en el centro de una columna de píxeles (262,5), y a qué
+     * lado va lo decide el último bit, que no tiene por qué ser el mismo en la página y en su ventana. */
+    static const char *const gira[] = {"-.9 .3 .3 .9 85 -10", ".96 .28 -.28 .96 10 -10", ".95 0 0 1.05 2.13 1.07"};
     static const int lados[] = {250, 300, 510, MAX};
     uint8_t *const a = (uint8_t *)malloc(MAX * MAX * 4), *const b = (uint8_t *)malloc(MAX * MAX * 4);
     for (int k = 0; k < 6; k++) {
@@ -481,8 +492,131 @@ static void repetido(void) {
     free(b);
 }
 
+/* Un knockout de n objetos translúcidos de su tamaño que cabe en el presupuesto de la página: sale entero, también en la ventana que ocupa toda, aunque
+ * pase del que tendría una página de ese tamaño. */
+static void presupuesto(void) {
+    enum { L = 600 };
+    static const struct { int n, lado; } hay[] = {{56, 50}, {10, 100}};
+    uint8_t *const a = (uint8_t *)malloc(L * L * 4), *const b = (uint8_t *)malloc(L * L * 4);
+    for (int k = 0; k < 2; k++) {
+        pdf p = {0};
+        texto t = {0};
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>");
+        pdf_contenido(&p, "/A Do");
+        pdf_objeto(&p, "<< /XObject << /A 6 0 R >> /ExtGState << /G << /ca .5 >> >> >>");
+        poner(&t, "/G gs");
+        for (int i = 0; i < hay[k].n; i++) poner(&t, " %s rg 0 0 %d %d re f", i + 1 < hay[k].n ? "0 0 .4" : "1 0 0", hay[k].lado, hay[k].lado);
+        char dic[200];
+        snprintf(dic, sizeof(dic), "/Type /XObject /Subtype /Form /BBox [0 0 %d %d] /Group << /S /Transparency /K true /I true >> /Resources 5 0 R", hay[k].lado, hay[k].lado);
+        pdf_flujo(&p, t.b, t.n, "%s", dic);
+        free(t.b);
+        pdf_acabar(&p);
+        const int salto = por_partes(&p, "presupuesto", L, a, b), rojo = a[((L * 3 / 4) * L + L / 4) * 4];
+        COMPROBAR(salto <= 2, "%d objetos en un knockout de %d: ventana a %d niveles de la página", hay[k].n, hay[k].lado, salto);
+        COMPROBAR(rojo > 250, "%d objetos en un knockout de %d: se ven los de debajo (%d)", hay[k].n, hay[k].lado, rojo);
+        pdf_liberar(&p);
+    }
+    free(a);
+    free(b);
+}
+
+/* El knockout /A, abajo a la izquierda, lleva un grupo translúcido que se funde con el fondo si se pinta con su forma. Eso se decide una vez para toda la
+ * página, por lo que cuestan todos sus knockouts: con otros que no caben, o que no se sabe lo que cuestan, no lleva la forma en ninguna parte,
+ * tampoco en una ventana que no ve los otros, en la primera que se dibuja del documento ni a otra escala. */
+static void decision(void) {
+    enum { L = 400 };
+#define K_FORM "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /K true >> "
+    static const struct { const char *que, *pagina, *en_a; int veces; bool forma; } hay[] = {
+        {"solo", "", "", 1, true},
+        {"otro que cabe", "q .4 0 0 .4 55 55 cm /R Do Q ", "", 1, true},
+        {"otro que nadie pinta", "", "", 1, true},
+        {"muchos seguidos", "q .4 0 0 .4 55 55 cm /R Do Q ", "", 60, false},
+        {"muchos fuera de la página", "q .4 0 0 .4 155 55 cm /R Do Q ", "", 60, true},
+        {"en una máscara", "q /Ma gs 1 0 0 rg 60 60 30 30 re f Q ", "", 1, false},
+        {"en un patrón", "/Pattern cs /P scn 60 60 30 30 re f ", "", 1, false},
+        {"en una letra Type 3", "BT /T 30 Tf 60 60 Td (a) Tj ET ", "", 1, false},
+        {"uno que se contiene", "q .4 0 0 .4 55 55 cm /Z Do Q ", "", 1, false},
+        {"los recursos de quien lo pinta", "q .4 0 0 .4 55 55 cm /H Do Q ", "", 1, false},
+        {"un patrón dentro de lo que hay que repetir", "", "/U Do ", 1, false},
+        {"un grupo que se funde en una máscara", "q /Ma gs 1 0 0 rg 60 60 30 30 re f Q ", "", 1, false},
+        {"un grupo que se funde en un patrón", "/Pattern cs /P scn 60 60 30 30 re f ", "", 1, false},
+        {"un grupo que se funde en una letra Type 3", "BT /T 30 Tf 60 60 Td (a) Tj ET ", "", 1, false},
+        {"un grupo que se funde en la página", "q .2 0 0 .2 70 70 cm /N0 Do Q ", "", 1, true},
+        {"grupos pequeños que se recorren muchas veces", "q .02 0 0 .02 70 70 cm /N1 Do Q ", "", 1, false},
+    };
+    static uint8_t a[L * L * 4], b[L * L * 4];
+    for (int k = 0; k < (int)(sizeof(hay) / sizeof(hay[0])); k++) {
+        pdf p = {0};
+        texto t = {0};
+        const int de = k >= 11 && k <= 13 ? k - 6 : k, dentro_de = k == de ? 8 : 16; /* con el knockout, o con el que se funde */
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>");
+        poner(&t, ".9 .8 .4 rg 0 0 100 100 re f q .4 0 0 .4 5 5 cm /A Do Q ");
+        for (int i = 0; i < hay[k].veces; i++) poner(&t, "%s", hay[k].pagina);
+        pdf_contenido(&p, t.b);
+        free(t.b);
+        /* cada caso, con lo suyo: lo que está en los recursos y no se usa también se mira, si no es un formulario */
+        pdf_objeto(&p, "<< /XObject << /A 6 0 R /B 7 0 R /R 8 0 R /Z 10 0 R /H 11 0 R /U 14 0 R /N0 16 0 R /N1 17 0 R >> /ExtGState << /M5 << /ca .5 >> %s >> %s %s >>",
+                   de == 5 ? "/Ma << /SMask << /S /Luminosity /G 9 0 R >> >>" : "", de == 6 || k == 10 ? "/Pattern << /P 12 0 R >>" : "", de == 7 ? "/Font << /T 13 0 R >>" : "");
+        texto s = {0};
+        poner(&s, ".2 .6 .8 rg 0 0 100 100 re f /B Do %s", hay[k].en_a);
+        pdf_flujo(&p, s.b, s.n, K_FORM "/Resources << /XObject << /B 7 0 R /U 14 0 R >> >>");
+        free(s.b);
+        static const char grupo[] = "/M5 gs .6 .3 .9 rg 20 20 60 60 re f", otro_k[] = "1 0 0 rg 0 0 100 100 re f /B Do", dentro[] = "q .2 0 0 .2 0 0 cm /R Do Q 1 g 0 0 100 100 re f";
+        pdf_flujo(&p, grupo, strlen(grupo), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> /Resources << /ExtGState << /M5 << /ca .5 >> >> >>");
+        pdf_flujo(&p, otro_k, strlen(otro_k), K_FORM "/Resources << /XObject << /B 7 0 R >> >>");
+        pdf_flujo(&p, dentro, strlen(dentro), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /R %d 0 R >> >>", dentro_de);
+        static const char bucle[] = "0 1 0 rg 0 0 100 100 re f /B Do q .5 0 0 .5 0 0 cm /Z Do Q", hereda[] = "/R Do";
+        pdf_flujo(&p, bucle, strlen(bucle), K_FORM "/Resources << /XObject << /B 7 0 R /Z 10 0 R >> >>");
+        pdf_flujo(&p, hereda, strlen(hereda), "/Type /XObject /Subtype /Form /BBox [0 0 100 100]");
+        static const char celda[] = "q .1 0 0 .1 0 0 cm /R Do Q", trama[] = "/Pattern cs /P scn /M5 gs 10 10 80 10 re f", letra[] = "1000 0 d0 q 10 0 0 10 0 0 cm /R Do Q";
+        pdf_flujo(&p, celda, strlen(celda), "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << /XObject << /R %d 0 R >> >>", de == 6 ? dentro_de : 7);
+        pdf_objeto(&p, "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [.001 0 0 .001 0 0] /CharProcs << /a 15 0 R >> /Encoding << /Type /Encoding "
+                       "/Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /XObject << /R %d 0 R >> >> >>", dentro_de);
+        pdf_flujo(&p, trama, strlen(trama), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> /Resources << /Pattern << /P 12 0 R >> /ExtGState << /M5 << /ca .5 >> >> >>");
+        pdf_flujo(&p, letra, strlen(letra), "%s", "");
+#define FUNDE_FORM "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> /Resources << /ExtGState << /X << /BM /Multiply >> >> "
+        static const char multiplica[] = "/X gs 1 0 0 rg 0 0 100 100 re f";
+        pdf_flujo(&p, multiplica, strlen(multiplica), FUNDE_FORM ">>");
+        for (int i = 17; i < 30; i++) pdf_flujo(&p, "/X gs /N Do", 11, FUNDE_FORM "/XObject << /N %d 0 R >> >>", i + 1);
+        texto u = {0};
+        for (int i = 0; i < 50; i++) poner(&u, "/X gs 1 0 0 rg 0 0 100 100 re f ");
+        pdf_flujo(&p, u.b, u.n, FUNDE_FORM ">>");
+        free(u.b);
+        pdf_acabar(&p);
+        double toca[3]; /* con la forma, E a medias sobre F */
+        for (int e = 0; e < 3; e++) toca[e] = 255 * (F[e] + E[e]) / 2;
+        for (int orden = 0; orden < 3; orden++) { /* la ventana antes que la página, después, y a otra escala */
+            const int n = orden == 2 ? 1000 : L, V = n / 2;
+            uint8_t *const una = (uint8_t *)malloc((size_t)V * (size_t)V * 4u);
+            bp_doc *d = pdf_abrir(&p);
+            if (orden) dibujar(d, 0, L, L, 4, b);
+            bp_render_opts o = {0};
+            o.bg_rgba = 0xFFFFFFFFu;
+            o.use_viewport = 1;
+            o.vx1 = o.vy1 = 1.0;
+            o.vy0 = o.vx1 = .5;
+            COMPROBAR(bp_render_page(d, 0, V, V, &o, una) == 0, "%s: no se dibuja la ventana", hay[k].que);
+            if (!orden) dibujar(d, 0, L, L, 1, a);
+            bp_close(d);
+            const int en = 4 * ((L * 3 / 4) * L + L / 4), alla = 4 * ((V / 2) * V + V / 2);
+            double lejos = 0;
+            for (int e = 0; e < 3; e++) lejos = fmax(lejos, fabs(una[alla + e] - toca[e]));
+            COMPROBAR((lejos <= 2) == hay[k].forma, "%s, orden %d: el knockout, %s su forma (a %.0f)", hay[k].que, orden, hay[k].forma ? "sin" : "con", lejos);
+            COMPROBAR(abs(una[alla] - a[en]) <= 2 && abs(una[alla + 1] - a[en + 1]) <= 2, "%s, orden %d: la ventana, a %d y %d niveles de la página", hay[k].que, orden,
+                      una[alla] - a[en], una[alla + 1] - a[en + 1]);
+            COMPROBAR(!orden || memcmp(a, b, sizeof(a)) == 0, "%s: con 4 hilos no sale lo mismo", hay[k].que);
+            free(una);
+        }
+        pdf_liberar(&p);
+    }
+}
+
 int main(void) {
     repetido();
+    presupuesto();
+    decision();
     bordes();
     con_cm();
     lineas();
@@ -490,6 +624,6 @@ int main(void) {
     tipo3();
     for (int n = 25; n <= 800; n *= 2) cuentas(n);
     for (int k = 0; k < CASOS; k++) un_caso(k);
-    for (int k = 0; k < AZAR; k++) al_azar(k);
+    for (int k = 0; k < 2 * AZAR; k++) al_azar(k / 2, k % 2 == 0);
     return resultado("knockout_anidado");
 }

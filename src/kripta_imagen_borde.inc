@@ -94,7 +94,7 @@ static double bp_ib_hueco(const bp_rs_entrada *e, const bp_pt p[4], int i, bool 
 /* Añade a c los lados de p que lleva el recorte e: los que lo dejan entero a un lado de su recta y los que son también, enteros, de su
  * trayecto. Lo que se ve está en todos los recortes, así que de lo que se puede mover cada lado vale lo que más. */
 static void bp_ib_comunes(const bp_rs_entrada *e, const bp_pt p[4], bp_ib_lados *c) {
-    if (e->ruta.pt_len + e->ruta.callados > BP_RS_LADOS) return;
+    if (e->ruta.pt_len + (bp_ko_con_forma() ? e->ruta.callados : 0) > BP_RS_LADOS) return;
     for (int i = 0; i < 4; i++) {
         const bp_pt s = p[i], f = p[(i + 1) & 3], z = p[(i + 3) & 3];
         const double dx = f.x - s.x, dy = f.y - s.y, largo = hypot(dx, dy);
