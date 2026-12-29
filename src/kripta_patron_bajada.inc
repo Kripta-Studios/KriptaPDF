@@ -133,7 +133,9 @@ static void BP_PA_N(kd)(const bp_pa_est *e, int k, BP_PA_N(pol) *q, bp_pa_acum *
     else bp_pa_bajar(e, ch, &propio);
     if (!h->menuda && fabs(area * jac - e->pieza) <= BP_PA_ERROR_MAX) ac->dudoso = true;
     if (h->menuda || area * jac <= e->pieza) {
-        bp_pa_sumar(ac, nd->pm, nd->a, area * jac);
+        float a;
+        const float *pm = bp_pa_color_hoja(e, nd, &a);
+        bp_pa_sumar(ac, pm, a, area * jac);
         return;
     }
     const bp_mat im = ch->inv_matrix;

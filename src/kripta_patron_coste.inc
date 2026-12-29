@@ -67,7 +67,7 @@ static double bp_pa_coste_muestras(const bp_pat_job *j, int px, int py) {
     for (int i = 0; i < 4; i++) {
         const double x = dx + (i & 1 ? 0.375 : -0.375), y = dy + (i & 2 ? 0.375 : -0.375);
         const double u = j->wx + x * j->ux + y * j->vx, v = j->wy + x * j->uy + y * j->vy;
-        bp_pat_eval_sample(p, u, v, j->ux, j->uy, j->vx, j->vy, paso, c[i], &a[i]);
+        bp_pat_eval_sample(p, u, v, j->ux, j->uy, j->vx, j->vy, paso, 1.0, c[i], &a[i]);
         coste += bp_pa_coste_muestra(p, u, v, (bp_mat){j->ux, j->uy, j->vx, j->vy, 0.0, 0.0});
         igual = igual && fabsf(a[i] - a[0]) < 1e-4f;
         for (int k = 0; k < 3; k++) igual = igual && fabsf(c[i][k] - c[0][k]) <= 1e-4f;

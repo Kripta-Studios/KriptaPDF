@@ -79,6 +79,7 @@ struct bp_pa_kd {
     int rama;           /* el hijo, en pa_hijos del nodo de patrón */
     int mixta;          /* hoja mixta: su índice en pa_piezas más uno; si no, 0 */
     const bp_pat_node *hijo;
+    float lx, ly;       /* hoja en la que se ve un hijo vario: sus lados; si no, 0 */
 };
 
 /* La rejilla de una celda: sus cortes (ex + 1 y ey + 1) y, en cada rectángulo elemental, la hoja del árbol de cortes
@@ -178,6 +179,8 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
                 bp_pv_hoja(A->vistas, d0, A->xs[i0], A->ys[j0], A->xs[i1], A->ys[j1], c);
                 memcpy(nd->pm, c, sizeof(nd->pm));
                 nd->a = c[3];
+                nd->lx = (float)(A->xs[i1] - A->xs[i0]);
+                nd->ly = (float)(A->ys[j1] - A->ys[j0]);
             }
         }
         nd->nodos = 1;
@@ -503,6 +506,18 @@ static void bp_pa_bajar(const bp_pa_est *e, const bp_pat_node *ch, bp_pa_est *h)
 
 static void bp_pa_nodo(const bp_pa_est *e, const bp_pa_pol *q, bp_pa_acum *ac);
 
+/* El color (con su cobertura en *a) de la hoja nd de e->p cuando no se baja a su hijo. Si la hoja cabe en un píxel, la media
+ * de lo que se ve en ella; en una mayor, cada píxel ve celdas enteras del hijo, y no las que cortan sus orillas: la suya. */
+static inline const float *bp_pa_color_hoja(const bp_pa_est *e, const struct bp_pa_kd *nd, float *a) {
+    const double *D = e->D, lx = nd->lx, ly = nd->ly;
+    if (lx > 0.0 && lx * lx * (D[0] * D[0] + D[2] * D[2]) > 1.0 && ly * ly * (D[1] * D[1] + D[3] * D[3]) > 1.0) {
+        *a = nd->hijo->pa_media[3];
+        return nd->hijo->pa_media;
+    }
+    *a = nd->a;
+    return nd->pm;
+}
+
 /* Suma la pieza q, de área area, en la que se ve (pm, a) o, si no es NULL, el patrón hijo. */
 static void bp_pa_vista_en(const bp_pa_est *e, const bp_pat_node *hijo, int rama, const float *pm, float a,
                            const bp_pa_pol *q, double area, bp_pa_acum *ac) {
@@ -600,7 +615,8 @@ static void bp_pa_mixta(const bp_pa_est *e, const struct bp_pa_kd *nd, const bp_
     ac->dudoso = ac->dudoso || del_fondo[0].dudoso || del_fondo[1].dudoso;
 }
 
-static bp_pl_tabla *bp_pa_tabla(const bp_pat_node *p) {
+static bp_pl_tabla *bp_pa_tabla(const bp_pa_est *e) {
+    const bp_pat_node *p = e->p;
     const struct bp_pa_rejilla *g = p->pa_rejilla;
     const double paso[2] = {p->xstep, p->ystep};
     float (*color)[4] = (float (*)[4])malloc((size_t)(g->ex * g->ey) * sizeof(*color));
@@ -608,8 +624,10 @@ static bp_pl_tabla *bp_pa_tabla(const bp_pat_node *p) {
     for (int i = 0; i < g->ex * g->ey; i++) {
         const struct bp_pa_kd *nd = &p->pa[g->hoja[i]];
         const bp_pz_mixta *m = nd->mixta ? &p->pa_piezas->mixtas[nd->mixta - 1] : NULL; /* sin sus piezas */
-        memcpy(color[i], m ? m->pm : nd->pm, sizeof(nd->pm));
-        color[i][3] = m ? m->a : nd->a;
+        float a = 0.0f;
+        const float *pm = m ? m->pm : bp_pa_color_hoja(e, nd, &a);
+        memcpy(color[i], pm, sizeof(nd->pm));
+        color[i][3] = m ? m->a : a;
     }
     bp_pl_tabla *T = bp_pl_tabla_hacer(g->xs, g->ex, g->ys, g->ey, paso, (const float (*)[4])color, g->hoja);
     free(color);
@@ -684,12 +702,13 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx, double celda) 
         if (lado > BP_PA_LADO_TABLA) continue;
         lejos = fmax(lejos, lado * lado);
         for (int k = 0; k < i && !e->tabla; k++) {
-            if (est[k].p == p) e->tabla = est[k].tabla;
+            /* la de una celda con hijos varios depende de la escala (bp_pa_color_hoja) */
+            if (est[k].p == p && (!p->hijos_varios || memcmp(est[k].D, e->D, sizeof(e->D)) == 0)) e->tabla = est[k].tabla;
         }
         /* Las tablas, si entre todas no tienen más rectángulos que píxeles el relleno: con menos no salen a cuenta. */
         const size_t rejilla = (size_t)(p->pa_rejilla->ex * p->pa_rejilla->ey);
         if (e->tabla || en_tablas + rejilla > npx || en_tablas + rejilla > BP_PA_MAX_TABLAS) continue;
-        e->tabla = bp_pa_tabla(p);
+        e->tabla = bp_pa_tabla(e);
         if (e->tabla) plan->bytes += e->tabla->bytes;
         en_tablas += rejilla;
     }
@@ -836,8 +855,10 @@ static bool bp_pa_bajar_vista(bp_pa_vista *v, double X0, double Y0, double X1, d
             continue;
         }
         if (!nd->hijo || !e->hijos || e[e->hijos + nd->rama].menuda) {
-            for (int k = 0; k < 3; k++) liso[k] = nd->pm[k];
-            liso[3] = nd->a;
+            float a;
+            const float *pm = bp_pa_color_hoja(e, nd, &a);
+            for (int k = 0; k < 3; k++) liso[k] = pm[k];
+            liso[3] = a;
             return true;
         }
         bp_pa_vista_al_hijo(v, nd->hijo, nd->rama);

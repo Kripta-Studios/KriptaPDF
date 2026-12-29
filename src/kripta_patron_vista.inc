@@ -11,9 +11,8 @@
  * Un hijo que se ve igual en todas partes (!vario) no pasa por aquí. El trabajo está acotado por celda y por relleno
  * (BP_PV_NODO y BP_PV_ARBOL); agotado, vale la media del hijo. */
 
-/* Integral de los n vértices del polígono convexo q (del espacio de V->node) en el hijo ch, con muestras. */
+/* Suma en s la integral del hijo ch en el polígono convexo q (los dos en el espacio de ch), de área area, con n muestras. */
 static void bp_pv_muestras(const bp_pat_node *ch, const bp_pa_pol *q, double area, int n, double s[4]) {
-    const bp_mat im = ch->inv_matrix;
     for (int t = 1; t + 1 < q->n; t++) { /* en abanico; cada triángulo, las que le tocan */
         const double ax = q->x[t] - q->x[0], ay = q->y[t] - q->y[0], bx = q->x[t + 1] - q->x[0], by = q->y[t + 1] - q->y[0];
         const double suya = 0.5 * fabs(ax * by - bx * ay);
@@ -26,13 +25,59 @@ static void bp_pv_muestras(const bp_pat_node *ch, const bp_pa_pol *q, double are
                 a = 1.0 - a;
                 b = 1.0 - b;
             }
-            const double u = q->x[0] + a * ax + b * bx, v = q->y[0] + a * ay + b * by;
             float c[4];
-            bp_pat_eval_sample(ch, im.a * u + im.c * v + im.e, im.b * u + im.d * v + im.f, 0.0, 0.0, 0.0, 0.0, 0.0, c, &c[3]);
+            bp_pat_eval_sample(ch, q->x[0] + a * ax + b * bx, q->y[0] + a * ay + b * by, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, c, &c[3]);
             for (int k = 0; k < 4; k++) suma[k] += c[k];
         }
         for (int k = 0; k < 4 && m > 0; k++) s[k] += suya * suma[k] / m;
     }
+}
+
+/* Suma en s, veces veces, la integral de e->p en el polígono convexo q de su espacio, celda a celda: así el tope de trabajo
+ * de bp_pa_nodo es para cada una, y lo que no quepa en él se mira con muestras solo ahí. false si no es exacta. */
+static bool bp_pv_celdas(bp_pv_obra *V, const bp_pa_est *e, const bp_pa_pol *q, double veces, double s[4]) {
+    const bp_pat_node *ch = e->p;
+    const double entera = ch->xstep * ch->ystep;
+    double c[4];
+    bool exacta = true;
+    bp_pa_caja(q, c);
+    const double i0 = floor((c[0] - ch->bx0) * ch->inv_xstep), j0 = floor((c[1] - ch->by0) * ch->inv_ystep);
+    const int ni = (int)(floor((c[2] - ch->bx0) * ch->inv_xstep) - i0) + 1, nj = (int)(floor((c[3] - ch->by0) * ch->inv_ystep) - j0) + 1;
+    bp_pa_pol resto[2], fila[2], columna, celda;
+    resto[0] = *q;
+    for (int i = 0; i < ni && resto[i & 1].n >= 3; i++) {
+        bp_pa_partir(&resto[i & 1], false, ch->bx0 + (i0 + i + 1.0) * ch->xstep, &columna, &resto[~i & 1]);
+        fila[0] = columna;
+        for (int j = 0; j < nj && fila[j & 1].n >= 3; j++) {
+            bp_pa_partir(&fila[j & 1], true, ch->by0 + (j0 + j + 1.0) * ch->ystep, &celda, &fila[~j & 1]);
+            if (celda.n < 3) continue;
+            const double area = fabs(bp_pa_area(&celda));
+            if (!(area > 1e-12 * entera)) continue;
+            double t[4];
+            for (int k = 0; k < 4; k++) t[k] = area * ch->pa_media[k];
+            V->queda--;
+            if (area < entera * (1.0 - 1e-12) && V->queda > 0) {
+                bp_pa_copiar(&celda, &celda, -(i0 + i) * ch->xstep, -(j0 + j) * ch->ystep);
+                bp_pa_acum ac = {.rapido = false};
+                bp_pa_pol trozo = celda; /* bp_pa_kd lo gasta */
+                bp_pa_kd(e, 0, &trozo, &ac);
+                V->queda -= ac.trabajo;
+                const int n = V->queda / ch->visitas < BP_PV_MUESTRAS ? V->queda / ch->visitas : BP_PV_MUESTRAS;
+                exacta = exacta && !ac.dudoso;
+                if (!ac.dudoso) {
+                    for (int k = 0; k < 4; k++) t[k] = ac.s[k] / e->jac;
+                } else if (n >= BP_PV_MUESTRAS_MIN) {
+                    V->queda -= n * ch->visitas;
+                    for (int k = 0; k < 4; k++) t[k] = 0.0;
+                    bp_pv_muestras(ch, &celda, area, n, t);
+                }
+            } else {
+                exacta = exacta && V->queda > 0;
+            }
+            for (int k = 0; k < 4; k++) s[k] += veces * t[k];
+        }
+    }
+    return exacta;
 }
 
 /* Los tramos de [a, b] en un eje del hijo, de paso p y origen o: todas sus vueltas enteras (una celda, *veces veces) y lo
@@ -74,36 +119,25 @@ static bool bp_pv_integral(bp_pv_obra *V, const bp_pat_node *ch, const bp_pa_pol
     bp_pa_est e;
     bp_pa_bajar(&fuera, ch, &e);
     if (e.menuda || !(e.jac > 0.0)) return true; /* no se distingue de su media */
-    bp_pa_acum ac = {.rapido = false};
+    double suma[4] = {0.0, 0.0, 0.0, 0.0};
+    bool exacta = true;
     if (recto && ((im.b == 0.0 && im.c == 0.0) || (im.a == 0.0 && im.d == 0.0))) {
         /* Sus vueltas enteras se integran una vez, sean las que sean. */
         double tx[2][2], ty[2][2], vx[2], vy[2];
         const int nx = bp_pv_tramos(c[0], c[2], ch->bx0, ch->xstep, tx, vx), ny = bp_pv_tramos(c[1], c[3], ch->by0, ch->ystep, ty, vy);
-        double suma[4] = {0.0, 0.0, 0.0, 0.0};
         for (int j = 0; j < ny; j++) {
             for (int i = 0; i < nx; i++) {
                 const bp_pa_pol r = {4, {tx[i][0], tx[i][1], tx[i][1], tx[i][0]}, {ty[j][0], ty[j][0], ty[j][1], ty[j][1]}};
-                for (int k = 0; k < 4; k++) ac.s[k] = 0.0;
-                bp_pa_nodo(&e, &r, &ac);
-                for (int k = 0; k < 4; k++) suma[k] += vx[i] * vy[j] * ac.s[k];
+                exacta = bp_pv_celdas(V, &e, &r, vx[i] * vy[j], suma) && exacta;
             }
         }
-        memcpy(ac.s, suma, sizeof(suma));
     } else {
-        if (!((c[2] - c[0]) * ch->inv_xstep * (c[3] - c[1]) * ch->inv_ystep < BP_PV_CELDAS)) return false; /* tantas, que da igual */
-        bp_pa_nodo(&e, &h, &ac);
+        if (!(((c[2] - c[0]) * ch->inv_xstep + 1.0) * ((c[3] - c[1]) * ch->inv_ystep + 1.0) < BP_PV_CELDAS)) return false; /* tantas, que da igual */
+        exacta = bp_pv_celdas(V, &e, &h, 1.0, suma);
     }
-    V->queda -= ac.trabajo;
-    if (!ac.dudoso) {
-        for (int k = 0; k < 4; k++) s[k] = ac.s[k] / (ex * ey);
-        return true;
-    }
-    const int n = V->queda / ch->visitas < BP_PV_MUESTRAS ? V->queda / ch->visitas : BP_PV_MUESTRAS;
-    if (n < BP_PV_MUESTRAS_MIN) return false;
-    V->queda -= n * ch->visitas;
-    memset(s, 0, 4 * sizeof(*s));
-    bp_pv_muestras(ch, q, area, n, s);
-    return false;
+    const double jac = fabs(ch->matrix.a * ch->matrix.d - ch->matrix.b * ch->matrix.c);
+    for (int k = 0; k < 4; k++) s[k] = jac * suma[k];
+    return exacta;
 }
 
 /* El color medio (premultiplicado, con su cobertura) de la figura d de V->node donde su integral, en un área area, es s; y

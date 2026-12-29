@@ -4125,7 +4125,7 @@ static inline void bp_pat_celdas(double v, double a0, double a1, double inv_paso
 #define BP_PV_ARBOL (8 * BP_PV_NODO) /* y por relleno */
 
 static void bp_pat_eval_sample(const bp_pat_node *root, double ox, double oy, double ux, double uy, double vx, double vy,
-                               double root_pstep, float *out_pm_rgb, float *out_a);
+                               double root_pstep, double huella, float *out_pm_rgb, float *out_a);
 static void bp_pa_dar_media(bp_pat_node *node);
 static bool bp_pv_vario(const bp_pat_node *node);
 
@@ -4155,7 +4155,7 @@ static bool bp_pat_eval_celda(const bp_pat_node *node, double u, double v, doubl
                 const double paso = 0.5 * (dx * hypot(im.a, im.b) + dy * hypot(im.c, im.d));
                 float c[4];
                 bp_pat_eval_sample(ch, im.a * u + im.c * v + im.e, im.b * u + im.d * v + im.f, im.a * dx, im.b * dx, im.c * dy,
-                                   im.d * dy, paso, c, &c[3]);
+                                   im.d * dy, paso, 1.0 / BP_PV_PASO, c, &c[3]);
                 for (int k = 0; k < 4; k++) vistas[i][k] += c[k];
                 vistas[i][4] += 1.0;
                 acc_r += rem * c[0];
@@ -5061,6 +5061,14 @@ static inline bool bp_box_inside_op(const bp_pat_op *op, double bx0, double by0,
     }
 }
 
+/* La media con la que se ve el hijo de op si no se baja a él, o NULL si es la del hijo. La mirada mide huella veces los pasos
+ * (ux, uy) y (vx, vy). Como en bp_pa_color_hoja: si la figura es mayor que ella, dentro se ven celdas enteras del hijo. */
+static inline const float *bp_pat_vista(const bp_pat_op *op, double ux, double uy, double vx, double vy, double huella) {
+    if (!op->con_vista) return NULL;
+    if (op->x1 - op->x0 > huella * hypot(ux, vx) && op->y1 - op->y0 > huella * hypot(uy, vy)) return NULL;
+    return op->vista;
+}
+
 static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                                            double u, double v,
                                            double lux, double luy,
@@ -5118,6 +5126,7 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                     const bp_pat_node *ch = op->child;
                     if (ch->has_inv && !ch->has_transparency) {
                         bp_mat im = ch->inv_matrix;
+                        vista = bp_pat_vista(op, lux, luy, lvx, lvy, 1.0);
                         u = im.a * wu + im.c * wv + im.e;
                         v = im.b * wu + im.d * wv + im.f;
                         double nux = im.a * lux + im.c * luy;
@@ -5130,7 +5139,6 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                         double nhy = fabs(im.b) * hx + fabs(im.d) * hy;
                         hx = nhx; hy = nhy;
                         p = ch;
-                        vista = op->con_vista ? op->vista : NULL;
                         descended = true;
                         break;
                     }
@@ -5155,7 +5163,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                                double ox, double oy,
                                double ux, double uy,
                                double vx, double vy,
-                               double root_pstep,
+                               double root_pstep, double huella,
                                float *out_pm_rgb, float *out_a) {
     typedef struct bp_eval_frame {
         const bp_pat_node *pat;
@@ -5248,7 +5256,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                             double nvx = im.a * lvx + im.c * lvy;
                             double nvy = im.b * lvx + im.d * lvy;
                             p = ch;
-                            vista = op->con_vista ? op->vista : NULL;
+                            vista = bp_pat_vista(op, lux, luy, lvx, lvy, huella);
                             u = nu; v = nv;
                             lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
                             pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
@@ -5280,7 +5288,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                             double nvx = im.a * lvx + im.c * lvy;
                             double nvy = im.b * lvx + im.d * lvy;
                             p = ch;
-                            vista = op->con_vista ? op->vista : NULL;
+                            vista = bp_pat_vista(op, lux, luy, lvx, lvy, huella);
                             u = nu; v = nv;
                             lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
                             pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
@@ -5346,7 +5354,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                     double nvx = im.a * lvx + im.c * lvy;
                     double nvy = im.b * lvx + im.d * lvy;
                     p = ch;
-                    vista = op->con_vista ? op->vista : NULL;
+                    vista = bp_pat_vista(op, lux, luy, lvx, lvy, huella);
                     u = nu; v = nv;
                     lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
                     pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
@@ -5541,7 +5549,7 @@ static void *bp_pat_worker(void *arg) {
                     for (int si = 0; si < 2; si++, ci++) {
                         double dx = (double)px + c_off[si] - scx;
                         bp_pat_eval_sample(cur_pat, base_u + dx * ux, base_v + dx * uy,
-                                           ux, uy, vx, vy, root_pstep, c_pm[ci], &c_a[ci]);
+                                           ux, uy, vx, vy, root_pstep, 1.0, c_pm[ci], &c_a[ci]);
                     }
                 }
                 bool same = (fabsf(c_a[0] - c_a[1]) < 1e-4f && fabsf(c_a[0] - c_a[2]) < 1e-4f && fabsf(c_a[0] - c_a[3]) < 1e-4f);
@@ -5582,7 +5590,7 @@ static void *bp_pat_worker(void *arg) {
                         double dx = (double)px + sub_off[si] - scx;
                         float pm[3], sa;
                         bp_pat_eval_sample(cur_pat, base_u + dx * ux, base_v + dx * uy,
-                                           ux, uy, vx, vy, root_pstep, pm, &sa);
+                                           ux, uy, vx, vy, root_pstep, 1.0, pm, &sa);
                         sum_r += pm[0];
                         sum_g += pm[1];
                         sum_b += pm[2];
@@ -5604,7 +5612,7 @@ static void *bp_pat_worker(void *arg) {
                         double dx = sx - scx;
                         float pm[3], sa;
                         bp_pat_eval_sample(cur_pat, base_u + dx * ux, base_v + dx * uy,
-                                           ux, uy, vx, vy, root_pstep, pm, &sa);
+                                           ux, uy, vx, vy, root_pstep, 1.0, pm, &sa);
                         sum_r += pm[0];
                         sum_g += pm[1];
                         sum_b += pm[2];
