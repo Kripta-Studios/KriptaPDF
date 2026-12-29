@@ -6126,7 +6126,6 @@ static bool bp_gs_hondos_igual(const bp_gs_hondos *h, const bp_gstate *gs) {
 }
 
 static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
-    bp_gs_hondos_podar(h);
     if (h->n == 0 && h->sobran == 0) h->cierres = bp_mc.cierres;
     bp_mc.hondos++;
     if (bp_gs_hondos_igual(h, gs)) {
@@ -6189,6 +6188,7 @@ static bool bp_gs_cabe(const bp_gstate *pila, int tope, int niveles) {
 
 /* q, con una pila de tantos niveles. */
 static inline void bp_gs_q(bp_gstate *pila, int *tope, int niveles, bp_gs_hondos *h) {
+    bp_gs_hondos_podar(h); /* antes de mirar si hay: tras el EMC se vuelve a la pila */
     const bool hay = h->n > 0 || h->sobran > 0;
     if (hay || !bp_gs_cabe(pila, *tope, niveles)) {
         if (!hay) h->nivel = *tope;
