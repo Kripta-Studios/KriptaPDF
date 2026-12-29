@@ -21,7 +21,7 @@
  * pinta cada objeto en una superficie aparte con alfa 1, Normal y sin máscara suave: su alfa es la forma (la
  * cobertura con el recorte) salvo con una máscara suave propia de la imagen. El alfa constante (/ca o /CA) y la
  * máscara suave son opacidad q, o forma si /AIS es true (11.6.4). Un formulario tiene la suya: su fondo es el inicial del
- * knockout (bp_ko_debajo), y si dentro lleva alfas, máscaras o imágenes con alfa, su forma se pinta aparte (bp_ko_silueta) y su
+ * knockout (bp_ko_debajo), y si dentro lleva alfas, máscaras o imágenes con alfa, su forma se pinta aparte (bp_ko_silueta_empezar) y su
  * alfa partido por ella es opacidad. El alfa propio de los patrones cuenta como forma. Relleno y trazo a la vez (B, o texto con Tr 2 y 6) son un solo objeto en el que el trazo sustituye
  * al relleno (11.7.4.4): si /ca y /CA son distintos se componen uno detrás de otro, cada uno con su constante
  * (bp_ko_relleno_trazo).
@@ -491,7 +491,7 @@ static __attribute__((unused)) int bp_grupo_sin_fondo(const bp_surface *surf, do
     return modo & ~BP_GRUPO_NO_AISLADO;
 }
 
-/* Este hilo está en una de las dos pasadas de un grupo no aislado, o en la de una forma. */
+/* Este hilo está en una de las dos pasadas de un grupo no aislado. */
 static _Thread_local bool bp_grupo_en_pasada;
 
 /* Estado de un grupo knockout mientras el intérprete ejecuta su contenido. */
@@ -510,7 +510,7 @@ typedef struct bp_ko_gasto {
     long pasos, baratas;           /* de bp_cuenta, lo que queda: una letra que no cabe guardada se paga cada vez */
 } bp_ko_gasto;
 /* No van, a propósito: los object streams (dec_objstm), que se pagan una vez; grupos, heredados, formas y
- * smask, que lleva bp_ko_silueta; y bp_cupo.trabajo, que no tiene tope. Con una cuenta más, decidir aquí si se gasta dos veces. */
+ * smask, que lleva bp_ko_cupos; y bp_cupo.trabajo, que no tiene tope. Con una cuenta más, decidir aquí si se gasta dos veces. */
 _Static_assert(sizeof(void *) != 8 || sizeof(long) != 8 || (sizeof(bp_cupo_pagina) == 104 && sizeof(bp_cuenta) == 128), "¿la repone bp_ko_gasto?");
 static bp_ko_gasto bp_ko_gastado(bp_doc *doc) {
     const bp_cuenta *const c = bp_cuenta_de(doc);
@@ -548,6 +548,21 @@ static void bp_ko_gasto_poner(bp_doc *doc, const bp_ko_gasto *g) {
     bp_form_hojas_copias = g->copias;
 }
 
+/* Lo que gastan los grupos y las máscaras suaves, y lo que se hereda. */
+typedef struct bp_ko_cupos {
+    int64_t grupos, heredados, smask, smask_tope;
+    double herencias;
+} bp_ko_cupos;
+static bp_ko_cupos bp_ko_cupos_ahora(void) {
+    return (bp_ko_cupos){bp_cupo.grupos, bp_cupo.heredados, bp_cupo.smask, bp_cupo.smask_tope, (double)bp_hc.gastado};
+}
+static void bp_ko_cupos_poner(const bp_ko_cupos *c) {
+    bp_cupo.grupos = c->grupos;
+    bp_cupo.heredados = c->heredados;
+    bp_cupo.smask = c->smask;
+    bp_cupo.smask_tope = c->smask_tope;
+}
+
 typedef struct bp_ko {
     bp_doc *doc;
     bp_arena *arena;
@@ -556,16 +571,12 @@ typedef struct bp_ko {
     float *alfa_g;       /* alfa del grupo sin el fondo, si hay fondo */
     bool agotado;        /* se acabó el presupuesto: el grupo se rehace por el camino de siempre */
     size_t todo;         /* si es un tramo de un grupo, los píxeles del entero */
-    bool forma;          /* solo se busca la forma del contenido: cada objeto se pinta en el grupo, sin su opacidad */
-    bool suave;          /* con forma: los recortes, suaves; en un knockout no lo son, y su forma tiene que llevar los mismos bordes */
-    float *silueta;      /* la del objeto en curso si es un formulario y no es su alfa (bp_ko_silueta), en el alfa de un RGBA; o NULL */
+    float *silueta;      /* la del objeto en curso si es un formulario y no es su alfa (bp_ko_silueta_empezar), en el alfa de un RGBA; o NULL */
     float *hoja;         /* la superficie donde se pintan, a ceros entre objeto y objeto; NULL: ninguna aún */
     double pintado[4];   /* la caja de los objetos que ya ha compuesto; vacía si pintado[0] >= pintado[2] */
     bool en_caja;        /* el objeto en curso ya está en ella */
     bool acotado;        /* se sabe la caja del objeto en curso, suya: fuera de ella no pinta nada */
     int suya[4];
-    int directos;        /* antes del objeto en curso, por si se dibuja otra vez */
-    unsigned memo;
     bool sigue;          /* ya hay tramos pintados: se acaba aunque no quede, que son los mismos objetos que en el primero */
     float ca, CA, q;     /* lo que bp_ko_forma quita del estado gráfico */
     bp_blend_mode bm;
@@ -575,8 +586,23 @@ typedef struct bp_ko {
     bp_surface *grupo;
     bp_func_cache *fc;
     int num_threads, depth;
-    bp_ko_gasto gasto; /* antes del objeto en curso */
+    /* Antes del objeto en curso, por si se dibuja otra vez. */
+    int directos, movidos, trozos;
+    unsigned memo;
+    bp_ko_gasto gasto;
+    bp_ko_cupos cupos;
 } bp_ko;
+
+/* La segunda pasada del objeto en curso: donde se pinta su forma, y cómo estaba todo después de la primera. */
+typedef struct bp_ko_otra {
+    bp_surface surf;
+    bp_ko_sin solo;
+    bp_ko_gasto gasto;
+    bp_ko_cupos cupos;
+    bp_hc_estado herencias;
+    int directos, movidos, trozos;
+    int de[BP_FORM_DIRECTOS];
+} bp_ko_otra;
 
 /* El bp_ko del siguiente bp_exec_content_stream (lo recoge y lo borra el intérprete, como bp_t3_semilla). */
 static __thread bp_ko *bp_ko_semilla;
@@ -587,7 +613,7 @@ static __thread bp_ko *bp_ko_actual;
 /* Lo que tiene debajo un grupo que se dibuja en surf, si es el objeto en curso de un knockout: el fondo inicial de este, no lo que el
  * knockout lleva pintado (11.4.6). NULL: lo que haya en surf. */
 static const float *bp_ko_debajo(const bp_surface *surf) {
-    return bp_ko_actual && !bp_ko_actual->forma && surf->rgba == bp_ko_actual->elem.rgba ? bp_ko_actual->fondo : NULL;
+    return bp_ko_actual && surf->rgba == bp_ko_actual->elem.rgba ? bp_ko_actual->fondo : NULL;
 }
 
 /* Operadores que pintan un objeto. */
@@ -616,21 +642,21 @@ static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op, bp_surface *grupo
     ko->num_threads = num_threads;
     ko->depth = depth;
     ko->directos = bp_form_n_directos;
+    ko->movidos = bp_vt_n_movidos;
+    ko->trozos = bp_vt_trozos;
+    ko->cupos = bp_ko_cupos_ahora();
     ko->memo = bp_memo_orden();
     ko->gasto = bp_ko_gastado(ko->doc);
     ko->acotado = false;
-    bp_ko_forma_en = ko->forma ? grupo->rgba : NULL;
     bool trazo = op == BP_OP1('S') || op == BP_OP1('s'), ambos = bp_rt_op(op);
     if (op == BP_OP2('T', 'j') || op == BP_OP2('T', 'J') || op == BP_OP1('\'') || op == BP_OP1('"')) {
         trazo = gs->render_mode == 1 || gs->render_mode == 5;
         ambos = !gs->t3_font && (gs->render_mode == 2 || gs->render_mode == 6);
     }
     ko->q = trazo ? ko->CA : ko->ca;
-    gs->ko_partes = !ko->forma && ambos && ko->ca != ko->CA;
+    gs->ko_partes = ambos && ko->ca != ko->CA;
     bp_ko_actual = ko;
     gs->bm = BP_BM_NORMAL;
-    if (ko->forma && gs->alfa_forma) return; /* son forma */
-    if (ko->forma && (ko->ca != 1.0f || ko->CA != 1.0f || ko->smask)) bp_ko_quita = true;
     gs->fill_alpha = 1.0f;
     gs->stroke_alpha = 1.0f;
     gs->smask_dict = NULL;
@@ -783,23 +809,6 @@ static bool bp_ko_fundir(bp_ko *ko, const bp_gstate *gs, float q_obj, const int 
     return true;
 }
 
-/* En la forma de un grupo, la de una imagen con alfa: su rectángulo por el recorte (como en bp_ko_trozo). */
-static void bp_ko_forma_imagen(bp_ko *ko, const bp_gstate *gs) {
-    bp_surface *s = ko->grupo;
-    bp_mat inv;
-    if (gs->alfa_forma || !bp_mat_invert(gs->ctm, &inv) || !bp_grupos_cobrar_de(&bp_cupo.heredados, (size_t)s->w * (size_t)s->h)) return;
-    float *a = s->rgba + 3;
-    for (int y = 0; y < s->h; y++) {
-        for (int x = 0; x < s->w; x++, a += 4) {
-            double u, v;
-            bp_mat_apply(inv, (double)x + 0.5, (double)y + 0.5, &u, &v);
-            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
-            const float fs = gs->clip_mask ? gs->clip_mask[(size_t)y * (size_t)s->w + (size_t)x] * (1.0f / 255.0f) : 1.0f;
-            *a += fs * (1.0f - *a);
-        }
-    }
-}
-
 /* ¿Es el alfa del formulario stm su forma? Sin nada translúcido, aunque funda. Se recuerda en doc->ko_memo: 1, no; 2, sí. */
 static bool bp_ko_alfa_es_forma(bp_doc *doc, const bp_val *stm) {
     const int num = stm->u.stream.obj_num;
@@ -832,106 +841,85 @@ static bool bp_ko_pisa(bp_ko *ko, const bp_val *stm, const bp_gstate *gs) {
     return pisa;
 }
 
-/* El formulario nombre de res, objeto en curso de ko con el estado gs que ha dejado bp_ko_forma: la forma de lo que pinta cuando no es
- * su alfa, porque dentro lleva alfas, máscaras suaves o imágenes con alfa (11.4.6 y 11.4.8). En un knockout, después de
- * dibujarlo: en ko->silueta. Si lo que se busca es la forma del grupo de fuera, se pinta en él, y true: no hay que dibujarlo. Si no se
- * puede, sin presupuesto o sin memoria, su alfa vale por su forma. */
-static bool bp_ko_silueta(bp_ko *ko, bp_res_cache *rc, const bp_val *res, const char *nombre, const bp_gstate *gs, bp_mat base_ctm) {
+/* El formulario nombre de res, objeto en curso de ko, ya dibujado con el estado gs que ha dejado bp_ko_forma. ¿Hace falta aparte la forma de lo
+ * que pinta, porque dentro lleva alfas, máscaras suaves o imágenes con alfa y su alfa no lo es (11.4.6 y 11.4.8)? Entonces se vuelve a
+ * hacer el mismo Do en o->surf, sin opacidad (bp_ko_solo_forma), y después bp_ko_silueta_acabar. Todo empieza como la primera vez, para que vaya por
+ * los mismos caminos y texturas: donde los bordes de la forma no fueran los del dibujo se vería el fondo. Si no se puede, sin presupuesto o
+ * sin memoria, su alfa vale por su forma. */
+static bool bp_ko_silueta_empezar(bp_ko *ko, bp_res_cache *rc, const bp_val *res, const char *nombre, const bp_gstate *gs, bp_ko_otra *o) {
     bp_doc *doc = ko->doc;
+    if (bp_ko_solo_forma()) return false; /* ya va sin opacidad */
     const bp_val *stm = bp_res_lookup(rc, doc, ko->arena, res, "XObject", nombre);
     if (!stm || stm->type != BP_VAL_STREAM || !bp_val_is_name(bp_dict_get_resolved(doc, ko->arena, stm->u.stream.dict, "Subtype"), "Form") ||
         (doc->oc_hay && !bp_oc_visible(doc, ko->arena, bp_dict_get(stm->u.stream.dict, "OC")))) return false;
-    if (!ko->forma && !bp_ko_pisa(ko, stm, gs)) return false; /* no tapa nada que quitar */
-    if (bp_grupo_knockout_sobra(doc, stm) || bp_ko_alfa_es_forma(doc, stm)) return false;
-    bp_surface s = ko->forma ? *ko->grupo : ko->elem;
-    if (!ko->forma) {
-        if (!ko->hoja) ko->hoja = (float *)calloc((size_t)s.w * (size_t)s.h * 4u, sizeof(float));
-        if (!ko->hoja) {
-            bp_pintura_dudosa();
-            return false;
-        }
-        s.rgba = ko->hoja;
+    if (!bp_ko_pisa(ko, stm, gs) || /* no tapa nada que quitar */
+        bp_grupo_knockout_sobra(doc, stm) || bp_ko_alfa_es_forma(doc, stm)) return false;
+    const size_t n = ko->acotado ? (size_t)(ko->suya[2] - ko->suya[0]) * (size_t)(ko->suya[3] - ko->suya[1]) : (size_t)ko->elem.w * (size_t)ko->elem.h;
+    if (!bp_grupos_cobrar_de(&bp_cupo.formas, n + stm->u.stream.data_len)) return false;
+    if (!ko->hoja) ko->hoja = (float *)calloc((size_t)ko->elem.w * (size_t)ko->elem.h * 4u, sizeof(float));
+    if (!ko->hoja) {
+        bp_pintura_dudosa();
+        return false;
     }
-    /* Lo de dentro, por donde fue al dibujarlo, y al acabar todo como estaba: una ventana no sabe si el knockout que no ve lo ha hecho. Lo
-     * que gasta va a la cuenta de las formas, que en la pasada hace de la de los que heredan sus recursos: a lo demás no le quita nada. Lo que tiene
-     * su propio tope empieza como al dibujarlo, para que falte lo mismo. */
-    const int64_t grupos = bp_cupo.grupos, heredados = bp_cupo.heredados, smask = bp_cupo.smask, smask_tope = bp_cupo.smask_tope;
-    const int movidos = bp_vt_n_movidos, trozos = bp_vt_trozos;
-    int directos[BP_FORM_DIRECTOS];
-    const int n = bp_form_n_directos;
-    memcpy(directos, bp_form_directos, sizeof(directos));
-    if (!ko->forma && !bp_grupo_en_pasada) {
+    o->surf = ko->elem;
+    o->surf.rgba = ko->hoja;
+    o->solo = bp_ko_solo;
+    o->gasto = bp_ko_gastado(doc);
+    o->cupos = bp_ko_cupos_ahora();
+    o->herencias = bp_hc_ahora();
+    o->directos = bp_form_n_directos;
+    o->movidos = bp_vt_n_movidos;
+    o->trozos = bp_vt_trozos;
+    memcpy(o->de, bp_form_directos, sizeof(o->de));
+    if (!bp_grupo_en_pasada) { /* si no, el trabajo se doblaría con cada nivel */
         bp_form_n_directos = ko->directos;
         bp_memo_volver(ko->memo);
     }
-    const bool fuera = bp_ko_en_formas;
-    if (!fuera) bp_cupo.heredados = bp_cupo.formas;
-    const bp_ko_gasto dibujado = bp_ko_gastado(doc);
-    const bp_hc_estado herencias = bp_hc_ahora();
-    if (!ko->forma) bp_ko_gasto_poner(doc, &ko->gasto);
-    bp_ko_en_formas = true;
-    bp_ko_pide_forma = true;
-    const bool quita = bp_ko_quita;
-    if (!ko->forma) bp_ko_quita = false;
-    bp_ko_sin_forma = false;
-    bp_do_formulario(doc, ko->arena, ko->fc, stm, res, gs, base_ctm, false, &s, ko->num_threads, ko->depth);
-    bp_ko_pide_forma = false;
-    memcpy(bp_form_directos, directos, sizeof(directos));
-    bp_form_n_directos = n;
-    bp_cupo.heredados += (bp_cupo.grupos - grupos) + (bp_cupo.smask - smask);
-    if (!ko->forma) {
-        const bp_ko_gasto g = bp_ko_gastado(doc);
-        const double parte = (double)(g.inl - ko->gasto.inl + g.patrones - ko->gasto.patrones) / BP_INL_MAX_PINTURA +
-                             (double)(g.rt - ko->gasto.rt) / (double)bp_rt_cupo.tope + (double)(bp_hc_ahora().gastado - herencias.gastado) / BP_HER_TRABAJO +
-                             (double)(ko->gasto.texto - g.texto) / KF_MAX_PINTURA + (double)(ko->gasto.sueltas - g.sueltas) / KF_MAX_SUELTAS +
-                             (double)(g.bytes - ko->gasto.bytes) / (double)bp_dec_para(doc, 0) +
-                             (double)(g.copias - ko->gasto.copias) / BP_FORM_HOJAS_COPIAS + (g.hojas - ko->gasto.hojas) / BP_FORM_HOJAS_TOPE +
-                             (double)(ko->gasto.t3.glifos - g.t3.glifos) / BP_T3_PRESUPUESTO + (double)(ko->gasto.t3.bytes - g.t3.bytes) / BP_T3_BYTES +
-                             (double)(g.imagenes - ko->gasto.imagenes) / (double)BP_DEC_IMAGENES + (double)(g.capas - ko->gasto.capas) / (double)BP_OC_BYTES +
-                             (double)(g.pasos_capas - ko->gasto.pasos_capas) / (double)BP_OC_PASOS + (double)(g.rehechas - ko->gasto.rehechas) / BP_MEMO_REPETIR +
-                             (double)(ko->gasto.pasos - g.pasos) / (double)KF_MAX_PASOS + (double)(ko->gasto.baratas - g.baratas) / (double)KF_MAX_PASOS;
-        bp_cupo.heredados += (int64_t)(parte * (double)bp_cupo.tope + g.guiones - ko->gasto.guiones); /* lo que de cada tope, del suyo */
-        bp_ko_gasto_poner(doc, &dibujado);
-        bp_hc_volver(&herencias);
-    }
-    if (!fuera) {
-        bp_cupo.formas = bp_cupo.heredados;
-        bp_cupo.heredados = heredados;
-    }
-    bp_ko_en_formas = fuera;
-    bp_cupo.grupos = grupos;
-    bp_cupo.smask = smask;
-    bp_cupo.smask_tope = smask_tope;
-    bp_vt_n_movidos = movidos;
-    bp_vt_trozos = trozos;
+    bp_vt_n_movidos = ko->movidos;
+    bp_vt_trozos = ko->trozos;
+    bp_ko_gasto_poner(doc, &ko->gasto);
+    bp_ko_cupos_poner(&ko->cupos);
+    bp_hc.gastado = ko->cupos.herencias;
+    bp_ko_solo = (bp_ko_sin){true, bp_t3_nivel, bp_smask_n, bp_patron_dentro()};
+    return true;
+}
+
+/* Lo gastado va a la cuenta de las formas, lo que de cada tope, del suyo, y todo queda como después de dibujar el objeto: una ventana no sabe si
+ * el knockout que no ve lo ha hecho. */
+static void bp_ko_silueta_acabar(bp_ko *ko, const bp_ko_otra *o) {
+    bp_doc *doc = ko->doc;
+    bp_ko_solo = o->solo;
+    const bp_ko_gasto g = bp_ko_gastado(doc);
+    const double parte = (double)(g.inl - ko->gasto.inl + g.patrones - ko->gasto.patrones) / BP_INL_MAX_PINTURA +
+                         (double)(g.rt - ko->gasto.rt) / (double)bp_rt_cupo.tope + (double)(bp_hc.gastado - ko->cupos.herencias) / BP_HER_TRABAJO +
+                         (double)(ko->gasto.texto - g.texto) / KF_MAX_PINTURA + (double)(ko->gasto.sueltas - g.sueltas) / KF_MAX_SUELTAS +
+                         (double)(g.bytes - ko->gasto.bytes) / (double)bp_dec_para(doc, 0) +
+                         (double)(g.copias - ko->gasto.copias) / BP_FORM_HOJAS_COPIAS + (g.hojas - ko->gasto.hojas) / BP_FORM_HOJAS_TOPE +
+                         (double)(ko->gasto.t3.glifos - g.t3.glifos) / BP_T3_PRESUPUESTO + (double)(ko->gasto.t3.bytes - g.t3.bytes) / BP_T3_BYTES +
+                         (double)(g.imagenes - ko->gasto.imagenes) / (double)BP_DEC_IMAGENES + (double)(g.capas - ko->gasto.capas) / (double)BP_OC_BYTES +
+                         (double)(g.pasos_capas - ko->gasto.pasos_capas) / (double)BP_OC_PASOS + (double)(g.rehechas - ko->gasto.rehechas) / BP_MEMO_REPETIR +
+                         (double)(ko->gasto.pasos - g.pasos) / (double)KF_MAX_PASOS + (double)(ko->gasto.baratas - g.baratas) / (double)KF_MAX_PASOS;
+    bp_cupo.formas += (int64_t)(parte * (double)bp_cupo.tope + g.guiones - ko->gasto.guiones) + (bp_cupo.grupos - ko->cupos.grupos) +
+                      (bp_cupo.heredados - ko->cupos.heredados) + (bp_cupo.smask - ko->cupos.smask);
+    bp_ko_gasto_poner(doc, &o->gasto);
+    bp_ko_cupos_poner(&o->cupos);
+    bp_hc_volver(&o->herencias);
+    memcpy(bp_form_directos, o->de, sizeof(o->de));
+    bp_form_n_directos = o->directos;
+    bp_vt_n_movidos = o->movidos;
+    bp_vt_trozos = o->trozos;
     bp_ko_actual = ko;
-    const bool hecha = !bp_ko_sin_forma;
-    bp_ko_sin_forma = false;
-    if (ko->forma) return hecha;
-    /* Si no se ha quitado nada, su alfa es su forma, y con los bordes con que se dibujó: por una textura no son los de la pasada. */
-    const bool otra = hecha && bp_ko_quita;
-    bp_ko_quita = quita;
-    if (otra) ko->silueta = s.rgba;
-    else memset(s.rgba, 0, (size_t)s.w * (size_t)s.h * 4u * sizeof(float));
-    return false;
+    ko->silueta = o->surf.rgba;
 }
 
 /* Después: devuelve el estado gráfico y compone el objeto (ko->elem) en el grupo, que deja limpio para el
  * siguiente. false si se acabó el presupuesto (ko->agotado). */
 static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, const bp_val *res, bp_mascara_imagen mascara) {
-    bp_ko_forma_en = NULL;
     gs->fill_alpha = ko->ca;
     gs->stroke_alpha = ko->CA;
     gs->bm = ko->bm;
     gs->smask_dict = ko->smask;
     gs->ko_partes = false;
-    if (ko->forma) {
-        if (mascara == BP_IM_ALFA) {
-            bp_ko_quita = true;
-            bp_ko_forma_imagen(ko, gs);
-        }
-        return true;
-    }
     const int toda[4] = {0, 0, ko->grupo->w, ko->grupo->h};
     const bool hecho = bp_ko_fundir(ko, gs, ko->q, toda, res, mascara);
     ko->silueta = NULL;
@@ -1060,7 +1048,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                            const bp_her_quien *quien, const float *smask_lum, const uint8_t *clip_mask,
                            float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo) {
     const int tw = ix1 - ix0, th = iy1 - iy0;
-    const bool no_aislado = (modo & BP_GRUPO_NO_AISLADO) != 0, knockout = (modo & BP_GRUPO_KNOCKOUT) != 0, forma = modo == BP_GRUPO_FORMA;
+    const bool no_aislado = (modo & BP_GRUPO_NO_AISLADO) != 0, knockout = (modo & BP_GRUPO_KNOCKOUT) != 0;
     const size_t n = (size_t)tw * (size_t)th;
     float *g = (float *)calloc(n * 4u, sizeof(float));
     /* Nadie escribe en surf mientras se dibuja el grupo: su fondo se lee de ahí. El knockout lo quiere del tamaño del grupo. */
@@ -1087,8 +1075,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
             bp_grupo_filas f = {.g = g, .fondo = en_surf, .paso = (size_t)surf->w, .copia = fondo, .tw = tw, .th = th};
             bp_grupo_por_filas(&f, num_threads);
         }
-        bp_ko ko = {.doc = doc, .arena = arena, .elem = gs_surf, .fondo = fondo, .alfa_g = alfa_g, .forma = forma,
-                    .suave = forma && !(bp_grupo_modo(doc, arena, form_stm, form_res) & BP_GRUPO_KNOCKOUT), .sigue = todo.y1 > 0 && iy0 > todo.y0,
+        bp_ko ko = {.doc = doc, .arena = arena, .elem = gs_surf, .fondo = fondo, .alfa_g = alfa_g, .sigue = todo.y1 > 0 && iy0 > todo.y0,
                     .todo = (size_t)(todo.y1 - todo.y0) * (size_t)tw};
         ko.elem.rgba = elem;
         const bp_herencia *her = bp_her_semilla; /* lo recoge cada pasada */
@@ -1098,14 +1085,14 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
         const int64_t trabajo = bp_cupo.trabajo, rt = bp_rt_cupo.pintura;
         const bp_grupo_leido leido = bp_grupo_leer_cupos(doc);
         bp_ko *const ko_fuera = bp_ko_actual;
-        if (knockout && ko_fuera && !bp_ko_en_formas && !ko_fuera->silueta) { /* está limpia: con muchos niveles, solo una a la vez */
+        if (knockout && ko_fuera && !bp_ko_solo.en && !ko_fuera->silueta) { /* está limpia: con muchos niveles, solo una a la vez */
             free(ko_fuera->hoja);
             ko_fuera->hoja = NULL;
         }
         const bool en_ko = bp_ko_dentro;
-        bp_ko_dentro |= knockout || forma;
-        bp_grupo_en_pasada = dentro || dos || forma;
-        bp_ko_semilla = knockout || forma ? &ko : NULL;
+        bp_ko_dentro |= knockout;
+        bp_grupo_en_pasada = dentro || dos;
+        bp_ko_semilla = knockout ? &ko : NULL;
         bp_rs_prestada = &primeros;
         bp_vt_tramo = todo;
         bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, &gs_surf, surf, ix0, iy0, num_threads, depth + 1);
@@ -1208,8 +1195,8 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     const size_t tramos = (size_t)((th + filas - 1) / filas);
     if (tramos > BP_GRUPO_TRAMOS) return false;
     const size_t pasadas = no_aislado && !knockout ? 2u : 1u;
-    /* Los que heredan sus /Resources no son grupos: por muchos que haya, a los que sí lo son les queda lo suyo. Las formas, tampoco. */
-    int64_t *cuenta = modo != BP_GRUPO_FORMA && (bp_grupo_dic(doc, arena, form_stm->u.stream.dict) || bp_dict_get(form_stm->u.stream.dict, "Resources"))
+    /* Los que heredan sus /Resources no son grupos: por muchos que haya, a los que sí lo son les queda lo suyo. */
+    int64_t *cuenta = bp_grupo_dic(doc, arena, form_stm->u.stream.dict) || bp_dict_get(form_stm->u.stream.dict, "Resources")
         ? &bp_cupo.grupos : &bp_cupo.heredados;
     if (!bp_grupos_cobrar_de(cuenta, pasadas * bp_grupo_pixeles(surf, sx0, sy0, sx1, sy1, n))) return false;
     size_t flen = 0;

@@ -7513,6 +7513,11 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         smask_on = true;
     }
     if (mascara) {
+        if (*mascara == BP_IM_SOLO_FORMA && smask_on && (alfa || !mask_is_stencil)) {
+            smask.info.dmin[0] = smask.info.dmax[0] = 1.0;
+            smask.info.is_default_decode = smask.dos = false;
+            bp_lut_muestras(&smask.info, NULL, (double)smask.info.img_w * (double)smask.info.img_h);
+        }
         if (smask_on && (alfa || !mask_is_stencil)) *mascara = BP_IM_ALFA;
         else if (smask_on || has_colorkey) *mascara = BP_IM_FORMA;
     }
@@ -7735,7 +7740,7 @@ static int bp_imagen_leida(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, 
 static int bp_imagen_en(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, float alpha, bp_blend_mode bm,
                         const bp_capa *capa, bp_surface *surf, int num_threads, const float *fill_rgb,
                         bp_mascara_imagen *mascara, const int *caja, const uint8_t *dentro) {
-    if (mascara) *mascara = BP_IM_SIN_MASCARA;
+    if (mascara && *mascara != BP_IM_SOLO_FORMA) *mascara = BP_IM_SIN_MASCARA;
     if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
     if (alpha <= 0.0f) return 0;
 

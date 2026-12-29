@@ -204,7 +204,7 @@ static bool bp_form_en_sitio(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
                              bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
     const int num = stm->u.stream.obj_num;
     if (!bp_en_pagina || bp_form_de_varias || depth + 1 >= 48 || num <= 0 || surf->muestras > 0.0f || !surf->rgba ||
-        gs->fill_alpha != 1.0f || gs->stroke_alpha != 1.0f || gs->bm != BP_BM_NORMAL || gs->smask_dict ||
+        bp_gs_suya(gs).ca != 1.0f || bp_gs_suya(gs).CA != 1.0f || bp_gs_suya(gs).bm != BP_BM_NORMAL || bp_gs_suya(gs).smask ||
         bp_form_ya_directo(num) || bp_sitio_giro(surf)) {
         return false;
     }

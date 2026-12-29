@@ -1258,8 +1258,9 @@ int64_t bp_doc_read_bytes(bp_doc *doc, uint8_t *dst, size_t want, size_t off);
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads);
-/* La máscara de una imagen XObject puede modificar su forma intrínseca (/Mask) o aportar el alfa (/SMask). */
-typedef enum bp_mascara_imagen { BP_IM_SIN_MASCARA, BP_IM_FORMA, BP_IM_ALFA } bp_mascara_imagen;
+/* La máscara de una imagen XObject puede modificar su forma intrínseca (/Mask) o aportar el alfa (/SMask). BP_IM_SOLO_FORMA, solo al
+ * llamar: la que aporte el alfa, como si fuera 1 en todas partes; vuelve como estaba si no hay ninguna. */
+typedef enum bp_mascara_imagen { BP_IM_SIN_MASCARA, BP_IM_FORMA, BP_IM_ALFA, BP_IM_SOLO_FORMA } bp_mascara_imagen;
 int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
@@ -1439,6 +1440,7 @@ typedef struct bp_path {
     bool falta;        /* se le ha quitado un rectángulo porque cae lejos de la superficie */
     bool por_aplanar;  /* de sus curvas (curvas) solo está el punto de partida: bp_path_asentar */
     bool resumida;     /* alguna curva tiene menos puntos porque no se ve entera (bp_vista) */
+    int callados;      /* cuántos menos, entre todas */
     bool curva_fuera;  /* alguna curva pasa por la página entera, y en la ventana que se pinta no se ve entera (bp_curva_en_pagina) */
     bool ondula;       /* alguna curva sube y baja en la superficie: resumida, puede tener menos vueltas (bp_c1_misma_regla) */
     int faltan_cajas;  /* las que no se han añadido porque no se ven, y en la página entera sí se verían, y su huella */
@@ -1857,7 +1859,7 @@ typedef struct bp_guiones_largo {
 typedef struct bp_cupo_pagina {
     int64_t grupos;       /* píxeles de los grupos no aislados y knockout (kripta_grupos.inc) */
     int64_t heredados;    /* lo mismo de los formularios que heredan sus /Resources, con el mismo tope aparte */
-    int64_t formas;       /* lo mismo de las formas de lo que pinta un knockout (bp_ko_silueta), con el mismo tope aparte */
+    int64_t formas;       /* lo mismo de las formas de lo que pinta un knockout (bp_ko_silueta_empezar), con el mismo tope aparte */
     int64_t tope;         /* de cada uno de los dos */
     int64_t smask, smask_tope; /* píxeles de las máscaras suaves anidadas en otras */
     int64_t her_px;       /* tope de píxeles de los formularios que heredan (bp_her_medida) */

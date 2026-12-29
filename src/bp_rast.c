@@ -98,6 +98,7 @@ void bp_path_reset(bp_path *p) {
     p->falta = false;
     p->por_aplanar = false;
     p->resumida = false;
+    p->callados = 0;
     p->curva_fuera = false;
     p->ondula = false;
     p->faltan_cajas = 0;
@@ -454,6 +455,7 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
         bp_mat_apply(vista->ctm, x3, y3, &dx, &dy);
         cubica_vista_fin(&g, d, &m, dx, dy);
         if (m < n - 1) p->resumida = true;
+        p->callados += n - 1 - m;
         for (int i = 0; rev && i < m / 2; i++) {
             bp_pt t = d[i];
             d[i] = d[m - 1 - i];

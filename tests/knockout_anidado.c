@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Grupos dentro de un grupo knockout (Kripta Studios; src/kripta_grupos.inc, bp_ko_debajo y bp_ko_silueta; ISO 32000-1, 11.4.6 y 11.4.8). El
+/* Grupos dentro de un grupo knockout (Kripta Studios; src/kripta_grupos.inc, bp_ko_debajo y bp_ko_silueta_empezar; ISO 32000-1, 11.4.6 y 11.4.8). El
  * de dentro se funde con el fondo inicial del knockout, no con lo que este lleva pintado, y quita lo que tapa en todo lo que ocupa,
  * también donde es translúcido. Primero, casos con su color a mano; después, árboles de grupos al azar (/I, /K, /ca y Multiply) contra las
  * fórmulas de la norma. Todo, igual con 1, 4 y 8 hilos, y cada
@@ -407,7 +407,82 @@ static void bordes(void) {
     free(lado[1]);
 }
 
+/* Dibuja la página de p a L píxeles en a, con 1, 4 y 8 hilos (iguales), y devuelve a cuántos niveles queda de ella la peor de sus cuatro ventanas; en b, la página hecha con ellas. */
+static int por_partes(const pdf *p, const char *que, int L, uint8_t *a, uint8_t *b) {
+    const int V = L / 2;
+    uint8_t *const una = (uint8_t *)malloc((size_t)V * (size_t)V * 4u);
+    int peor = 0;
+    bp_doc *d = pdf_abrir(p);
+    dibujar(d, 0, L, L, 1, a);
+    for (int h = 4; h <= 8; h *= 2) {
+        dibujar(d, 0, L, L, h, b);
+        COMPROBAR(memcmp(a, b, (size_t)L * (size_t)L * 4u) == 0, "%s a %d px: con %d hilos no sale lo mismo", que, L, h);
+    }
+    for (int v = 0; v < 4; v++) {
+        bp_render_opts o = {0};
+        o.bg_rgba = 0xFFFFFFFFu;
+        o.use_viewport = 1;
+        o.vx0 = .5 * (v % 2);
+        o.vx1 = o.vx0 + .5;
+        o.vy0 = .5 * (v / 2);
+        o.vy1 = o.vy0 + .5;
+        if (bp_render_page(d, 0, V, V, &o, una)) peor = 255;
+        for (int i = 0; i < V * V * 4; i++) {
+            const int en = 4 * ((v / 2 * V + i / 4 / V) * L + v % 2 * V + i / 4 % V) + i % 4, m = abs(una[i] - a[en]);
+            b[en] = una[i];
+            if (m > peor) peor = m;
+        }
+    }
+    free(una);
+    bp_close(d);
+    return peor;
+}
+
+/* Un formulario girado con una imagen de máscara suave, con recorte curvo o sin él, dos veces en un knockout sobre un rectángulo opaco. Si los bordes
+ * de su forma no son los de su dibujo, asoma el fondo, que es blanco: dentro del rectángulo todo lo que se pinta es más oscuro. */
+static void repetido(void) {
+    enum { MAX = 600 };
+    static const char *const gira[] = {"-.9 .3 .3 .9 85 -10", ".96 .28 -.28 .96 10 -10", ".95 0 0 1.05 2 1"};
+    static const int lados[] = {250, 300, 510, MAX};
+    uint8_t *const a = (uint8_t *)malloc(MAX * MAX * 4), *const b = (uint8_t *)malloc(MAX * MAX * 4);
+    for (int k = 0; k < 6; k++) {
+        pdf p = {0};
+        texto t = {0};
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>");
+        pdf_contenido(&p, "/A Do");
+        pdf_objeto(&p, "<< /XObject << /A 6 0 R /B 7 0 R /Im 8 0 R >> >>");
+        poner(&t, "0 0 .4 rg 5 5 90 90 re f q %s cm /B Do Q .65 .58 .15 rg 45 10 13 39 re f q 1 0 0 1 0 22 cm %s cm /B Do Q", gira[k % 3], gira[k % 3]);
+        pdf_flujo(&p, t.b, t.n, "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /K true /I true >> /Resources 5 0 R");
+        free(t.b);
+        const char *f = k < 3 ? "10 30 m 90 30 90 50 10 50 c h W n q 80 0 0 35 10 20 cm /Im Do Q" : "q 80 0 0 35 10 20 cm /Im Do Q";
+        pdf_flujo(&p, f, strlen(f), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >> /Resources 5 0 R");
+        pdf_flujo(&p, "\x99\x4d\x66", 3, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 9 0 R");
+        pdf_flujo(&p, "\xff", 1, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray");
+        pdf_acabar(&p);
+        for (int j = 0; j < 4; j++) {
+            const int L = lados[j];
+            const int salto = por_partes(&p, "imagen con máscara en un knockout", L, a, b);
+            COMPROBAR(salto <= 24, "imagen con máscara en un knockout, caso %d a %d px: ventana a %d niveles de la página", k, L, salto);
+            for (int q = 0; q < 2; q++) {
+                int malos = 0, peor = 0;
+                for (int i = 0; i < L * L * 4; i += 4) {
+                    const int x = i / 4 % L, y = i / 4 / L, e = (q ? b : a)[i + 1] - 148; /* el verde del color más claro */
+                    if (x < L * 6 / 100 || x > L * 94 / 100 || y < L * 6 / 100 || y > L * 94 / 100) continue;
+                    malos += e > 12;
+                    peor = e > peor ? e : peor;
+                }
+                COMPROBAR(malos == 0, "imagen con máscara en un knockout, caso %d a %d px, %s: asoma el fondo en %d píxeles, hasta %d niveles", k, L, q ? "por ventanas" : "la página", malos, peor);
+            }
+        }
+        pdf_liberar(&p);
+    }
+    free(a);
+    free(b);
+}
+
 int main(void) {
+    repetido();
     bordes();
     con_cm();
     lineas();
