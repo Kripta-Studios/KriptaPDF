@@ -79,68 +79,80 @@ stbi_inline static int jh_bloque(jh_lector *l, const stbi__huffman *hdc, const s
    stbi__uint64 buf = l->buf;
    const stbi_uc *p = l->p;
    int bits = l->bits, k = 0;
-   do {
-      stbi__uint32 e;
-      if (bits < 32) {
-         buf |= stbi__rap_8(p) >> bits;
-         p += (63 - bits) >> 3;
-         bits |= 56;
-      }
-      if (k > 0 && (e = rap[buf >> (64 - STBI__RAP_BITS)]) != 0) {
-         const int n = e & 31, m = (e >> 5) & 15;
-         if (data && !(e & STBI__RAP_FIN)) {
-            const int zig = stbi__jpeg_dezigzag[k + ((e >> 9) & 15)];
-            int val = (stbi__int32) e >> 16;
-            if (m) {
-               val = (int) ((buf << (n - m)) >> (64 - m));
-               if (val < (1 << (m - 1))) val += 1 - (1 << m);
+   /* Llenar deja 56 bits o más, y un símbolo de la tabla rápida gasta 16 como mucho: se llena sin mirar si hace falta, que es un salto
+    * que no se puede predecir, y valen para tres seguidos. */
+#define JH_LLENAR() (buf |= stbi__rap_8(p) >> bits, p += (63 - bits) >> 3, bits |= 56)
+   for (;;) {
+      const stbi__huffman *h;
+      int c, n, rs, m, val = 0, i;
+      JH_LLENAR();
+      for (i=0; k > 0 && i < 3; ++i) {
+         const stbi__uint32 e = rap[buf >> (64 - STBI__RAP_BITS)];
+         const int gasta = e & 31, faltan = (e >> 5) & 15;
+         if (e == 0) break;
+         if (e & STBI__RAP_FIN) {
+            buf <<= gasta;
+            bits -= gasta;
+            goto fin;
+         }
+         k += (int) ((e >> 9) & 15);
+         if (data) {
+            const int zig = stbi__jpeg_dezigzag[k];
+            int v = (stbi__int32) e >> 16;
+            if (faltan) {
+               v = (int) ((buf << (gasta - faltan)) >> (64 - faltan));
+               if (v < (1 << (faltan - 1))) v += 1 - (1 << faltan);
             }
+            data[zig] = (short) (v * dequant[zig]);
+         }
+         buf <<= gasta;
+         bits -= gasta;
+         if (++k >= 64) goto fin;
+      }
+      if (i == 3) continue;
+      /* el DC, o un código que no está en la tabla: hasta 31 bits */
+      JH_LLENAR();
+      h = k ? hac : hdc;
+      c = h->fast[buf >> (64 - FAST_BITS)];
+      if (c < 255) n = h->size[c];
+      else {
+         const unsigned int temp = (unsigned int) (buf >> 48);
+         for (n=FAST_BITS+1 ; ; ++n)
+            if (temp < h->maxcode[n])
+               break;
+         if (n == 17) return 0;
+         c = (int) (temp >> (16 - n)) + h->delta[n];
+         if (c < 0 || c >= 256) return 0;
+      }
+      buf <<= n;
+      bits -= n;
+      rs = h->values[c];
+      m = rs & 15;
+      if (k == 0 && rs > 15) return 0;
+      if (m) {
+         val = (int) (buf >> (64 - m));
+         if (val < (1 << (m - 1))) val += 1 - (1 << m);
+         buf <<= m;
+         bits -= m;
+      }
+      if (k == 0) {
+         *dif = val;
+         k = 1;
+      } else if (m == 0) {
+         if (rs != 0xf0) break;
+         k += 16;
+      } else {
+         k += rs >> 4;
+         if (data) {
+            const int zig = stbi__jpeg_dezigzag[k];
             data[zig] = (short) (val * dequant[zig]);
          }
-         buf <<= n;
-         bits -= n;
-         if (e & STBI__RAP_FIN) break;
-         k += (int) ((e >> 9) & 15) + 1;
-      } else {
-         const stbi__huffman *h = k ? hac : hdc;
-         int c = h->fast[buf >> (64 - FAST_BITS)], n, rs, m, val = 0;
-         if (c < 255) n = h->size[c];
-         else {
-            const unsigned int temp = (unsigned int) (buf >> 48);
-            for (n=FAST_BITS+1 ; ; ++n)
-               if (temp < h->maxcode[n])
-                  break;
-            if (n == 17) return 0;
-            c = (int) (temp >> (16 - n)) + h->delta[n];
-            if (c < 0 || c >= 256) return 0;
-         }
-         buf <<= n;
-         bits -= n;
-         rs = h->values[c];
-         m = rs & 15;
-         if (k == 0 && rs > 15) return 0;
-         if (m) {
-            val = (int) (buf >> (64 - m));
-            if (val < (1 << (m - 1))) val += 1 - (1 << m);
-            buf <<= m;
-            bits -= m;
-         }
-         if (k == 0) {
-            *dif = val;
-            k = 1;
-         } else if (m == 0) {
-            if (rs != 0xf0) break;
-            k += 16;
-         } else {
-            k += rs >> 4;
-            if (data) {
-               const int zig = stbi__jpeg_dezigzag[k];
-               data[zig] = (short) (val * dequant[zig]);
-            }
-            ++k;
-         }
+         ++k;
       }
-   } while (k < 64);
+      if (k >= 64) break;
+   }
+fin:
+#undef JH_LLENAR
    l->buf = buf;
    l->p = p;
    l->bits = bits;
@@ -428,6 +440,9 @@ static int stbi__barrido_hilos(stbi__jpeg *z)
       if (b->m > JH_TROZOS) b->m = JH_TROZOS;
       if (b->octeto) {
          b->octeto[i] = (stbi__uint32) n;
+         b->m = (int) (n / JH_TROZO); /* aquí partir más no cuesta nada, y se espera menos al hilo que va en un núcleo lento */
+         if (b->m > 4 * z->hilos) b->m = 4 * z->hilos;
+         if (b->m > JH_TROZOS) b->m = JH_TROZOS;
          if (b->m > b->intervalos) b->m = b->intervalos;
          STBI__REPARTIR(jh_reinicios, b, b->m, z->hilos);
          bien = !b->mal;
