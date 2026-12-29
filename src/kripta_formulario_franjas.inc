@@ -1194,6 +1194,7 @@ static bool bp_fj_sencillo(bp_doc *doc, const bp_val *stm, unsigned *usa) {
 }
 
 static _Thread_local const struct bp_patron_en_curso *bp_patron_pila; /* kripta_patron_mosaico.inc */
+#include "kripta_formulario_momentos.inc"
 
 /* Desde bp_render_form_xobject_ex, un formulario colocado sobre la página. Si su contenido son al menos dos Do de
  * formularios (y q Q cm gs) con fusiones, se graba en o (con alfa y modo de fusión por poner) para componerlo a

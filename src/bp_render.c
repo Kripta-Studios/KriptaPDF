@@ -1532,6 +1532,27 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
                               bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth, int pintada[4], bool *poco);
 static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static bool bp_fj_sencillo(bp_doc *doc, const bp_val *stm, unsigned *usa);
+/* El grupo de la página que se está pintando, si se compone con media y varianza, por su objeto. libro: cada formulario y escala, con lo que
+ * cuesta. orden: de los son formularios que coloca el contenido, cuál del libro es cada uno; NULL, sin decidir. En esta vuelta han salido van;
+ * sigue: lo que viene son las anotaciones. otros: los que ya se sabe que no son de estos. entera: de los puntos de la página a los píxeles de toda
+ * ella; tope: lo que pueden costar entre todos. */
+static _Thread_local struct {
+    struct bp_mom *toca;
+    int num, n, van, son, no, otros[64];
+    uint8_t *orden;
+    bool sigue;
+    bp_mat entera;
+    double tope;
+    struct { int num; bool se_ve; bp_mat matriz, m; double caja[4], trabajo, probar; } libro[64];
+} bp_mom_pagina;
+static void bp_mom_empezar(void);
+static void bp_mom_pagina_nueva(void);
+static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val *page_dict, size_t *out_len);
+static void bp_mom_seguir(bool si);
+static void bp_mom_desde(bp_mat pagina);
+static void bp_mom_ver(bp_doc *doc, const bp_val *stm, const bp_val *resources, const bp_gstate *gs, const bp_surface *surf, int num_threads, int depth);
+static void bp_mom_pintar(bp_doc *doc, struct bp_mom *M, const float *smask_lum, const uint8_t *clip_mask, float alpha,
+                          bp_blend_mode bm, bp_surface *surf, int num_threads);
 static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                                  bp_mat form_ctm, const double caja[4], const int px[4], const int entera[4], bool no_aislado, int num_threads,
                                  int depth, bp_fj_op *o);
@@ -1565,6 +1586,11 @@ static unsigned bp_fj_objetos(bp_doc *doc, bp_arena *arena, const bp_val *stm);
 #define BP_FJ_DESCARTAR() ((void)0)
 #define bp_fj_sin_pixeles(surf, grabable) false
 #define bp_fj_dentro(surf, t) false
+#define bp_mom_empezar() ((void)0)
+#define bp_mom_pagina_nueva() ((void)0)
+#define bp_mom_seguir(si) ((void)0)
+#define bp_mom_desde(pagina) ((void)(pagina))
+#define bp_mom_ver(doc, stm, resources, gs, surf, num_threads, depth) ((void)0)
 #define BP_FJ_GRABA(prof) false
 #define BP_FJ_LADO(prof) 0
 /* sin FRANJAS no hay texturas densas ni fichas: los objetos, los de siempre */
@@ -1864,6 +1890,8 @@ static void *bp_grupo_tabla(bp_doc *doc, void **tabla, int *n, size_t tam);
 static _Thread_local double bp_c1_pagina[4];
 /* La superficie entera, en píxeles de ésta: la de la página sin ventana ni bandas, o la del grupo si no la cortaran. */
 static _Thread_local double bp_c1_entera[4];
+/* Lo que mide la página entera de la que es lo que se pinta, según lo que se ha pedido, y con su matriz (bp_page_entera). */
+static _Thread_local double bp_page_pedida[2], bp_page_lados[2];
 /* La caja [x0, x1] x [y0, y1], en píxeles, no se ve en surf. ¿Está en el borde de la superficie entera? Allí la pinta K0, que cierra el
  * lote de recortes (bp_c1_admite): un relleno así no se salta. Sin ventana ni bandas no lo hay. */
 static inline bool bp_c1_en_la_orilla(double x0, double y0, double x1, double y1) {
@@ -2065,6 +2093,11 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth)) return; /* solo se graba a su profundidad */
     if (BP_FJ_GRABA(depth) && !bp_fj_r->ok) return; /* ya descartada */
+    if (depth == 0 && bp_mom_pagina.toca && bp_mom_pagina.num == form_stm->u.stream.obj_num && !(surf->muestras > 0.0f)) {
+        if (BP_FJ_GRABA(depth)) bp_fj_r->ok = false; /* no se graba: K0 */
+        else bp_mom_pintar(doc, bp_mom_pagina.toca, smask_lum, clip_mask, alpha, bm, surf, num_threads);
+        return;
+    }
     if (BP_FJ_GRABA(depth) && (clip_mask || grupo)) { bp_fj_r->ok = false; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
     if (BP_FJ_GRABA(depth)) { /* con una textura para todos sus objetos y sin heredar nada, según su ficha: her puede llevar de más */
         const bp_gstate *g = quien ? quien->gs : NULL;
@@ -6751,6 +6784,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
             if (xobj && xobj->type == BP_VAL_STREAM) {
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
                 bp_mascara_imagen guardada = BP_IM_SIN_MASCARA;
+                if (bp_val_is_name(sub, "Form")) bp_mom_ver(doc, xobj, resources, gs, surf, num_threads, depth);
                 if (!bp_val_is_name(sub, "Image")) {
                     bp_tiras_olvidar(&fc->tiras);
                     bp_ld_soltar_grande(doc, arena, xobj, gs, surf, depth);
@@ -7769,6 +7803,7 @@ static void bp_formularios_pagina(void) {
     bp_memo_pagina();
     memset(bp_sitio_vistos, 0, sizeof(bp_sitio_vistos));
     bp_form_trabajo = bp_form_hojas = 0.0;
+    bp_mom_empezar();
     bp_form_hojas_tramos = bp_form_hojas_cruces = bp_form_hojas_copias = 0;
     bp_her_pagina_nueva();
 }
@@ -8887,7 +8922,7 @@ static bp_mat bp_page_ctm_medidas(const bp_page_resolved *page, double wpx, doub
  * escala es la misma en los dos ejes: la del lado mayor, y la página acaba a una fracción de píxel del borde derecho o
  * inferior. Estirarla para llenar esa fracción correría hasta medio píxel lo que está lejos del origen. Con otra
  * proporción, o con ventana, la página se ajusta a la imagen en cada eje, como se pide. */
-static bp_mat bp_compute_page_ctm(const bp_page_resolved *page, int wpx, int hpx, const bp_render_opts *opts) {
+static bp_mat bp_compute_page_ctm(const bp_page_resolved *page, double wpx, double hpx, const bp_render_opts *opts) {
     double x0, y0, x1, y1, mw = wpx, mh = hpx;
     bp_caja_visible(page, &x0, &y0, &x1, &y1);
     bool tumbada = page->rotate % 180 != 0;
@@ -8920,6 +8955,8 @@ static void bp_c1_pagina_de(const bp_page_resolved *page, bp_mat m, const bp_ren
     bp_c1_entera[1] = -vy - y;
     bp_c1_entera[2] = nearbyint(tw) - vx;
     bp_c1_entera[3] = nearbyint(th) - vy - y;
+    bp_page_pedida[0] = tw;
+    bp_page_pedida[1] = th;
     double x0, y0, x1, y1;
     bp_caja_visible(page, &x0, &y0, &x1, &y1);
     const double ax = BP_AFIN(m.a, x0, m.c, y0, m.e), ay = BP_AFIN(m.b, x0, m.d, y0, m.f);
@@ -8928,6 +8965,29 @@ static void bp_c1_pagina_de(const bp_page_resolved *page, bp_mat m, const bp_ren
     bp_c1_pagina[1] = ay < by ? ay : by;
     bp_c1_pagina[2] = ax < bx ? bx : ax;
     bp_c1_pagina[3] = ay < by ? by : ay;
+}
+
+/* La matriz de la página entera de la que es lo que se pinta, y en bp_page_lados, lo que mide con ella; 0 si no se puede. La cuenta de una
+ * ventana no da justo el entero: a menos de 2^-10 píxeles, es él; si no, es una página de esa medida, y se deja en múltiplos de 2^-20 para que
+ * dos ventanas de la misma digan lo mismo. Así queda también en bp_page_pedida. */
+static bp_mat bp_page_entera(const bp_page_resolved *page) {
+    double l[2];
+    for (int k = 0; k < 2; k++) {
+        l[k] = bp_page_pedida[k];
+        const bool vale = bp_finito(l[k]) && l[k] > 0.5 && l[k] < 2e6;
+        if (vale) l[k] = fabs(l[k] - rint(l[k])) < 0x1p-10 ? rint(l[k]) : rint(l[k] * 0x1p20) * 0x1p-20;
+        if (!vale || l[k] < 1.0 || l[k] >= 1e6) {
+            bp_page_lados[0] = bp_page_lados[1] = 0.0;
+            return bp_mat_identity();
+        }
+        bp_page_pedida[k] = l[k];
+    }
+    const bp_mat m = bp_compute_page_ctm(page, l[0], l[1], NULL);
+    double x0, y0, x1, y1;
+    bp_caja_visible(page, &x0, &y0, &x1, &y1);
+    bp_page_lados[0] = fabs(m.a) * (x1 - x0) + fabs(m.c) * (y1 - y0);
+    bp_page_lados[1] = fabs(m.b) * (x1 - x0) + fabs(m.d) * (y1 - y0);
+    return m;
 }
 
 /* La matriz con que empieza la ventana de la página page, que es m: la de la página entera, bit a bit en la escala, movida los píxeles
@@ -11855,6 +11915,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_c1_pagina_de(&page, base_ctm, opts, wpx, hpx, 0);
     bp_vt_empezar(opts, wpx, hpx);
     base_ctm = bp_vt_matriz(&page, base_ctm);
+    bp_mom_desde(bp_page_entera(&page));
 
     float bg[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (opts && opts->bg_rgba != 0) {
@@ -12034,6 +12095,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             bp_c1_pagina_de(&page, band_ctm, opts, wpx, hpx, y0);
             bp_cupo.densos = bp_densos_pagina; /* cada banda interpreta la página entera */
             bp_vt.w = 0;
+            bp_mom_desde(bp_page_entera(&page));
             bp_surface bsurf = {wpx, bh, rgba_f, false, NULL, 0.0f};
             bp_arena band_arena;
             bp_arena_init(&band_arena, 16 * 1024);
@@ -12049,8 +12111,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                                             page.resources, band_ctm, &bsurf, num_threads, 0);
             }
             if (funde) bp_poner_papel(&bsurf, papel, NULL, num_threads);
+            bp_mom_seguir(true);
             if (an_data)
                 bp_exec_content_stream_impl(doc, &band_arena, NULL, an_data, an_len, an_res, band_ctm, &bsurf, num_threads, 0);
+            bp_mom_seguir(false);
             bp_arena_free(&band_arena);
             bp_conv_job job = {rgba_f, rgba_out + (size_t)y0 * (size_t)wpx * 4u, 0, bpx};
             BP_X86_FN(bp_conv_worker)(&job);
@@ -12124,8 +12188,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     const bool en_lista = bp_ld_contenido_leido(an_data != NULL); /* el papel, detrás del contenido */
     const bool convertida = funde && !an_data && !en_lista;
     if (funde && !en_lista) bp_poner_papel(&surf, papel, convertida ? rgba_out : NULL, num_threads);
+    bp_mom_seguir(true);
     if (an_data)
         bp_exec_content_stream_impl(doc, &arena, NULL, an_data, an_len, an_res, base_ctm, &surf, num_threads, 0);
+    bp_mom_seguir(false);
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     /* BG1: si las anotaciones no llegaron a vaciar el lienzo (vacías, o sin intérprete), ahora. */
     bp_bg1_ld = bp_bg1_pagina = NULL;
@@ -12791,6 +12857,7 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     bp_c1_pagina_de(&page, base_ctm, opts, wpx, hpx, 0);
     bp_vt_empezar(opts, wpx, hpx);
     base_ctm = bp_vt_matriz(&page, base_ctm);
+    bp_mom_desde(bp_page_entera(&page));
     float bg[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (opts && opts->bg_rgba != 0) {
         bg[0] = ((opts->bg_rgba >> 24) & 0xFFu) / 255.0f;
@@ -12816,15 +12883,16 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     return hecho ? 0 : 1;
 }
 
-/* En *falta, si ha faltado memoria o pila: 2, algo no se ha pintado, y es un error; 1, algo se ha pintado de otra manera. */
+/* En *falta, si ha faltado memoria o pila: 2, algo no se ha pintado, y es un error; 1, algo se ha pintado de otra manera. *momentos: si se
+ * puede componer con media y varianza y, a la vuelta, si se ha hecho. */
 static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
-                             const bp_render_opts *opts, uint8_t *rgba_out, int *falta) {
+                             const bp_render_opts *opts, uint8_t *rgba_out, int *falta, int *momentos) {
     bool valida = (doc && rgba_out && wpx > 0 && hpx > 0 && page_idx >= 0 && page_idx < doc->page_count &&
                    BP_MEDIDAS_CABEN(wpx, hpx));
     const bp_hilo_antes antes = bp_hilo_subir();
     void *ex = NULL;
     bp_arena fa;
-    bp_cuenta cuenta = {.lista = true}, *const fuera = bp_cuenta_abrir(&cuenta);
+    bp_cuenta cuenta = {.lista = true, .sin_momentos = !*momentos}, *const fuera = bp_cuenta_abrir(&cuenta);
     const unsigned faltas = bp_faltas;
     const bp_reserva reserva = bp_reserva_pagina();
     const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
@@ -12846,9 +12914,14 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     }
     int r;
     if (valida) bp_patron_abrir();
+    bp_mom_pagina_nueva();
     if (valida && bp_fj_pagina(doc, page_idx, wpx, hpx, opts, rgba_out) == 0) r = 0;
-    else
-    r = bp_render_page_k0(doc, page_idx, wpx, hpx, opts, rgba_out);
+    else {
+        bp_mom_empezar(); /* bp_fj_pagina puede haber decidido ya, pero no ha pintado */
+        cuenta.con_momentos = false;
+        r = bp_render_page_k0(doc, page_idx, wpx, hpx, opts, rgba_out);
+    }
+    bp_mom_pagina_nueva();
     bp_fijo_explorar_fin(ex);
     if (valida) bp_patron_cerrar();
     if (valida) bp_arena_free(&fa);
@@ -12863,6 +12936,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_img_pagadas_soltar(&cuenta);
     *falta = cuenta.sin_pila || bp_faltas != faltas ? 2
            : cuenta.dudosa || bp_reserva_a_medias() ? 1 : 0;
+    *momentos = cuenta.con_momentos;
     bp_reserva_hilo = reserva;
     return *falta == 2 ? -1 : r;
 }
@@ -12882,13 +12956,20 @@ typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; 
 static void *bp_pagina_hacer(void *arg) {
     bp_pagina_pedido *p = arg;
     const double empieza = bp_reloj(CLOCK_MONOTONIC), cpu = bp_reloj(CLOCK_PROCESS_CPUTIME_ID);
-    p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta);
+    int momentos = 1;
+    p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta, &momentos);
     const int hilos = p->falta ? bp_get_num_threads(p->doc, p->opts) : 1;
     if (hilos > 1 && bp_repetir_vale((bp_reloj(CLOCK_MONOTONIC) - empieza) * hilos, cpu, bp_reloj(CLOCK_PROCESS_CPUTIME_ID))) { /* cada hilo pide lo suyo: con uno puede caber */
         bp_render_opts uno = {0};
         if (p->opts) uno = *p->opts;
         uno.num_threads = 1;
-        p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, &uno, p->rgba, &p->falta);
+        momentos = 1;
+        p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, &uno, p->rgba, &p->falta, &momentos);
+    }
+    if (momentos && p->falta) { /* sin varianza pide menos; si faltaba algo ya no es lo mismo, y se dice (bp_render_incomplete) */
+        momentos = 0;
+        p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta, &momentos);
+        if (!p->falta) p->falta = 1;
     }
     return NULL;
 }

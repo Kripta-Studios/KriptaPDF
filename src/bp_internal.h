@@ -513,6 +513,8 @@ typedef struct bp_cuenta {
     long baratas;         /* y para los demás, y para probar si uno lo es */
     bool sin_pila;        /* no había memoria para la pila y algún formulario se ha quedado sin entrar (bp_pila_para_otro), o para pintar algo (bp_pintura_perdida) */
     bool dudosa;          /* sin memoria, algo se ha pintado de otra manera (bp_pintura_dudosa) */
+    bool con_momentos;    /* algún grupo se compone con media y varianza (kripta_formulario_momentos.inc) */
+    bool sin_momentos;    /* no puede ninguno, o es otra vez la página, sin eso (bp_pagina_hacer) */
     uint32_t color_hilos; /* imágenes repartidas en hilos solo por su color (bp_imagen_hilos_color) */
     uint32_t pagina;      /* la que dibuja, con un número distinto cada vez (bp_kf_pagina) */
     uint32_t n_letras, cap_letras; /* las letras que ya ha pagado, en letras: tabla abierta, de quien abre la cuenta */

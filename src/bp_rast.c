@@ -1192,7 +1192,7 @@ static void bp_recorte_tramo(const bp_recorte *r, int y, double dist, double k[4
     *b = 1e9;
     for (int i = 0; i < 4; i++) {
         k[i] = r->ny[i] * ((double)y + 0.5) + r->d[i];
-        const double n = r->nx[i], corte = (dist - k[i]) / n - 0.5;
+        const double n = r->nx[i], corte = n != 0.0 ? (dist - k[i]) / n - 0.5 : 0.0;
         if (n > 0.0) *a = fmax(*a, ceil(corte));
         else if (n < 0.0) *b = fmin(*b, floor(corte) + 1.0);
         else if (k[i] < dist) *b = -1e9;
