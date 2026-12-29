@@ -1128,9 +1128,17 @@ uint8_t *bp_decode_breve(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, si
     return d;
 }
 
+static uint8_t *bp_adl_flujo(bp_doc *doc, const bp_val *stm, size_t *n);
+
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len) {
     if (out_len) *out_len = 0;
     if (!doc || !stm_val || stm_val->type != BP_VAL_STREAM) return NULL;
+    size_t dados = 0;
+    uint8_t *const ya = bp_adl_flujo(doc, stm_val, &dados);
+    if (ya) {
+        if (out_len) *out_len = dados;
+        return ya;
+    }
 
     size_t off = stm_val->u.stream.data_off;
     size_t len = stm_val->u.stream.data_len;

@@ -784,7 +784,7 @@ struct bp_doc {
     uint64_t ig_veces, ig_aciertos;
     pthread_mutex_t ig_mu;
     pthread_cond_t adl_cv;
-    uint64_t adl_cogidas[2], adl_tiradas[2]; /* con __atomic; las leídas por adelantado que se usan, y las que no: de la página y de dentro */
+    uint64_t adl_cogidas[3], adl_tiradas[3]; /* con __atomic; lo leído por adelantado que se usa, y lo que no: de la página, de dentro y formularios */
     uint64_t adl_vivos; /* bytes apartados para lo que nadie ha cogido aún; con __atomic */
     int adl_hilos; /* los de kripta_imagen_adelantada.inc que aún leen del documento */
 

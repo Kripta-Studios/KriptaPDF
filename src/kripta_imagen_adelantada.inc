@@ -14,7 +14,10 @@
  *
  * Una página adelanta también las de dentro de los formularios y de las máscaras suaves que nombra, sin leer sus contenidos: las que
  * hay en sus recursos, con topes, si son pocas, y no lo que va en una capa. Al dibujar un formulario, lo que ya hacen los hilos de
- * fuera no se repite; lo que se han saltado se le deja, y lo que nombra y no pinta, si nadie ha empezado con ello, se quita. */
+ * fuera no se repite; lo que se han saltado se le deja, y lo que nombra y no pinta, si nadie ha empezado con ello, se quita.
+ *
+ * Y también se inflan los formularios grandes que nombra un contenido (bp_adl_flujo los da a quien los lee). Llevan su cuenta de tirados:
+ * uno que ya se guardó pintado, o que se lee a trozos, no se pide. */
 
 #define BP_ADL_MAX 128                             /* flujos de un contenido */
 #define BP_ADL_HILOS 3                             /* y uno más si las hay de dentro */
@@ -25,6 +28,8 @@
 #define BP_ADL_TIRADAS 3u                          /* y una más por cada ocho que se usan */
 #define BP_ADL_DE_MAS 65536                        /* un flujo puede traer alguna fila más */
 #define BP_ADL_JPEG_FLATE 4u                       /* veces lo que ocupa: lo que se aparta para un JPEG que va dentro de Flate */
+#define BP_ADL_FORMA ((size_t)48 * 1024)           /* bytes comprimidos de un formulario; con menos, se infla enseguida */
+#define BP_ADL_FORMA_DA 8u                         /* veces lo que ocupa: lo que se aparta para lo que da */
 #define BP_ADL_LEJOS 600u                          /* bytes de contenido; antes, quien dibuja llega enseguida */
 #define BP_ADL_BARATA 0.04                         /* ms: con menos, cuesta más pasarla de un hilo a otro */
 #define BP_ADL_MENUDA 0.15                         /* ms: con menos, para decidir si se arrancan hilos cuenta la mitad */
@@ -32,6 +37,7 @@
 typedef struct bp_adl_uno {
     bp_img_guardada k; /* qué es, cómo se ha leído y lo que ha costado */
     bool jpeg;
+    bool forma;        /* un formulario: en m, su contenido */
     bool va;           /* lo hacen los hilos; si uno se la salta, ya no. Con mu desde que arrancan */
     bool hondo;        /* no la nombra la página, sino algo que nombra ella */
     int de;            /* la imagen: ella, o la que la lleva de máscara */
@@ -66,15 +72,17 @@ static bool bp_adl_apartar(bp_doc *doc, uint64_t n) {
     return false;
 }
 
+static int bp_adl_clase(const bp_adl_uno *u) { return u->forma ? 2 : u->hondo; }
+
 static void bp_adl_tirar(bp_doc *doc, const bp_adl_uno *u) {
     bp_adl_devolver(doc, u->ocupa);
-    __atomic_add_fetch(&doc->adl_tiradas[u->hondo], 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&doc->adl_tiradas[bp_adl_clase(u)], 1, __ATOMIC_RELAXED);
 }
 
-/* Las de dentro llevan su cuenta: no se sabe tan bien si se usarán, y no han de quitar las otras. */
-static bool bp_adl_acierta(const bp_doc *doc, bool hondo) {
-    return __atomic_load_n(&doc->adl_tiradas[hondo], __ATOMIC_RELAXED) <=
-           BP_ADL_TIRADAS + __atomic_load_n(&doc->adl_cogidas[hondo], __ATOMIC_RELAXED) / 8u;
+/* Las de dentro llevan su cuenta: no se sabe tan bien si se usarán, y no han de quitar las otras. Los formularios, la suya. */
+static bool bp_adl_acierta(const bp_doc *doc, int clase) {
+    return __atomic_load_n(&doc->adl_tiradas[clase], __ATOMIC_RELAXED) <=
+           BP_ADL_TIRADAS + __atomic_load_n(&doc->adl_cogidas[clase], __ATOMIC_RELAXED) / 8u;
 }
 
 /* ¿Se adelanta algo, con hilos hilos? */
@@ -111,7 +119,7 @@ static int bp_adl_sof(const uint8_t *d, size_t n) {
 /* Descodifica u, que ya es de este hilo; en k, cómo se ha leído: en u lo pone quien llama, con mu, que otros lo miran. */
 static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
     /* una cuenta a la que solo le queda lo apartado: el flujo que da más no se acaba de inflar */
-    const int64_t pagina = bp_dec_para(doc, BP_ADL_DE_MAS + (int64_t)u->dentro), imagenes = (int64_t)(BP_DEC_IMAGENES - u->mide);
+    const int64_t pagina = bp_dec_para(doc, BP_ADL_DE_MAS + (int64_t)(u->forma ? u->mide : u->dentro)), imagenes = (int64_t)(BP_DEC_IMAGENES - u->mide);
     bp_cuenta cuenta = {.dec_pagina = pagina, .dec_imagenes = imagenes}, *const antes = bp_cuenta_abrir(&cuenta);
     bp_arena arena;
     bp_arena_init(&arena, 8 * 1024);
@@ -120,7 +128,11 @@ static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
     bp_image_info info = {.is_dct = u->jpeg, .cs_type = BP_CS_RGB};
     bool vale = stm && stm->type == BP_VAL_STREAM && !stm->u.stream.en_memoria && stm->u.stream.data_len == u->k.len &&
                 stm->u.stream.data_off <= doc->data_len && u->k.len <= doc->data_len - stm->u.stream.data_off;
-    if (vale && u->jpeg) { /* las medidas que valen son las del JPEG */
+    if (vale && u->forma) {
+        u->m = (bp_muestras){0};
+        u->m.px = bp_decode_stream(doc, &arena, stm, &u->m.n);
+        vale = u->m.px != NULL;
+    } else if (vale && u->jpeg) { /* las medidas que valen son las del JPEG */
         int w = 0, h = 0;
         u->m = (bp_muestras){0};
         u->m.px = bp_decode_stream(doc, &arena, stm, &u->m.n);
@@ -137,7 +149,8 @@ static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
         vale = false;
     }
     if (vale) {
-        bp_img_clave(k, stm, &info, u->k.mascara, false);
+        if (u->forma) *k = u->k;
+        else bp_img_clave(k, stm, &info, u->k.mascara, false);
         k->de_pagina = cuenta.dec_pagina - pagina;
         k->de_imagenes = cuenta.dec_imagenes - imagenes;
     }
@@ -161,7 +174,7 @@ static void *bp_adl_hilo(void *arg) {
     for (int i = 0; i < a->n && !a->acabar; i++) {
         bp_adl_uno *u = &a->u[i];
         if (u->estado != BP_ADL_ESPERA) continue;
-        if (!bp_adl_acierta(doc, u->hondo) || !bp_adl_apartar(doc, u->ocupa)) {
+        if (!bp_adl_acierta(doc, bp_adl_clase(u)) || !bp_adl_apartar(doc, u->ocupa)) {
             u->va = false;
             continue;
         }
@@ -210,7 +223,7 @@ static bool bp_adl_fuera(int num) {
         for (int i = 0; i < p->n; i++) {
             bp_adl_uno *u = &p->u[i];
             if (u->k.num != num) continue;
-            if (u->estado == BP_ADL_ESPERA && !(u->va && bp_adl_acierta(p->doc, u->hondo))) u->estado = BP_ADL_FUERA;
+            if (u->estado == BP_ADL_ESPERA && !(u->va && bp_adl_acierta(p->doc, bp_adl_clase(u)))) u->estado = BP_ADL_FUERA;
             hacen |= u->estado != BP_ADL_FUERA;
         }
         pthread_mutex_unlock(&p->mu);
@@ -237,6 +250,19 @@ static void bp_adl_sobran(const bp_val *xo, const bp_img_do *v, int nv) {
     }
 }
 
+/* Apunta en a el formulario stm, si es grande y su único filtro es Flate. Entre bp_leer_leido y bp_leer_todo. */
+static void bp_adl_apuntar_forma(struct bp_adelanto *a, const bp_val *stm, const bp_val *f, const bp_img_do *v) {
+    bp_doc *doc = a->doc;
+    const size_t len = stm->u.stream.data_len;
+    if (v->hondo || len < BP_ADL_FORMA || len > BP_ADL_UNO || !f || !bp_name_eq(f, "FlateDecode", "Fl") || stm->u.stream.en_memoria ||
+        bp_dict_get(stm->u.stream.dict, "OC") || !bp_adl_acierta(doc, 2) || bp_adl_fuera(stm->u.stream.obj_num)) return;
+    bp_adl_uno u = {.k = {.num = stm->u.stream.obj_num, .len = len}, .forma = true, .lejos = v->lejos, .de = v->ref->u.ref.num,
+                    .ms = (double)len / 250e3};
+    u.mide = (uint64_t)len * BP_ADL_FORMA_DA < BP_ADL_UNO ? (uint64_t)len * BP_ADL_FORMA_DA : BP_ADL_UNO;
+    u.ocupa = u.mide + len;
+    a->u[a->n++] = u;
+}
+
 /* Apunta en a la imagen stm, o la máscara de una, si es de las que se adelantan. Entre bp_leer_leido y bp_leer_todo. */
 static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val *stm, bool mascara, const bp_img_do *v) {
     if (a->n == BP_ADL_MAX || !stm || stm->type != BP_VAL_STREAM || !stm->u.stream.dict || stm->u.stream.obj_num <= 0) return;
@@ -251,7 +277,9 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
     } else if (f && f->type == BP_VAL_ARRAY && f->u.arr.len == 1) {
         f = bp_resolve(doc, arena, f->u.arr.items[0]);
     }
-    if (!f || !bp_val_is_name(bp_dict_get_resolved(doc, arena, dict, "Subtype"), "Image")) return;
+    const bp_val *tipo = bp_dict_get_resolved(doc, arena, dict, "Subtype");
+    if (tipo && !dentro && !mascara && bp_val_is_name(tipo, "Form")) bp_adl_apuntar_forma(a, stm, f, v);
+    if (!f || !bp_val_is_name(tipo, "Image")) return;
     bp_adl_uno u = {.k = {.num = stm->u.stream.obj_num, .len = stm->u.stream.data_len, .mascara = mascara},
                     .jpeg = bp_name_eq(f, "DCTDecode", "DCT"), .lejos = v->lejos, .hondo = v->hondo,
                     .de = v->ref->u.ref.num};
@@ -366,7 +394,7 @@ static bool bp_adl_coger(bp_doc *doc, const bp_img_guardada *k, bool jpeg, bp_mu
         pthread_mutex_lock(&a->mu);
         for (int i = 0; i < a->n && !hecho; i++) {
             bp_adl_uno *u = &a->u[i];
-            if (u->k.num != k->num || u->jpeg != jpeg || u->estado == BP_ADL_FUERA) continue;
+            if (u->k.num != k->num || u->forma || u->jpeg != jpeg || u->estado == BP_ADL_FUERA) continue;
             if (jpeg && u->k.mascara != k->mascara) continue;
             while (u->estado == BP_ADL_EN_ELLO) pthread_cond_wait(&a->cv, &a->mu);
             if (u->estado == BP_ADL_ESPERA) u->estado = BP_ADL_FUERA; /* la hace quien la pide */
@@ -385,4 +413,35 @@ static bool bp_adl_coger(bp_doc *doc, const bp_img_guardada *k, bool jpeg, bp_mu
     }
     if (hecho) __atomic_add_fetch(&doc->adl_cogidas[hondo], 1, __ATOMIC_RELAXED);
     return hecho;
+}
+
+/* Los datos del flujo stm, que son de quien los pide, si es un formulario inflado por adelantado, y a la cuenta de la página, lo que
+ * han costado; NULL si le toca hacerlo a él: también si con lo que queda de la cuenta no le habrían salido enteros. */
+static uint8_t *bp_adl_flujo(bp_doc *doc, const bp_val *stm, size_t *n) {
+    const int num = stm->u.stream.obj_num;
+    if (!bp_adl_tls || num <= 0 || stm->u.stream.en_memoria || stm->u.stream.data_len < BP_ADL_FORMA) return NULL;
+    uint8_t *d = NULL;
+    bp_cuenta coste = {0};
+    for (struct bp_adelanto *a = bp_adl_tls; a && a->doc == doc && !d; a = a->padre) {
+        pthread_mutex_lock(&a->mu);
+        for (int i = 0; i < a->n && !d; i++) {
+            bp_adl_uno *u = &a->u[i];
+            if (!u->forma || u->k.num != num || u->k.len != stm->u.stream.data_len || u->estado == BP_ADL_FUERA) continue;
+            while (u->estado == BP_ADL_EN_ELLO) pthread_cond_wait(&a->cv, &a->mu);
+            if (u->estado == BP_ADL_ESPERA) u->estado = BP_ADL_FUERA; /* lo hace quien lo pide */
+            const int64_t gastado = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
+            if (u->estado != BP_ADL_HECHO || gastado < 0 || gastado + u->k.de_pagina + BP_ADL_DE_MAS > (int64_t)bp_dec_tope(doc)) continue;
+            d = u->m.px;
+            *n = u->m.n;
+            coste.dec_pagina = u->k.de_pagina;
+            u->m.px = NULL;
+            bp_adl_devolver(doc, u->ocupa);
+            u->estado = BP_ADL_FUERA;
+        }
+        pthread_mutex_unlock(&a->mu);
+    }
+    if (!d) return NULL;
+    bp_dec_cobrar(doc, &coste);
+    __atomic_add_fetch(&doc->adl_cogidas[2], 1, __ATOMIC_RELAXED);
+    return d;
 }
