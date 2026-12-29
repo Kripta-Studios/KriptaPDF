@@ -1,119 +1,103 @@
-# KriptaPDF
+# KriptaPDF · The Return of the King
 
-**Versión «The Return of the King».**
+KriptaPDF es un motor de PDF en C11 de Kripta Studios. Dibuja páginas completas o ventanas en RGBA, extrae texto y permite buscarlo. Deriva de [kret-pdf-engine](https://github.com/no0bie/kret-pdf-engine), de no0bie, y conserva los nombres de su [API en C](include/kret_pdf_engine.h) y de su biblioteca. El [README original](README.kret-pdf-engine.md) describe la base.
 
-Motor de renderizado de PDF en C11, de Kripta Studios, preparado para [PDF Arena](https://github.com/devruso-php-caca/pdf-arena).
+## Compilar y comprobar
 
-**KriptaPDF es una obra derivada de [kret-pdf-engine](https://github.com/no0bie/kret-pdf-engine), de no0bie.** El mérito de la base (parser, filtros, intérprete de contenidos, rasterizador y compilador de funciones PostScript) es de su autor. Nuestro trabajo son las capas de rendimiento y exactitud que se añaden encima, más algunas piezas adaptadas de una versión posterior de kret-pdf-engine. Todo se detalla en [NOTICE](NOTICE). Se distribuye bajo la misma licencia, **AGPL-3.0-only** ([LICENSE](LICENSE)).
-
-El README original de kret-pdf-engine, con la arquitectura del motor y la API en C, está en [README.kret-pdf-engine.md](README.kret-pdf-engine.md) (su apartado «With Make» no aplica aquí: KriptaPDF se compila solo con CMake). Los nombres internos (`kret_pdf_engine`, `bp_*`) se mantienen para no romper la API ni los adaptadores.
-
-## Qué añade
-
-Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por plataforma en un único sitio, [`src/kripta_profile.h`](src/kripta_profile.h), que también resume qué hace cada una: en Mac arm64 (la build de Arena) y en Linux x86_64 y arm64, todas; en el resto, ninguna de esas. Los puntos de menos de un píxel (PUNTOS) van en todas. Con `-DKRIPTA_BASELINE` se compila el comportamiento de kret-pdf-engine v0.1.0. Entre ellas:
-
-- detección de ciclos exacta, por igualdad de bits, en las funciones PostScript tipo 4, sin tolerancias;
-- núcleos NEON con reducción perezosa para recurrencias modulares con clave;
-- rasterizador por acumulación de área para trazados con muchísimos bordes activos, que se activa solo por coste;
-- recorte por franjas, árbol de páginas indexado al abrir, object streams por adelantado y libdeflate 1.24 incluida;
-- comprobaciones de límites en el JIT, los espacios de color indexados y las filas PNG.
-- lista de dibujo por franjas: la página se anota primero y se pinta repartida en franjas pequeñas entre los hilos, con el mismo resultado bit a bit (zoom y desplazamiento mucho más rápidos);
-- fuentes incrustadas con un lector propio de TrueType, CFF/Type 2, Type 1 y Type0/CID (sin FreeType ni stb_truetype), y una sola ruta para todo el texto;
-- más cobertura de ISO 32000: fuentes Type3, imágenes en línea, CCITTFax (Grupos 3 y 4), JBIG2 y JPEG 2000 (descodificadores propios), contenido opcional, sombreados de malla 4, 6 y 7, máscaras de imagen (`/SMask`, `/Mask`), `/Decode` en JPEG y apariencias de anotaciones (`/AP /N`).
-
-### Novedades de «The Return of the King»
-
-- dibujo entre hilos: imágenes, trazos, texto, formularios, grupos, mosaicos y lo que va dentro de un recorte se anotan y se pintan por franjas, también en las páginas con modos de fusión o anotaciones. Los topes de trabajo se gastan casi siempre como con un solo hilo; las excepciones están en los fallos conocidos;
-- ventanas: al pedir un trozo de la página, los formularios, los patrones, las imágenes y los recortes se deciden con la página entera, para que el trozo salga como en ella;
-- volver a una página: la textura de un formulario sirve también para otras páginas del documento; las imágenes que se repiten se descodifican una vez, y las letras Type 3, una vez por documento;
-- primera página: las fuentes y las imágenes se preparan en otros hilos mientras se empieza a dibujar; JPEG, JPEG 2000, JBIG2, CCITTFax, el cifrado AES y los CMap cuestan menos, y un JPEG o un JPEG 2000 grande se reparte entre los hilos;
-- varias páginas a la vez del mismo documento: cada una lleva sus propios topes de trabajo, y vaciar las cachés no suelta lo que otra está usando;
-- imágenes: las giradas o sesgadas llevan en el borde la cobertura de cada píxel, sin que asome nada entre las tiras o baldosas de una imagen partida; en las de paleta y las plantillas, cada píxel es la media de las muestras que pisa; las rayas hechas con imágenes de menos de un píxel se ven caigan donde caigan; y los perfiles ICC de RGB con tablas dan su color;
-- rellenos y trazos: donde se pisan letras de sentidos opuestos hay tinta; entre dos cuadriláteros oblicuos, opacos y seguidos que comparten un lado no asoma el fondo; y en un trazo ancho no cuentan los puntos que no se notan;
-- formularios y grupos: si el borde de un formulario va suave o a escalones ya no depende de la página en que se dibujó primero, y en los grupos que funden formularios cada muestra lee el área que cubre;
-- fuentes: las TrueType simbólicas toman la letra del código, también con `/Differences`; el japonés, el chino y el coreano sin incrustar se dibujan con la cara del sistema que tiene esas letras, también en vertical; y las TrueType que montan sus letras con instrucciones las ejecutan, con el trabajo acotado;
-- estabilidad: más trabajo y memoria en proporción a los datos en guiones, mosaicos, recortes, lecturas repetidas, árboles de páginas, flujos sin final y JPEG progresivos; un object stream cortado no se da por entero; y si falta memoria a mitad de una fuente, una tabla o una máscara, lo que queda a medias no se guarda para las páginas siguientes;
-- plataformas: Windows x86-64; en x86-64 y en arm64, las rutas se eligen al ejecutar según la CPU.
-
-### Fallos conocidos de «The Return of the King»
-
-Salvo donde se dice, solo los hemos visto en PDF fabricados para buscar fallos.
-
-Corregido después de la primera publicación (`6c4319c`): con un recorte girado, un formulario sin grupo que se pinta por capas podía perder objetos o salir distinto de una vez a otra y, con menos de 1 GB de memoria, cerrar el programa.
-
-- **muchos formularios anidados de colores distintos:** un PDF así puede tardar varios minutos por página, contra alrededor de un segundo en la versión anterior; en uno de los medidos, de 0,7 a 49 segundos. Ocurre con un solo hilo. Con varios hilos ocurre también si se dibuja con menos de 512×512 píxeles en total, como en las miniaturas; si el contenido de la página ocupa 4 MiB o más; o si el tope de memoria es menor de 192 MB, caso en el que la versión anterior ya tardaba 15 segundos o más. El tiempo crece con las veces que se repite el dibujo, y no se puede cancelar a mitad. Fuera de esos casos, con cuatro hilos o más no llega a eso, pero algunos de estos PDF siguen siendo unas tres veces más lentos la primera vez: de 17 a 59 segundos en uno, con la máquina cargada. El número de hilos se elige con `num_threads` o con `KRET_PDF_THREADS`;
-- **miles de colores o de formularios distintos:** si un formulario se repite con miles de colores, la página es más lenta que en la versión anterior también con varios hilos: de 1-2 a 10-13 segundos en los PDF medidos. Con miles de formularios distintos en una página pasa igual: con cuatro hilos, unas cinco veces más lenta (de 2,5-2,9 a 12-14 segundos con 9.000);
-- **volver a una página:** si reúne cientos de formularios, volver a ella puede costar lo mismo que la primera vez; en la versión anterior era casi inmediato. Pasa en PDF reales: lo hemos visto en dos artículos científicos; con cuatro hilos, uno pasa de 0,01 a 0,6 segundos y el otro, de menos de 0,01 a 0,3;
-- **el orden de las páginas:** en PDF con más de 512 texturas de formularios, o con unos 250 formularios dentro de otros, una página puede salir distinta según cuáles se hayan dibujado antes. La diferencia puede verse. Es menos frecuente que en la versión anterior, pero hay algún PDF que antes salía siempre igual y ahora no;
-- **líneas finas en formularios:** en páginas con más de unos 250 formularios repetidos, los de líneas finas pueden salir más borrosos que en la versión anterior. Visto en 16 de 192 PDF fabricados para esta prueba, a 400 píxeles; en ninguno real por ahora;
-- **uno o varios hilos:** las páginas que agotan el presupuesto de trabajo de los grupos de transparencia pueden salir distintas con un hilo que con varios. Lo hemos visto en un PDF de las pruebas de PDF.js, que sale mejor con varios, a partir de 1000 píxeles;
-- **sin memoria libre:** algunos PDF con muchos niveles anidados cierran el programa si no queda memoria: 6 de los 8 probados. En la versión anterior también caían 6, y más a menudo, pero dos de los de ahora no;
-- **imágenes partidas en tiras:** en algunos PDF se ven rayas finas entre las tiras;
-- **ventanas con texto que recorta:** pedir un trozo de una página con formularios anidados que recortan texto puede costar casi como la página entera.
-
-### Novedades de «The Two Towers»
-
-- rellenos: en un trazado muy denso, las figuras sueltas se miden aparte de las líneas, con su área exacta;
-- sombreados: uno recortado lleva en el borde la cobertura del recorte; `/BBox` recorta también las mallas de los tipos 4, 6 y 7, con el coste de su caja y no el de la página; las de tipo 5 interpolan el color en su espacio o en el valor de su función; y los de función valen en Separation, DeviceN, Indexed y Lab. Donde el resultado depende del último bit de la cuenta, se pinta la media de varios cálculos;
-- imágenes: las reducidas pesan el área exacta de cada muestra también con máscara (hasta 15 muestras por píxel y eje); `/Interpolate` en paletas y plantillas; las enormes salen enteras giradas, ampliadas, muy estrechas o con `/Decode`, y muchas en una misma página; cada una se pinta solo dentro de su recorte;
-- formatos de imagen: JPEG y JPEG 2000 se descodifican más deprisa, y de un JPEG 2000 solo la parte que se ve; `/Matte`, `/ColorTransform`, JPEG en Indexed, Separation, DeviceN y Lab, clave de color sin teñir las muestras vecinas, JPEG progresivos o cortados, y más casos de CCITT;
-- color: DeviceCMYK con el color de las tintas de imprenta, CalGray, CalRGB y Lab, perfiles ICC de matriz y de gris, `DefaultGray`, `DefaultRGB` y `DefaultCMYK`, tinta `/None` y DeviceN de hasta 32 tintas;
-- fuentes: codificaciones y charsets Expert de CFF, OpenType con CFF en fuentes simples, CMap incrustados y los predefinidos de la norma, texto Type3 con patrones por color y la cara del sistema que pide el PDF cuando la fuente no va incrustada;
-- trazos: grosor en el espacio de usuario también con una CTM que deforma, remates redondos y cuadrados, guiones y puntos con el área que cubren, y una sola composición en los trazos translúcidos;
-- patrones de mosaico y texturas: celdas que se pisan, enteras y en orden, patrones dentro de patrones, modos de fusión dentro de la celda, y patrones y formularios que se repiten con un coste acotado;
-- recortes: lo que se pinta dentro de un recorte curvo lleva en el borde la parte de cada píxel que cubre. En la junta de dos piezas contiguas, cada una con su recorte curvo, o de los trozos de una imagen recortados con algo que no sea un solo rectángulo, puede verse algo de fondo; y una figura rellena con el mismo trayecto que la recorta sale algo más clara en el borde;
-- formularios: el borde de su `/BBox` lleva la cobertura de cada píxel, también en uno dentro de otro;
-- transparencia: la página es un grupo aislado, y los formularios sin `/Group` se componen objeto a objeto;
-- anotaciones y capas: las de dibujo sin apariencia se dibujan con lo que dice su diccionario, `NoRotate` e `Invisible`, y las capas según su intención y sus estados automáticos;
-- estabilidad: JBIG2, diccionarios anchos, tablas de referencias, cadenas de filtros, mallas, patrones, guiones y funciones con el trabajo y la memoria en proporción a los datos;
-- plataformas: más rápido en Linux, en x86-64 y en ARM; en macOS, los hilos heredan la prioridad de quien dibuja.
-
-### Novedades de «The Fellowship of the Ring»
-
-- conformidad: cifrado estándar (RC4 y AES), JPEG de cuatro componentes, grupos de transparencia knockout y no aislados, texto rellenado con patrones, `BX`/`EX`, `/CropBox` heredado, `/D` y `/Font` de ExtGState, nombres con `#xx` y números escritos de cualquier forma;
-- fidelidad: media por área exacta en los patrones de mosaico y en las imágenes reducidas, grupos con fusiones a 4 × 4 muestras por píxel, texturas de formularios con pirámide, la misma escala en los dos ejes de la página, remates de los guiones de longitud 0 y puntos de menos de un píxel con su cobertura real;
-- relleno por rejilla de vueltas (KR) para los trazados con muchísimas aristas activas: el número de vueltas exacto en 4 × 256 muestras por píxel, sin hipótesis sobre cómo se solapan las piezas, y el mismo dibujo con cualquier número de hilos;
-- funciones tipo 4: cadenas modulares mixtas en carriles de 16 bits (KP16M, aritmética en ℤ/2¹⁶ℤ con reducción exacta), las de módulo primo reescritas con una sola ronda por paso cuadrático (KP_CANON), los tramos que caben módulo 2¹⁶ (add, sub, mul, and, or, xor, not, desplazamientos y restos por potencias de dos) con una prueba por intervalos y por bits leídos (KP_ANILLO), certificado exacto de órbita interior para los pasos cuadráticos, sombreados que solo pintan una cuenta de vueltas resueltos en vectores y con cuentas cerradas demostradas para la órbita redondeada (KP3) y prueba diferencial de todas las rutas contra el intérprete;
-- recortes: máscaras reutilizables limitadas a su caja viva, recortes circulares tratados con su curva y contenido de un solo flujo repartido entre hilos con el mismo dibujo que en serie;
-- estabilidad: presupuestos de trabajo por página y por documento en fuentes, flujos, imágenes y discontinuos, y aritmética protegida frente a NaN, infinitos y desbordamientos;
-- plataformas: Linux x86-64 (SSE2/AVX2/AVX-512 elegidos al ejecutar) y Linux arm64 con las mismas capas que Mac arm64.
-
-Ninguna optimización mira el nombre del fichero, la semilla ni la forma concreta de un documento: se deciden por la geometría o el coste del contenido.
-
-## Compilar
+Desde la raíz, con CMake 3.22 o posterior, un compilador de C11 como GCC o Clang y los archivos de desarrollo de zlib. En macOS y Linux se enlazan también los hilos del sistema y la biblioteca matemática. El proyecto incluye libdeflate 1.24. La última orden requiere Python 3.
 
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+cmake --build build --parallel 2
+ctest --test-dir build --output-on-failure
+python3 tools/comprobar_macros.py
 ```
 
-Se enlaza como el objetivo CMake `kret_pdf_engine::kret_pdf_engine` (`FetchContent` o `find_package`). Solo depende de `zlib`, `libm` y `pthreads`; libdeflate 1.24 va incluida en `third_party/`.
+Por defecto se genera una biblioteca estática. La prueba `humo` de CTest crea un PDF en memoria y compara sus dos páginas byte a byte con uno y ocho hilos. El script comprueba las macros del [perfil](src/kripta_profile.h) y el límite de 549 condicionales de preprocesador en `src` e `include`.
 
-Opciones de libdeflate (`cmake/kripta_kx.cmake`; sin red):
+Para enlazar el motor desde un proyecto que ya define el ejecutable `lector`, coloca el código en `KriptaPDF/` y añade estas líneas a tu `CMakeLists.txt`.
 
-- sin opciones: se compila la copia de `third_party/libdeflate` (lo que usa Arena);
-- `-DKRIPTA_LIBDEFLATE_HEADER=/ruta/libdeflate.h -DKRIPTA_LIBDEFLATE_LIBRARY=/ruta/libdeflate.a`: otra libdeflate 1.24 estática;
-- `-DKRIPTA_LIBDEFLATE_VENDOR=OFF`: sin libdeflate, y por tanto sin el índice K3/K7/K20;
-- `-DKRIPTA_REQUIRE_LIBDEFLATE=ON`: error de configuración si no hay libdeflate.
+```cmake
+add_subdirectory(KriptaPDF)
+target_link_libraries(lector PRIVATE kret_pdf_engine::kret_pdf_engine)
+```
 
-Variables de entorno que lee el motor: `KRET_PDF_THREADS` (número de hilos) y `KRET_PDF_MEM_MB` (límite de memoria).
+Incluye `kret_pdf_engine.h`. Como subproyecto se omiten las pruebas del motor. `bp_version()` devuelve `0.1.0`, la versión heredada. La etiqueta de esta edición es `The_Return_of_the_King`. El perfil incluye optimizaciones para macOS arm64, Linux arm64 y x86-64, y Windows x86-64 con MinGW-w64. Para distribuir una compilación Release en otras CPU, revisa `KRET_PDF_NATIVE_ARCH`, activada por defecto.
 
-## Comprobaciones
+## Dibujo
 
-`ctest --test-dir build` (tras compilar) ejecuta las pruebas de `tests/` (cada una genera sus PDF en memoria y compara rutas equivalentes del motor entre sí o con valores conocidos) y `comprobar_macros`. Dos de ellas:
+El motor puede guardar las operaciones de dibujo en una lista y repartir la página en franjas. Otros hilos pueden preparar fuentes e imágenes por adelantado. Guardar imágenes repetidas para reutilizarlas consume memoria. En imágenes giradas o sesgadas se calcula la cobertura de los bordes. Al reducir imágenes de un bit, cada muestra puede ponderarse por el área que ocupa.
 
-- `humo` (`tests/humo.c`): abre un PDF de dos páginas generado en memoria, comprueba píxeles conocidos de un rectángulo, que un sombreado con función PostScript tipo 4 no sale de un solo color y que las dos páginas son idénticas con 1 y con 8 hilos;
-- `comprobar_macros`: `python3 tools/comprobar_macros.py` comprueba, sin compilar, que `src/kripta_profile.h` es la única fuente de las macros `KRIPTA_*` (nadie más las define, todas están en su lista `#error` y todas se usan), que no queda ninguna `KRIPTA_*` que nada defina, que los comentarios no citan documentos internos y que el número de condicionales de preprocesador no sube de su tope. Sale con 1 si algo falla.
+Para los campos y las anotaciones `FreeText` sin apariencia propia hay un repertorio de letras latinas, griegas y cirílicas. Si falta una letra, puede omitirse el valor entero de un campo o aparecer un recuadro en una anotación. Los visores que superponen los valores de los campos pueden ocultarlos en el motor con `bp_hide_field_values`.
 
-La exactitud y el tiempo se validan con la puerta RGB y las mediciones en frío de PDF Arena.
+## Grupos de transparencia anidados
 
-## Créditos y licencia
+Al superponer dos tramas finas, mezclar sus colores medios puede borrar el contraste. [EXACTO](src/kripta_formulario_momentos.inc) estima el color que se obtendría al fundir punto a punto y promediar después. Guarda la media y la variación del color y la opacidad. **Es una aproximación.** Supone que el detalle del fondo y el de la nueva capa son independientes. No conserva todas las relaciones entre canales ni entre color y opacidad.
 
-- kret-pdf-engine, © no0bie, AGPL-3.0-only: la base (v0.1.0) y el código adaptado de la etiqueta `arena-5f0974a`.
-- Quijote 2 v2.0.0, © 2026 Damián Verde (DVerdeV), MIT (`LICENSES/Quijote-MIT.txt`): el Deflate continuo de la imagen gigante (`src/kripta_deflate_tuberia.inc` y `src/kripta_deflate_tuberia_nucleo.inc`) está adaptado de su código, y otras ideas suyas están reimplementadas (detalle en NOTICE).
-- libdeflate 1.24, © Eric Biggers y colaboradores, MIT (`COPYING.libdeflate`).
-- stb_image, © Sean Barrett, dominio público o MIT (`third_party/README.md`), heredado de kret-pdf-engine.
-- Ideas acreditadas en NOTICE a sus autores.
-- Aportaciones de Kripta Studios, AGPL-3.0-only.
+**La decisión se toma para toda la página antes de pintar el primer grupo candidato. Entran todos los grupos candidatos o ninguno.** El motor lee los formularios sin aprovechar lecturas anteriores. Examina el grupo entero a su escala, incluso si se pide una ventana. Así, aceptar un grupo no cambia el presupuesto ordinario de los siguientes según el recorte.
 
-**Nombres y logotipos.** El código es libre bajo la AGPL-3.0: se puede usar, modificar y redistribuir según esa licencia. La licencia no concede derechos sobre los nombres «Kripta Studios», «KriptaPDF» y «KriptaView» ni sobre sus logotipos e iconos (AGPL-3.0, sección 7, apartado e). Las versiones modificadas deben usar otro nombre y no presentarse como oficiales. Sí se puede, y se agradece, decir que un proyecto deriva de KriptaPDF o es compatible con él, y hay que conservar los avisos de autoría. Los nombres y el código de terceros son de sus autores.
+- Se necesitan al menos cuatro niveles útiles. Cuentan la hoja y las fusiones de una copia sobre otra con `Difference`, `Darken` o `Lighten`. Un envoltorio por sí solo no suma. Un nivel sí puede contar aunque las copias no lleguen a tocarse.
+- Se descartan configuraciones no admitidas y copias con riesgo de coincidir. Para los grupos visibles se comparan ambos métodos con una fusión punto a punto en una cuadrícula de 8 × 8 zonas por formulario compuesto y hasta 48 solapes pequeños adicionales, buscados hasta tres niveles por debajo. Si la prueba no muestra una reducción del error cuadrático conjunto o falla algún control, se dibuja como antes. El muestreo puede pasar por alto una coincidencia local.
+- Cada colocación consume presupuesto, incluso fuera de la vista. La primera de cada grupo a cada escala paga también la prueba. Si un plan no cabe, se reducen las muestras por eje desde un máximo de ocho hasta la mitad del valor inicial. Si aún no cabe, toda la página sigue el método habitual.
+- Con lados `L ≥ S` en píxeles, se presupuestan `320 × L × min(L, 2S)` puntos, con un mínimo de 32 × 2²⁰ y un máximo de 192 × 2²⁰. Por grupo se permiten hasta 160 × 2²⁰ puntos y **168 MiB estimados** para las texturas simultáneas y el dibujo asociado. El proceso puede consumir más. Un presupuesto explícito de memoria inferior a 192 MiB desactiva esta vía.
+
+### Resultados frente a la base anterior a EXACTO
+
+En tres vistas del fractal y nueve del infinito, el error medio en niveles frente a la referencia de la arena bajó de 2,762 a 0,293 y de 0,417 a 0,130, respectivamente. También mejoraron 22 de 32 estampas sintéticas a 400 px. **Fuera de la arena no hemos encontrado ningún documento real que use esta vía.**
+
+En un Apple M6 a 1.008 px con ocho hilos, mediana de nueve dibujos, medimos estos costes. Los intervalos corresponden a tres vistas del infinito.
+
+| Figura | Tiempo por dibujo | Tiempo de CPU | Pico de memoria |
+|---|---:|---:|---:|
+| Fractal | 0,04 → 0,24 s | 0,16 → 1,40 s | 83 → 178 MiB |
+| Infinito | 0,13 → 0,26–0,28 s | 0,72–0,75 → 1,64–1,71 s | 140–152 → 261–282 MiB |
+
+En la prueba hostil `bbox_repetida`, con 111.700 colocaciones de un formulario vacío, la imagen es idéntica. Frente a la versión publicada `6368e9c7`, se ejecutan un 14 % menos de instrucciones (×0,86) y se usa menos memoria. Frente a la base de desarrollo `f979c44c`, se ejecuta un 5,7 % más de instrucciones (×1,057), equivalente a unos 1,5 ms adicionales según nuestra estimación.
+
+En otra prueba con muchos grupos pequeños, el mayor aumento observado fue de 0,25 s de CPU. Parte de la lectura previa se repite con cada operador `gs`. En la serie sintética `c_` se perdió la mejora de los prototipos. Los 28 dibujos a 160 y 400 px coinciden con la base.
+
+Frente a la versión que usa la arena (`235fad5`), el fractal pasó de 0,04 a 0,24 s y de 86 a 178 MiB. El infinito pasó de 0,11–0,12 a 0,26–0,28 s y de 155–164 a 261–282 MiB.
+
+En dos rosetas sintéticas de 24 y 48 sectores a 400 px empeoró el error del peor bloque, de 1,655 a 4,6275 y de 2,9525 a 8,925 niveles. También subió el error medio en ambas. En `f_8_4` a 400 px el peor bloque pasó de 2,7130 a 3,1987, aunque la media bajó de 0,27537 a 0,26990. En 6 de 96 anillos sintéticos (`t_`), al menos un bloque de 4 × 4 empeoró más de 8 niveles, con un máximo de 16. En Linux ARM con GCC, el tiempo de CPU de los documentos pequeños de la prueba que usan esta vía pasó de 14–124 a 165–781 ms.
+
+Si la escala de una ventana no corresponde a una página de lados enteros, un empate de redondeo muy ajustado puede cambiar la decisión. Al colocar un grupo, el rectángulo de trabajo puede crecer una fila o una columna. No hemos compilado esta versión sin franjas.
+
+## Límites que pueden cambiar el dibujo
+
+**Grupos knockout.** Cada objeto debe sustituir a los anteriores donde los cubre, incluso si es transparente. [La estimación previa](src/kripta_grupos_cota.inc) incluye la página y sus anotaciones. Entre los topes están 1 MiB de contenido contando repeticiones, 4.096 llamadas a formularios, 16.384 recursos y 512 estados gráficos abiertos. Los grupos y las formas tienen presupuestos separados de 16 veces el área de la página cada uno.
+
+Si se supera un tope o el motor no puede acotar el trabajo, aproxima la forma con el alfa. El fondo de un grupo interior puede incluir objetos anteriores y cambiar el color. También puede ocurrir con grupos dentro de máscaras suaves, patrones o glifos Type 3. La página y sus ventanas pueden diferir. Calcular las formas de imágenes o mallas grandes cuesta tiempo. En una prueba de desarrollo con 50 MB de imágenes, el dibujo pasó de 0,8 a 2,2 s.
+
+**Mallas.** Una [malla de tipo 4, 6 o 7](src/kripta_mallas_4_6_7.inc) puede quedar incompleta después de 2²⁴ triángulos. También se corta si al comprobar el siguiente tramo lleva al menos 2²⁷ visitas **y** las cajas de los triángulos suman más de 2²⁸ píxeles. Cuenta al menos una visita por fila recorrida. Una ventana puede mostrar lo que se perdió en la página completa. El motor avisa del corte. El tipo 5 tiene un tratamiento distinto.
+
+**Formularios que heredan el color.** Si se agota el [presupuesto de lectura o de píxeles](src/kripta_herencia_cuenta.inc), los formularios siguientes pueden perder el color heredado sin aviso. Una página completa puede agotar el presupuesto antes que sus ventanas. Ocurrió en `sueltos_1500_0006` a 1.584 px al comparar la página con cuatro ventanas en `f979c44c`.
+
+**Ventanas y coste de los grupos knockout.** En la base `f979c44c` frente a la publicada `6368e9c7`, la página de `ciclo_0006` se mantuvo igual, pero sus ventanas empeoraron. Es un documento inválido con un grupo que se dibuja a sí mismo. A 1.000 px la diferencia máxima respecto al recorte pasó de 1 a 38 niveles. En `mme_agota_0003` y `mmn_agota_0003` se ejecutaron un 13–14 % más de instrucciones a 600 px y un 19–20 % más a 1.000 px.
+
+**Hilos.** Con un hilo y con varios, algunos píxeles pueden diferir en un nivel de color. En `singularidad_guiones` fueron entre uno y seis píxeles. Ya ocurría en la publicada. También se observó en `h_Lum_2_3` en la base.
+
+### Fallos conocidos de versiones anteriores
+
+La [versión publicada](https://github.com/Kripta-Studios/KriptaPDF/blob/6368e9c7/README.md) documentó los casos siguientes. No hemos vuelto a comprobarlos todos en esta edición. Las cifras son las de aquellas pruebas.
+
+- Con muchos formularios anidados de distintos colores, una página podía tardar minutos. Con miles de colores, el tiempo pasó de 1–2 a 10–13 s. Con 9.000 formularios distintos pasó de 2,5–2,9 a 12–14 s.
+- Volver a una página con cientos de formularios podía costar tanto como abrirla. En dos artículos científicos tardó 0,6 y 0,3 s con cuatro hilos.
+- Con muchos formularios, el dibujo podía depender del orden de las páginas y las líneas finas podían perder nitidez. Al agotar el presupuesto de transparencia, cambiar los hilos también podía cambiar el dibujo.
+- Sin memoria libre, el proceso terminó de forma inesperada en seis de ocho documentos con muchos niveles anidados.
+- Podían verse rayas entre tiras de una imagen. En formularios anidados que recortan texto, dibujar una ventana podía costar casi tanto como dibujar la página.
+
+## Uso de la API
+
+Al pedir una ventana, expresa `vx0`, `vy0`, `vx1` y `vy1` como fracciones de la página ya girada, desde arriba a la izquierda. Para reproducir la escala de la página completa, calcula el lado corto a la escala del largo. Si difiere del lado corto redondeado en menos de un píxel y más de `10⁻⁹` veces su medida redondeada, usa esa longitud sin redondear al dividir. En los demás casos usa las dimensiones de salida de la página completa.
+
+Comprueba el retorno de `bp_render_page` y consulta `bp_render_incomplete()` en el mismo hilo antes del siguiente dibujo. Si falta memoria, el motor puede reintentar con un hilo, fallar dejando una página parcial o devolver cero con un dibujo simplificado. El aviso también cubre los cortes de mallas indicados arriba. No detecta todos los límites de trabajo. Si falla una reserva concreta al dibujar texto con Helvetica sin incrustar, el texto puede cambiar hasta 255 niveles en los dibujos siguientes del mismo proceso, incluso al reabrir el documento. Ocurría ya en la base.
+
+`KRET_PDF_THREADS` admite de 1 a 64 hilos. `KRET_PDF_MEM_MB` permite ajustar presupuestos internos a partir de 8 MiB. El consumo total puede ser mayor. Las imágenes Flate y sin comprimir tienen una cuenta de descompresión aparte de 8 GiB por página.
+
+## Comprobaciones de esta versión
+
+En 2.168 PDF reales y de prueba obtuvimos los mismos bytes que antes de incorporar EXACTO. En otro ensayo en Mac ARM64 con Clang, 125.984 llamadas con peticiones de 1, 2, 4 y 8 hilos dieron los mismos bytes al repetir la misma vista y variar el orden. El motor puede serializar los dibujos pequeños. En 520 ventanas estrechas y desplazadas, las diferencias de más de un nivel frente al recorte de referencia pasaron de 5.043 píxeles a cero. Son resultados de esas muestras. Hay diferencias previas entre ventanas y páginas y entre repeticiones en otros documentos.
+
+## Licencia y procedencia
+
+[AGPL-3.0-only](LICENSE). La base es kret-pdf-engine v0.1.0 con aportaciones posteriores del mismo proyecto. Hay adaptaciones de Quijote 2 y GraimitoPDF bajo MIT, libdeflate bajo MIT y stb_image bajo MIT o dominio público. [NOTICE](NOTICE) detalla las procedencias, las licencias y las condiciones sobre nombres y logotipos. Conserva los avisos y los textos de [LICENSES](LICENSES) y [COPYING.libdeflate](COPYING.libdeflate).

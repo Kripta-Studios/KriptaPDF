@@ -306,3 +306,11 @@ kept. Third-party names and code belong to their authors.
      branred.h y sincostab.c), de la IBM Accurate Mathematical Library. Copyright (C) 2001-2024 Free Software Foundation, Inc.
      Licencia LGPL, versión 2.1 o posterior: LICENSES/LGPL-2.1.txt. Aquí se usan con la versión 3, compatible con la AGPL-3.0.
      Las cuentas no cambian; cada fichero dice qué se ha quitado.
+
+11. Preparación de la memoria de salida en macOS
+   - Origen: GraimitoPDF 0.1.3, https://github.com/frank-graimito/GraimitoPDF/commit/bcb8d74ad60a203f511b9fcea3c015720dfd9072
+   - Copyright (c) 2026 GraimitoPDF contributors
+   - Licencia elegida: MIT (LICENSES/GraimitoPDF-MIT.txt).
+   - src/bp_pdf.c (bp_estreno_*): adaptación en C de paper y warm de crates/render/src/lib.rs.
+     Se pide en otro hilo que el sistema prepare la memoria de salida mientras se interpreta la página.
+     El intervalo aquí va de 8 a 256 MiB, con alineación de 16 KiB.
