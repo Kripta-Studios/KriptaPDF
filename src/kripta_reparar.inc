@@ -12,6 +12,7 @@
  * bp_rep_rescatar: una entrada de la tabla que no lleva a su objeto. */
 
 #define BP_REP_MAX_OBJ 8388607 /* objetos de un PDF (ISO 32000-1, anexo C) */
+#define BP_REP_QUEDA ((size_t)32 << 20) /* un object stream mayor no se queda en memoria al reparar */
 #define BP_REP_TRAILERS 32     /* los tráilers que se recuerdan: los últimos */
 #define BP_REP_DIC 65536       /* bytes que se leen, como mucho, de cada uno */
 
@@ -28,6 +29,8 @@ typedef struct bp_rep {
     bp_rep_flujo *os; /* los object streams, en el orden del fichero */
     size_t n_os, cap_os;
     int catalogo; /* el último objeto con /Catalog, o 0 */
+    bp_objstm_slot *queda; /* el último object stream, que ya está en la caché, o NULL; tic, cuándo se dejó */
+    uint64_t tic;
     uint64_t *rescate; /* si no es NULL, solo se apunta aquí dónde está cada objeto (doc->rescate) */
     int rescate_n;
 } bp_rep;
@@ -424,7 +427,7 @@ static bool bp_rep_comprimidos(bp_doc *doc, bp_rep *r) {
         if (!bp_rep_flujo_sano(doc, &f)) continue;
         bp_objstm_slot s;
         if (!decode_objstm(doc, f.num, -1, &s)) continue;
-        bool ok = true;
+        bool ok = true, pisa = false; /* pisa: cambia de sitio algún objeto suelto, y puede ser su /Length */
         for (int i = 0; ok && i < s.n_objs; i++) {
             const int n = s.obj_nums[i];
             if (n <= 0 || n > BP_REP_MAX_OBJ || n == f.num) continue;
@@ -432,9 +435,15 @@ static bool bp_rep_comprimidos(bp_doc *doc, bp_rep *r) {
             if (!ok) break;
             e = bp_xref_get(doc, n);
             if (BP_XREF_TYPE(e) == 1 && (size_t)BP_XREF_HIGH(e) > f.pos) continue;
+            pisa = pisa || BP_XREF_TYPE(e) == 1;
             ok = bp_xref_set(doc, &r->st, n, 2, (uint64_t)f.num, (uint64_t)i);
         }
-        free_objstm_slot(&s);
+        if (ok && !pisa && k + 1 == r->n_os && s.buf_len <= BP_REP_QUEDA) { /* el catálogo suele ir en él: que no se infle otra vez */
+            r->queda = objstm_guardar(doc, f.num, &s);
+            r->tic = r->queda->lru_tick;
+        } else {
+            free_objstm_slot(&s);
+        }
         if (!ok) return false;
     }
     return true;
@@ -495,6 +504,7 @@ static bool bp_reparar(bp_doc *doc) {
         doc->root_obj_num = raiz[k];
         abierto = bp_abrir_raiz(doc, NULL, 0);
     }
+    if (r.queda && r.queda->lru_tick == r.tic) free_objstm_slot(r.queda); /* no ha hecho falta */
     free(r.os);
     free(r.st.seen);
     free(r.st.ht_keys);
