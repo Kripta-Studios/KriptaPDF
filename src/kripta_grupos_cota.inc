@@ -43,6 +43,7 @@ typedef struct bp_cota {
     int formularios, recursos, funden; /* los que quedan por mirar */
     int knockouts;
     int pila[BP_GRUPO_MAX_PROF + 1]; /* los formularios en los que está el que se mira */
+    bool cambia_tr; /* se ha podido cambiar el modo de texto, también en quien llama al formulario */
     bool no;
 } bp_cota;
 
@@ -52,6 +53,7 @@ typedef struct bp_cota_suma {
     double caro;           /* imágenes, sombreados y objetos sueltos, que al pintar su forma se pintan otra vez */
     double objetos, caras; /* del contenido, sin los de sus formularios */
     double directas;       /* formas de mosaicos y glifos que puede pintar directamente el knockout */
+    double de_tramas;      /* esas formas en páginas, con las de los formularios */
     double bytes;          /* que se interpretan: un grupo pequeño dentro de otros no aislados apenas pinta, pero se recorre muchas veces */
     bool trama;            /* puede pintar con un patrón de mosaico o una letra Type 3: lo que cuesta repetirlo se cobra al pintar */
 } bp_cota_suma;
@@ -164,8 +166,12 @@ static bp_cota_suma bp_cota_contenido(bp_cota *c, const uint8_t *d, size_t n, co
             if (ko && trama) s.directas += 1.0;
             s.objetos += 1.0;
             break;
+        case BP_OP2('T', 'r'):
+            c->cambia_tr = true;
+            break;
         case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): case BP_OP1('\''): case BP_OP1('"'):
-            if (ko && trama) s.directas += 2.0; /* puede rellenar y trazar */
+            /* Sin Tr solo hay una forma por objeto de texto. Con Tr podría rellenar y trazar. */
+            if (ko && trama) s.directas += c->cambia_tr ? 2.0 : 1.0;
             s.objetos += 1.0;
             break;
         case BP_OP2('B', 'I'):
@@ -197,6 +203,7 @@ static bp_cota_suma bp_cota_contenido(bp_cota *c, const uint8_t *d, size_t n, co
             const bp_cota_suma h = bp_cota_formulario(c, x, res, m, caja, muestras, trama, hondo + 1, &suya);
             s.grupos += h.grupos;
             s.formas += h.formas;
+            s.de_tramas += h.de_tramas;
             s.caro += h.caro;
             s.bytes += h.bytes;
             s.trama |= h.trama;
@@ -265,7 +272,8 @@ static bp_cota_suma bp_cota_formulario(bp_cota *c, const bp_val *stm, const bp_v
     free(d);
     s.caro = veces * (s.caro + a * (s.caras + (con_grupo ? 0.0 : s.objetos)));
     s.grupos = veces * (s.grupos + (grupo ? a : 0.0)) + (ko ? s.objetos * a : 0.0);
-    s.formas = veces * (s.formas + a * s.directas);
+    s.formas *= veces;
+    s.de_tramas = veces * (s.de_tramas + a * s.directas);
     s.bytes = veces * (s.bytes + (double)n + 64.0);
     *area = a;
     return s;
@@ -280,7 +288,7 @@ static bool bp_cota_cabe(bp_cota *c, int pagina) {
     if (!(w > 1e-9 && h > 1e-9 && w * h < 1e30)) return false;
     c->area = w * h;
     for (int k = 0; k < 4; k++) caja[k] += (k < 2 ? -1.0 : 1.0) * (k & 1 ? h : w) / 64.0; /* lo que cae justo en el borde, también */
-    double grupos = 0.0, formas = 0.0, bytes = 0.0;
+    double grupos = 0.0, formas = 0.0, de_tramas = 0.0, bytes = 0.0;
     for (int k = 0; k < 2 && !c->no; k++) { /* la página y sus anotaciones */
         const bp_val *res = page.resources;
         size_t n = 0;
@@ -292,10 +300,14 @@ static bool bp_cota_cabe(bp_cota *c, int pagina) {
             bp_cota_pagina.tramas |= s.trama;
             grupos += s.grupos;
             formas += s.formas;
+            de_tramas += s.de_tramas;
             bytes += s.bytes;
         }
         if (k == 0) free(d); /* las otras están en la arena */
     }
+    /* Si falta sitio para repetir también las tramas directas, solo ellas se quedan con su alfa.
+     * Retirar la cota de los grupos que sí caben haría que se cortaran antes en una ventana. */
+    bp_cota_pagina.sin_directas = formas + de_tramas > BP_GRUPO_PINTURA_PAGINA;
     return !c->no && c->knockouts > 0 && bytes <= BP_COTA_PASADAS && grupos <= BP_GRUPO_PINTURA_PAGINA && formas <= BP_GRUPO_PINTURA_PAGINA;
 }
 

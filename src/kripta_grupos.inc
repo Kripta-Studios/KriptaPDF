@@ -665,7 +665,7 @@ static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op, bp_surface *grupo
     }
     ko->q = trazo ? ko->CA : ko->ca;
     /* Un trazo con opacidad dentro de la celda también quita el relleno, incluso con /ca y /CA iguales. */
-    ko->partes = gs->ko_partes = ambos && (ko->ca != ko->CA || (gs->stroke_cs == BP_CS_PATTERN && bp_ko_con_forma()));
+    ko->partes = gs->ko_partes = ambos && (ko->ca != ko->CA || (gs->stroke_cs == BP_CS_PATTERN && bp_ko_con_forma() && !bp_cota_pagina.sin_directas));
     bp_ko_actual = ko;
     gs->bm = BP_BM_NORMAL;
     gs->fill_alpha = 1.0f;
@@ -918,7 +918,7 @@ static bool bp_ko_silueta_formulario(bp_ko *ko, bp_res_cache *rc, const bp_val *
  * formulario, una celda o un glifo se repite el contenido de fuera, una sola vez, por toda su silueta. */
 static bool bp_ko_trama(const bp_surface *surf, const bp_func_cache *fc) {
     const bp_ko *ko = bp_ko_actual;
-    return ko && surf == &ko->elem && fc == ko->fc && bp_cota_pagina.formas > 0 && !bp_ko_solo.en &&
+    return ko && surf == &ko->elem && fc == ko->fc && bp_cota_pagina.formas > 0 && !bp_cota_pagina.sin_directas && !bp_ko_solo.en &&
            (ko->pintado[0] < ko->pintado[2] || ko->partes) && bp_cupo.formas < bp_cupo.tope;
 }
 

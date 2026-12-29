@@ -122,6 +122,30 @@ static void muchas(bool en_formulario) {
     comparar_repetido(&p, 1, en_formulario ? "en formulario" : "directo", 320);
 }
 
+/* Cada Tj de la Type 3 pinta una forma completa, aunque el CharProc con su opacidad pinte
+ * solo media caja. Contar también un trazo inexistente partiría el grupo a mitad de la ventana. */
+static void letras_repetidas(void) {
+    texto t = {0};
+    for (int j = 0; j < 52; j++) poner(&t, "BT /T 8 Tf 87.5 Tz (a) Tj ET ");
+    const caso c = {t.b, TINTA, {191, 191, 64}};
+    pdf p = hacer(&c, 192);
+    free(t.b);
+    comparar_repetido(&p, 0, "con letras Type 3", 320);
+}
+
+/* El texto con relleno y trazo puede agotar la cota de tramas. El último formulario, con su
+ * propia forma, sí cabe junto con el grupo entero y ha de verse también en la ventana. */
+static void texto_y_formulario(void) {
+    texto t = {0};
+    poner(&t, "BT /L 12 Tf 2 Tr 70 48 Td ");
+    for (int j = 0; j < 52; j++) poner(&t, "(M) Tj 0 0 Td ");
+    poner(&t, "ET /H Do");
+    const caso c = {t.b, "/A gs " TINTA, {191, 191, 64}};
+    pdf p = hacer(&c, 192);
+    free(t.b);
+    comparar_repetido(&p, 1, "tras texto con relleno y trazo", 320);
+}
+
 /* La mitad azul no lleva máscara. En la otra mitad, /AIS conserva en la pasada de la forma
  * una máscara con otra dentro. Lo que cuestan no debe cambiar la forma del azul a mitad de página. */
 static void mascaras_anidadas(void) {
@@ -195,6 +219,8 @@ int main(void) {
     }
     muchas(false);
     muchas(true);
+    letras_repetidas();
+    texto_y_formulario();
     mascaras_anidadas();
     grupos_repetidos();
     return resultado("knockout_mosaico");
