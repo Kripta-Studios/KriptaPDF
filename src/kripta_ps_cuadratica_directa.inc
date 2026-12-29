@@ -329,7 +329,7 @@ static kp3_color kp3_calcular(const kp3_plan *P, uint64_t cuenta) {
 static kp3_color kp3_de_cuenta(const kp3_plan *P, uint64_t cuenta) {
     if (!P->col) return kp3_calcular(P, cuenta);
     kp3_color *k = &P->col[cuenta];
-    if (__atomic_load_n(&k->estado, __ATOMIC_ACQUIRE) == 1) return *k;
+    if (__atomic_load_n(&k->estado, __ATOMIC_ACQUIRE) == 1) return (kp3_color){.r = k->r, .g = k->g, .b = k->b};
     kp3_color v = kp3_calcular(P, cuenta);
     int cero = 0;
     if (__atomic_compare_exchange_n(&k->estado, &cero, 2, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
