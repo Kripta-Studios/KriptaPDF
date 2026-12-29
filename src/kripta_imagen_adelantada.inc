@@ -429,8 +429,7 @@ static uint8_t *bp_adl_flujo(bp_doc *doc, const bp_val *stm, size_t *n) {
             if (!u->forma || u->k.num != num || u->k.len != stm->u.stream.data_len || u->estado == BP_ADL_FUERA) continue;
             while (u->estado == BP_ADL_EN_ELLO) pthread_cond_wait(&a->cv, &a->mu);
             if (u->estado == BP_ADL_ESPERA) u->estado = BP_ADL_FUERA; /* lo hace quien lo pide */
-            const int64_t gastado = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
-            if (u->estado != BP_ADL_HECHO || gastado < 0 || gastado + u->k.de_pagina + BP_ADL_DE_MAS > (int64_t)bp_dec_tope(doc)) continue;
+            if (u->estado != BP_ADL_HECHO || !bp_dec_queda(doc, u->k.de_pagina)) continue;
             d = u->m.px;
             *n = u->m.n;
             coste.dec_pagina = u->k.de_pagina;

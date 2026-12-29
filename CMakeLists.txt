@@ -224,7 +224,7 @@ if(PROJECT_IS_TOP_LEVEL)
             tipo4_recta formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos mascara_caja
             imagen_girada lote_fuera_vano texto_mascara mosaico_sin_memoria fondo_tramos caja_letras
             primera_descompresion repeticiones_baratas imagen_aplastada sombreado_bordes type3_leido textura_lista
-            jpx_repetido formularios_adelantados)
+            jpx_repetido formularios_adelantados contenido_partido)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
@@ -240,6 +240,7 @@ if(PROJECT_IS_TOP_LEVEL)
     find_package(Threads REQUIRED)
     target_link_libraries(kripta_contenido_solapado PRIVATE ZLIB::ZLIB Threads::Threads)
     target_link_libraries(kripta_avisos_contenido PRIVATE ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_libraries(kripta_contenido_partido PRIVATE ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
     target_link_libraries(kripta_inflado PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_perfil_icc_parte PRIVATE ZLIB::ZLIB Threads::Threads)
     target_link_libraries(kripta_primera_descompresion PRIVATE ZLIB::ZLIB)

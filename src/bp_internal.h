@@ -1198,6 +1198,8 @@ bool bp_dec_a_medias(bp_doc *doc);
 static inline bool bp_dec_dudar(bp_doc *doc) { return bp_dec_agotada(doc) || bp_reserva_a_medias(); }
 /* El dec_pagina con que empieza una cuenta aparte que puede dar puede bytes. */
 int64_t bp_dec_para(const bp_doc *doc, int64_t puede);
+/* ¿Le queda a la cuenta de la página para n bytes más, con holgura? */
+bool bp_dec_queda(bp_doc *doc, int64_t n);
 /* La cuenta de la página en la que trabaja este hilo, o NULL. La abre quien empieza la página, con una suya a cero, y al acabar
  * deja la que había; un hilo que trabaja para ella pone la de quien lo creó. */
 extern _Thread_local bp_cuenta *bp_cuenta_hilo;

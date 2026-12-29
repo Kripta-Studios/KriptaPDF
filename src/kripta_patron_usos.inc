@@ -193,7 +193,7 @@ static bool bp_form_dos_veces(bp_doc *doc, bp_arena *arena, const bp_val *resour
         size_t n = c->n, crudo = 0;
         for (int i = 0; !c->datos && c->cr && i < c->cr->n_stms; i++) crudo += c->cr->stms[i] ? c->cr->stms[i]->u.stream.data_len : 0;
         if (!dicc || dicc->type != BP_VAL_DICT || crudo >= BP_FORM_USOS_BYTES) return false;
-        uint8_t *leidos = crudo > 0 ? bp_unir_flujos(doc, arena, c->cr->stms, c->cr->n_stms, &n) : NULL;
+        uint8_t *leidos = crudo > 0 ? bp_unir_flujos(doc, arena, c->cr->stms, c->cr->n_stms, 1, &n) : NULL;
         const uint8_t *const datos = leidos ? leidos : c->datos;
         uint32_t cap = 16;
         while (cap < 65536u && cap < 4u * (uint32_t)dicc->u.dict.len) cap *= 2u;

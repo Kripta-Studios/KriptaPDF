@@ -9061,20 +9061,118 @@ static bp_mat bp_vt_matriz(const bp_page_resolved *page, bp_mat m) {
     return p;
 }
 
-static uint8_t *bp_unir_flujos(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms, size_t *out_len) {
+/* Los flujos de un contenido partido en varios, inflados a la vez, por tandas de los que van seguidos. De cada uno se aparta lo que da un
+ * contenido corriente, y una tanda no aparta más de BP_UNIR_TODOS: eso es lo que puede ocupar esto por encima de leerlos de uno en uno.
+ * Cada uno, con una cuenta a la que le queda lo apartado y leyendo solo lo que ya está leído (como kripta_imagen_adelantada.inc): lo que
+ * cuesta se cobra al cogerlo, en orden. Si uno no sale así, o no cabría en lo que le queda a la página, se suelta lo adelantado y desde
+ * él se leen como siempre. */
+#define BP_UNIR_MIN   ((size_t)48 * 1024) /* bytes comprimidos en una tanda: con menos no compensa repartir */
+#define BP_UNIR_MAX   64
+#define BP_UNIR_POR   16u                 /* veces lo que ocupa: lo que se aparta para lo que da */
+#define BP_UNIR_UNO   ((size_t)8 << 20)
+#define BP_UNIR_TODOS ((size_t)32 << 20)
+typedef struct bp_unir_trozo {
+    uint8_t *d;
+    size_t n, puede; /* puede: lo apartado; 0 si no se adelanta */
+    bp_cuenta coste;
+} bp_unir_trozo;
+typedef struct bp_unir {
+    bp_doc *doc;
+    const bp_val **stms;
+    int desde, hasta; /* la tanda */
+    bp_unir_trozo t[BP_UNIR_MAX];
+} bp_unir;
+
+static void bp_unir_uno(void *arg, int i) {
+    bp_unir *u = (bp_unir *)arg;
+    bp_unir_trozo *t = &u->t[i];
+    if (t->puede == 0) return;
+    const int64_t desde = bp_dec_para(u->doc, (int64_t)t->puede);
+    bp_cuenta cuenta = {.dec_pagina = desde}, *const antes = bp_cuenta_abrir(&cuenta);
+    bp_arena arena;
+    bp_arena_init(&arena, 4 * 1024);
+    bp_leer_leido();
+    t->d = bp_decode_stream(u->doc, &arena, u->stms[u->desde + i], &t->n);
+    t->coste.dec_pagina = cuenta.dec_pagina - desde;
+    if (!bp_leer_todo() || t->coste.dec_pagina >= (int64_t)t->puede) {
+        free(t->d);
+        t->d = NULL;
+    }
+    bp_cuenta_abrir(antes);
+    bp_arena_free(&arena);
+}
+
+/* Los de un solo filtro, Flate, escrito en el propio flujo: de los demás no se sabe cuánto pueden ocupar. */
+static bool bp_unir_vale(const bp_val *stm) {
+    const bp_val *f = stm->u.stream.en_memoria || !stm->u.stream.dict ? NULL : bp_dict_get(stm->u.stream.dict, "Filter");
+    if (f && f->type == BP_VAL_ARRAY) f = f->u.arr.len == 1 ? f->u.arr.items[0] : NULL;
+    return f && (bp_val_is_name(f, "FlateDecode") || bp_val_is_name(f, "Fl")) && stm->u.stream.data_len <= BP_UNIR_UNO;
+}
+
+static void bp_unir_tanda(bp_unir *u, int i, int n, int hilos) {
+    size_t crudo = 0, todos = 0;
+    int j = i, van = 0;
+    for (; j < n && j - i < BP_UNIR_MAX; j++) {
+        bp_unir_trozo *t = &u->t[j - i];
+        memset(t, 0, sizeof(*t));
+        if (!bp_unir_vale(u->stms[j])) continue;
+        const size_t len = u->stms[j]->u.stream.data_len;
+        const size_t puede = len * BP_UNIR_POR + 65536u < BP_UNIR_UNO ? len * BP_UNIR_POR + 65536u : BP_UNIR_UNO;
+        if (todos + puede + len > BP_UNIR_TODOS) break;
+        t->puede = puede;
+        todos += puede + len;
+        crudo += len;
+        van++;
+    }
+    u->desde = i;
+    u->hasta = j;
+    if (van > 1 && crudo >= BP_UNIR_MIN) bp_p_repartir(bp_unir_uno, u, j - i, hilos < van ? hilos : van);
+    else for (int k = 0; k < j - i; k++) u->t[k].puede = 0;
+}
+
+static void bp_unir_soltar(bp_unir *u) {
+    for (int k = 0; u && k < u->hasta - u->desde; k++) free(u->t[k].d);
+    free(u);
+}
+
+static uint8_t *bp_unir_flujos(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms, int hilos, size_t *out_len) {
     *out_len = 0;
     if (n_stms == 1) return bp_decode_stream(doc, arena, stms[0], out_len);
+    bp_unir *u = hilos > 1 && n_stms > 1 ? (bp_unir *)(calloc)(1, sizeof(*u)) : NULL;
+    if (u) {
+        u->doc = doc;
+        u->stms = stms;
+    }
     size_t total = 0, cap = 0;
     uint8_t *buf = NULL;
     for (int i = 0; i < n_stms; i++) {
         size_t clen = 0;
-        uint8_t *chunk = bp_decode_stream(doc, arena, stms[i], &clen);
+        if (u && i >= u->hasta) bp_unir_tanda(u, i, n_stms, hilos);
+        bp_unir_trozo *const t = u && u->t[i - u->desde].puede > 0 ? &u->t[i - u->desde] : NULL;
+        uint8_t *chunk = NULL;
+        if (t && t->d && bp_dec_queda(doc, t->coste.dec_pagina)) {
+            chunk = t->d;
+            clen = t->n;
+            t->d = NULL;
+            bp_dec_cobrar(doc, &t->coste);
+        } else {
+            if (t) {
+                bp_unir_soltar(u);
+                u = NULL;
+            }
+            chunk = bp_decode_stream(doc, arena, stms[i], &clen);
+        }
         if (!chunk || clen == 0) { free(chunk); continue; }
         size_t need = total + clen + 2u;
         if (need > cap) {
             size_t ncap = cap ? cap * 2 : 4096;
             while (ncap < need) ncap *= 2;
             uint8_t *nb = (uint8_t *)realloc(buf, ncap);
+            if (!nb && u) {
+                bp_unir_soltar(u);
+                u = NULL;
+                nb = (uint8_t *)realloc(buf, ncap);
+            }
             if (!nb) { free(chunk); free(buf); return NULL; }
             buf = nb;
             cap = ncap;
@@ -9084,6 +9182,7 @@ static uint8_t *bp_unir_flujos(bp_doc *doc, bp_arena *arena, const bp_val **stms
         total += clen;
         free(chunk);
     }
+    bp_unir_soltar(u);
     *out_len = total;
     return buf;
 }
@@ -9092,7 +9191,7 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
     *out_len = 0;
     const bp_val *contents = bp_dict_get_resolved(doc, arena, page_dict, "Contents");
     if (!contents) return NULL;
-    if (contents->type == BP_VAL_STREAM) return bp_unir_flujos(doc, arena, &contents, 1, out_len);
+    if (contents->type == BP_VAL_STREAM) return bp_unir_flujos(doc, arena, &contents, 1, 1, out_len);
     if (contents->type != BP_VAL_ARRAY || contents->u.arr.len <= 0) return NULL;
     const bp_val **stms = (const bp_val **)malloc((size_t)contents->u.arr.len * sizeof(*stms));
     if (!stms) return NULL;
@@ -9101,7 +9200,7 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
         const bp_val *item = bp_resolve(doc, arena, contents->u.arr.items[i]);
         if (item && item->type == BP_VAL_STREAM) stms[n++] = item;
     }
-    uint8_t *buf = bp_unir_flujos(doc, arena, stms, n, out_len);
+    uint8_t *buf = bp_unir_flujos(doc, arena, stms, n, 1, out_len);
     free(stms);
     return buf;
 }

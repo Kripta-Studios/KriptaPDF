@@ -888,6 +888,11 @@ bool bp_dec_repetir(bp_doc *doc, size_t n) {
 
 int64_t bp_dec_para(const bp_doc *doc, int64_t puede) { return (int64_t)bp_dec_tope(doc) - puede; }
 
+bool bp_dec_queda(bp_doc *doc, int64_t n) {
+    const int64_t gastado = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
+    return gastado >= 0 && gastado + n + 65536 <= (int64_t)bp_dec_tope(doc);
+}
+
 static void bp_img_pasar(bp_cuenta *c, struct bp_img_pagadas *de);
 
 void bp_dec_cobrar(bp_doc *doc, const bp_cuenta *aparte) {

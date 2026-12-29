@@ -43,7 +43,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
         return;
     }
     size_t n = 0;
-    uint8_t *datos = depth > 0 ? bp_her_contenido(doc, arena, stms[0], &n) : bp_unir_flujos(doc, arena, stms, n_stms, &n);
+    uint8_t *datos = depth > 0 ? bp_her_contenido(doc, arena, stms[0], &n) : bp_unir_flujos(doc, arena, stms, n_stms, num_threads, &n);
     if (sitio->cobra) bp_her_cobrar(64.0 * (double)n, 0.0);
     if (datos && n > 0) {
         struct bp_adelanto *antes, *const adl = bp_adelanto_empezar(doc, arena, datos, n, res, num_threads, depth == 0, &antes);
