@@ -77,6 +77,7 @@ typedef struct bp_patron_sup {
     bool sola;    /* pintada fuera de cualquier otro patrón, y sin que le faltara o le contara ningún presupuesto de la página */
     bool quedada; /* de otro relleno de la página */
     bool una, orillas; /* de bp_patron_una, y con los bordes ya corregidos */
+    bool forma;   /* sin opacidad, también si se queda entre rellenos */
 } bp_patron_sup;
 
 /* Las del relleno de fuera. */
@@ -276,9 +277,10 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
     bp_patron_guardadas *g = bp_patron_mesa;
     const int obj = c->stm->u.stream.obj_num;
     const bp_val *res = c->heredados ? c->res : NULL;
+    const bool forma = bp_ko_solo_forma();
     for (int i = g->n - 1; i >= 0 && obj > 0; i--) {
         bp_patron_sup *s = &g->s[i];
-        if (s->obj_num == obj && s->w == w && s->h == h && s->res == res && s->muestras == muestras && s->una == c->una &&
+        if (s->obj_num == obj && s->w == w && s->h == h && s->res == res && s->muestras == muestras && s->una == c->una && s->forma == forma &&
             s->m.a == m.a && s->m.b == m.b && s->m.c == m.c && s->m.d == m.d && s->m.e == m.e && s->m.f == m.f &&
             memcmp(s->color, c->color, sizeof(s->color)) == 0 && (!s->quedada || (!bp_patron_pila && s->depth == depth)) &&
             bp_rt_reutilizar(s->rt_gasto)) {
@@ -312,7 +314,7 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
     px->usos = 1;
     bp_patron_sup *r = &g->s[g->n++];
     *r = (bp_patron_sup){obj, w, h, res, m, muestras, {c->color[0], c->color[1], c->color[2]}, px,
-                         bp_rt_gasto(rt_antes), ++g->uso, depth, obj > 0 && !c->heredados && !bp_patron_pila && usos == bp_cupo.usos, false, c->una, false};
+                         bp_rt_gasto(rt_antes), ++g->uso, depth, obj > 0 && !c->heredados && !bp_patron_pila && usos == bp_cupo.usos, false, c->una, false, forma};
     g->bytes += n * 4u * sizeof(float);
     return r;
 }
@@ -1192,7 +1194,7 @@ static void bp_patron_sustituir(bp_surface *surf, const bp_surface *s, int x0, i
 /* Rellena con el patrón pat_stm lo que deja clip (el recorte por la ruta) en la caja [x0, y0, x1, y1) de surf. Con el lienzo de surf
  * pendiente se guarda en él, si se puede; si no, lo vacía. rect: la caja del relleno sin cortarla a surf, si es un rectángulo del
  * contenido; si no, NULL. */
-static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
+static void bp_patron_rellenar(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
                               const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs, const uint8_t *clip,
                               const int caja[4], const double *rect, bp_surface *surf, int num_threads, int depth) {
     const int x0 = caja[0] > 0 ? caja[0] : 0, y0 = caja[1] > 0 ? caja[1] : 0;
@@ -1298,4 +1300,20 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
     }
     free(sobre.rgba);
     free(zona.rgba);
+}
+
+/* Todos los usos del mosaico (relleno, trazo, texto o estarcido) llegan aquí con su cobertura ya calculada.
+ * La forma se pinta con el mismo recorte y la misma fase, sin repetir el trazado ni alterar el estado de texto. */
+static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
+                              const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs, const uint8_t *clip,
+                              const int caja[4], const double *rect, bp_surface *surf, int num_threads, int depth) {
+    const bp_pat_pagina *entera = bp_pat_entera;
+    bp_patron_rellenar(doc, arena, fc, pat_stm, resources, base_ctm, gs, clip, caja, rect, surf, num_threads, depth);
+    if (!bp_ko_trama(surf, fc) || bp_ko_alfa_es_forma(doc, pat_stm)) return;
+    bp_ko *ko = bp_ko_actual;
+    bp_ko_otra otra;
+    if (!bp_ko_silueta_empezar(ko, pat_stm->u.stream.data_len, &otra)) return;
+    bp_pat_entera = entera;
+    bp_patron_rellenar(doc, arena, fc, pat_stm, resources, base_ctm, gs, clip, caja, rect, &otra.surf, num_threads, depth);
+    bp_ko_silueta_acabar(ko, &otra);
 }

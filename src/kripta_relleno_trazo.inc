@@ -8,7 +8,7 @@
  * R1 el fondo con el relleno ya pintado y K el trazo, con su opacidad q y su modo, sobre B:
  *     R = (1 - fs) * R1 + fs * K     (en premultiplicado).
  * K no depende del relleno, así que se calcula antes de pintarlo, solo en la caja del trazo: fuera de ella R = R1 y el
- * relleno se pinta como siempre. El alfa propio de un patrón cuenta como forma, igual que en kripta_grupos.inc. Con /AIS
+ * relleno se pinta como siempre. Dentro de un knockout, la forma del mosaico se obtiene en kripta_grupos.inc. Con /AIS
  * true, el alfa constante y la máscara suave son forma y no opacidad (11.6.4.3): multiplican a fs, y q es 1.
  *
  * Con un trazo opaco (q = 1) y Normal, K es su color y la cuenta es la de pintarlo encima del relleno: siguen el camino

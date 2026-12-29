@@ -51,7 +51,7 @@ typedef struct bp_cota_suma {
     double caro;           /* imágenes, sombreados y objetos sueltos, que al pintar su forma se pintan otra vez */
     double objetos, caras; /* del contenido, sin los de sus formularios */
     double bytes;          /* que se interpretan: un grupo pequeño dentro de otros no aislados apenas pinta, pero se recorre muchas veces */
-    bool trama;            /* puede pintar con un patrón de mosaico o una letra Type 3: lo que cuesta repetirlo no se sabe */
+    bool trama;            /* puede pintar con un patrón de mosaico o una letra Type 3: lo que cuesta repetirlo se cobra al pintar */
 } bp_cota_suma;
 
 static bool bp_cota_es_k(bp_cota *c, const bp_val *stm) {
@@ -198,7 +198,7 @@ static bp_cota_suma bp_cota_contenido(bp_cota *c, const uint8_t *d, size_t n, co
                 if (num > 0 && num < c->n_sabe) c->sabe[num] |= BP_COTA_OPACO;
                 break;
             }
-            if (h.trama) c->no = true;
+            bp_cota_pagina.tramas |= h.trama; /* el coste de sus celdas o glifos solo se sabe al pintarlos */
             s.formas += suya + h.grupos + h.caro; /* otra vez, sin opacidad: ya no se busca la forma de lo de dentro */
             s.bytes += h.bytes;
             break;

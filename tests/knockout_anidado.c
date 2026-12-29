@@ -538,7 +538,7 @@ static void decision(void) {
         {"en una letra Type 3", "BT /T 30 Tf 60 60 Td (a) Tj ET ", "", 1, false},
         {"uno que se contiene", "q .4 0 0 .4 55 55 cm /Z Do Q ", "", 1, false},
         {"los recursos de quien lo pinta", "q .4 0 0 .4 55 55 cm /H Do Q ", "", 1, false},
-        {"un patrón dentro de lo que hay que repetir", "", "/U Do ", 1, false},
+        {"un patrón dentro de lo que hay que repetir", "", "/U Do ", 1, true}, /* la celda se cobra al pintarla */
         {"un grupo que se funde en una máscara", "q /Ma gs 1 0 0 rg 60 60 30 30 re f Q ", "", 1, false},
         {"un grupo que se funde en un patrón", "/Pattern cs /P scn 60 60 30 30 re f ", "", 1, false},
         {"un grupo que se funde en una letra Type 3", "BT /T 30 Tf 60 60 Td (a) Tj ET ", "", 1, false},

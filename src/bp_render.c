@@ -1675,16 +1675,15 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
 /* Grupos de transparencia no aislados y knockout (kripta_grupos.inc). */
 enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2 }; /* de bp_grupo_modo */
 /* El objeto en curso de un knockout se está pintando otra vez, por los mismos caminos pero sin su opacidad: lo que sale es su forma
- * (bp_ko_silueta_empezar). Los glifos Type3, las celdas de los patrones y las máscaras suaves que use van como siempre: su alfa cuenta como forma. */
+ * (bp_ko_silueta_empezar). También en las celdas de mosaico y los glifos Type 3. Una máscara que siga activa (/AIS true)
+ * se calcula con su opacidad normal: su valor, con ella, es parte de la forma. */
 typedef struct bp_ko_sin {
     bool en;
-    int t3, smask; /* los niveles de cada cosa al empezar */
-    bool patron;
+    int smask;
 } bp_ko_sin;
 static _Thread_local bp_ko_sin bp_ko_solo;
-static bool bp_patron_dentro(void);
 static bool bp_ko_solo_forma(void) {
-    return bp_ko_solo.en && bp_t3_nivel == bp_ko_solo.t3 && bp_smask_n == bp_ko_solo.smask && bp_patron_dentro() == bp_ko_solo.patron;
+    return bp_ko_solo.en && bp_smask_n == bp_ko_solo.smask;
 }
 /* Antes y después de que un gs cambie g. Con /AIS, el alfa y la máscara son forma (11.6.4). */
 static void bp_ko_opacidad_poner(bp_gstate *g) {
@@ -1713,7 +1712,7 @@ static bool bp_grupo_knockout_sobra(bp_doc *doc, const bp_val *form_stm);
 static _Thread_local bool bp_ko_dentro; /* se está pintando el contenido de un grupo como knockout */
 /* La página que dibuja este hilo, y si los grupos knockout llevan en ella la forma de lo de dentro (bp_cota_formas): 1, sí; -1, no; 0, aún no se
  * ha mirado. Quien dibuja otra cosa no lo sabe, y es que no. */
-static _Thread_local struct bp_cota_de { bp_doc *doc; int pagina, formas; } bp_cota_pagina;
+static _Thread_local struct bp_cota_de { bp_doc *doc; int pagina, formas; bool tramas; } bp_cota_pagina;
 static bool bp_cota_formas(void);
 static bool bp_ko_con_forma(void) { return bp_ko_dentro && bp_cota_pagina.formas > 0; }
 static _Thread_local bool bp_grupo_en_pasada; /* en una de las dos pasadas de un grupo no aislado */
@@ -7869,7 +7868,7 @@ static void bp_formularios_pagina(void) {
 __attribute__((noinline)) static void bp_ko_silueta(bp_ko *ko, bp_res_cache *rc, const bp_val *resources, bp_mat base_ctm, bp_gstate *gs_stack, int *gs_top,
                                                     bp_path *path, int *pending_clip, const bp_op_val *ops, int n_ops, const bp_tok_buf *tb) {
     bp_ko_otra otra;
-    if (!bp_ko_silueta_empezar(ko, rc, resources, bp_op_name(tb, &ops[n_ops - 1]), &gs_stack[*gs_top], &otra)) return;
+    if (!bp_ko_silueta_formulario(ko, rc, resources, bp_op_name(tb, &ops[n_ops - 1]), &gs_stack[*gs_top], &otra)) return;
     bp_exec_cold_op(ko->doc, ko->arena, rc, ko->fc, resources, base_ctm, &otra.surf, ko->num_threads, ko->depth, gs_stack, gs_top, path, pending_clip,
                     ops, n_ops, tb, BP_OP2('D', 'o'));
     bp_ko_silueta_acabar(ko, &otra);

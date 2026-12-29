@@ -22,8 +22,9 @@
  * cobertura con el recorte) salvo con una máscara suave propia de la imagen. El alfa constante (/ca o /CA) y la
  * máscara suave son opacidad q, o forma si /AIS es true (11.6.4). Un formulario tiene la suya: su fondo es el inicial del
  * knockout (bp_ko_debajo), y si dentro lleva alfas, máscaras o imágenes con alfa, su forma se pinta aparte (bp_ko_silueta_empezar) y su
- * alfa partido por ella es opacidad. El alfa propio de los patrones cuenta como forma. Relleno y trazo a la vez (B, o texto con Tr 2 y 6) son un solo objeto en el que el trazo sustituye
- * al relleno (11.7.4.4): si /ca y /CA son distintos se componen uno detrás de otro, cada uno con su constante
+ * alfa partido por ella es opacidad. Lo mismo con una celda de mosaico (11.6.7) o un glifo Type 3. Relleno y trazo a la vez
+ * (B, o texto con Tr 2 y 6) son un solo objeto en el que el trazo sustituye al relleno (11.7.4.4): con opacidades distintas
+ * se componen uno detrás de otro, cada uno con su constante
  * (bp_ko_relleno_trazo).
  *
  * Coste: estos grupos se dibujan a la resolución del destino, sin caché, y el knockout recorre el grupo una vez
@@ -51,7 +52,7 @@ static double bp_densos_pagina = 17179869184.0;
 /* Presupuesto de la página de wpx x hpx píxeles: BP_GRUPO_PINTURA_PAGINA veces sus píxeles, al menos
  * BP_GRUPO_PINTURA_MIN. */
 static void bp_grupos_pagina(bp_doc *doc, int pagina, int wpx, int hpx) {
-    bp_cota_pagina = (struct bp_cota_de){doc, pagina, 0};
+    bp_cota_pagina = (struct bp_cota_de){.doc = doc, .pagina = pagina};
     int64_t tope = (int64_t)wpx * (int64_t)hpx * BP_GRUPO_PINTURA_PAGINA;
     bp_cupo.tope = tope > BP_GRUPO_PINTURA_MIN ? tope : BP_GRUPO_PINTURA_MIN;
     bp_cupo.grupos = bp_cupo.heredados = bp_cupo.formas = 0;
@@ -579,9 +580,10 @@ typedef struct bp_ko {
     float *alfa_g;       /* alfa del grupo sin el fondo, si hay fondo */
     bool agotado;        /* se acabó el presupuesto: el grupo se rehace por el camino de siempre */
     size_t todo;         /* si es un tramo de un grupo, los píxeles del entero */
-    float *silueta;      /* la del objeto en curso si es un formulario y no es su alfa (bp_ko_silueta_empezar), en el alfa de un RGBA; o NULL */
+    float *silueta;      /* la del objeto en curso si no es su alfa (bp_ko_silueta_empezar), en el alfa de un RGBA; o NULL */
     float *hoja;         /* la superficie donde se pintan, a ceros entre objeto y objeto; NULL: ninguna aún */
     double pintado[4];   /* la caja de los objetos que ya ha compuesto; vacía si pintado[0] >= pintado[2] */
+    bool partes;         /* relleno y trazo separados: el segundo ya tiene algo que tapar */
     bool en_caja;        /* el objeto en curso ya está en ella */
     bool acotado;        /* se sabe la caja del objeto en curso, suya: fuera de ella no pinta nada */
     int suya[4];
@@ -662,7 +664,8 @@ static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op, bp_surface *grupo
         ambos = !gs->t3_font && (gs->render_mode == 2 || gs->render_mode == 6);
     }
     ko->q = trazo ? ko->CA : ko->ca;
-    gs->ko_partes = ambos && ko->ca != ko->CA;
+    /* Un trazo con opacidad dentro de la celda también quita el relleno, incluso con /ca y /CA iguales. */
+    ko->partes = gs->ko_partes = ambos && (ko->ca != ko->CA || (gs->stroke_cs == BP_CS_PATTERN && bp_ko_con_forma()));
     bp_ko_actual = ko;
     gs->bm = BP_BM_NORMAL;
     gs->fill_alpha = 1.0f;
@@ -817,18 +820,24 @@ static bool bp_ko_fundir(bp_ko *ko, const bp_gstate *gs, float q_obj, const int 
     return true;
 }
 
-/* ¿Es el alfa del formulario stm su forma? Sin nada translúcido, aunque funda. Se recuerda en doc->ko_memo: 1, no; 2, sí. */
+/* Los recursos que se leen solo para decidir si hace falta la forma no se quedan en la arena de la página. */
+static bool bp_ko_recursos_opacos(bp_doc *doc, const bp_val *dic) {
+    int pocos = BP_KO_RECURSOS;
+    bp_arena t;
+    bp_arena_init(&t, 4096);
+    const bool r = bp_grupo_opaco(doc, &t, bp_dict_get_resolved(doc, &t, dic, "Resources"), &pocos, 0, true);
+    bp_arena_free(&t);
+    return r;
+}
+
+/* ¿Es el alfa del formulario o mosaico stm su forma? Sin nada translúcido, aunque funda. Se recuerda en doc->ko_memo: 1, no; 2, sí. */
 static bool bp_ko_alfa_es_forma(bp_doc *doc, const bp_val *stm) {
     const int num = stm->u.stream.obj_num;
     uint8_t *memo = num > 0 ? (uint8_t *)bp_grupo_tabla(doc, &doc->ko_memo, &doc->ko_memo_n, 1) : NULL;
     if (memo && num >= doc->ko_memo_n) memo = NULL;
     const int ya = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
     if (ya) return ya == 2;
-    int pocos = BP_KO_RECURSOS;
-    bp_arena t;
-    bp_arena_init(&t, 4096);
-    const bool r = bp_grupo_opaco(doc, &t, bp_dict_get_resolved(doc, &t, stm->u.stream.dict, "Resources"), &pocos, 0, true);
-    bp_arena_free(&t);
+    const bool r = bp_ko_recursos_opacos(doc, stm->u.stream.dict);
     if (memo && !bp_dec_dudar(doc)) __atomic_store_n(&memo[num], (uint8_t)(1 + r), __ATOMIC_RELAXED);
     return r;
 }
@@ -849,22 +858,17 @@ static bool bp_ko_pisa(bp_ko *ko, const bp_val *stm, const bp_gstate *gs) {
     return pisa;
 }
 
-/* El formulario nombre de res, objeto en curso de ko, ya dibujado con el estado gs que ha dejado bp_ko_forma. ¿Hace falta aparte la forma de lo
- * que pinta, porque dentro lleva alfas, máscaras suaves o imágenes con alfa y su alfa no lo es (11.4.6 y 11.4.8)? Entonces se vuelve a
- * hacer el mismo Do en o->surf, sin opacidad (bp_ko_solo_forma), y después bp_ko_silueta_acabar. Todo empieza como la primera vez, para que vaya por
- * los mismos caminos y texturas: donde los bordes de la forma no fueran los del dibujo se vería el fondo. Si no se puede, sin presupuesto o
- * sin memoria, su alfa vale por su forma. */
-static bool bp_ko_silueta_empezar(bp_ko *ko, bp_res_cache *rc, const bp_val *res, const char *nombre, const bp_gstate *gs, bp_ko_otra *o) {
+/* Se vuelve a pintar el objeto en o->surf sin opacidad (bp_ko_solo_forma), y después bp_ko_silueta_acabar.
+ * Todo empieza como la primera vez, para que los bordes de la forma sean los del dibujo. Con mosaicos y Type 3
+ * el coste interior solo se sabe al pintarlos: manda el tope de formas aunque quepan los grupos de la página.
+ * Si no hay presupuesto o memoria, el alfa vale por la forma. */
+static bool bp_ko_silueta_empezar(bp_ko *ko, size_t bytes, bp_ko_otra *o) {
     bp_doc *doc = ko->doc;
-    if (bp_cota_pagina.formas <= 0 || bp_ko_solo_forma()) return false; /* ya va sin opacidad */
-    const bp_val *stm = bp_res_lookup(rc, doc, ko->arena, res, "XObject", nombre);
-    if (!stm || stm->type != BP_VAL_STREAM || !bp_val_is_name(bp_dict_get_resolved(doc, ko->arena, stm->u.stream.dict, "Subtype"), "Form") ||
-        (doc->oc_hay && !bp_oc_visible(doc, ko->arena, bp_dict_get(stm->u.stream.dict, "OC")))) return false;
-    if (!bp_ko_pisa(ko, stm, gs) || /* no tapa nada que quitar */
-        bp_grupo_knockout_sobra(doc, stm) || bp_ko_alfa_es_forma(doc, stm)) return false;
     bp_mg_libro.mal = true; /* gasta de lo suyo y deja lo demás como estaba */
     const size_t n = ko->acotado ? (size_t)(ko->suya[2] - ko->suya[0]) * (size_t)(ko->suya[3] - ko->suya[1]) : (size_t)ko->elem.w * (size_t)ko->elem.h;
-    if (!bp_grupos_cobrar_de(&bp_cupo.formas, n + stm->u.stream.data_len)) return false;
+    /* Distintas cadenas de un TJ escriben en la misma hoja, que se compone una sola vez. */
+    if (!bp_grupos_cobrar_de(&bp_cupo.formas, (ko->silueta ? 0 : n) + bytes) ||
+        (bp_cota_pagina.tramas && bp_cupo.formas > bp_cupo.tope)) return false;
     if (!ko->hoja) ko->hoja = (float *)calloc((size_t)ko->elem.w * (size_t)ko->elem.h * 4u, sizeof(float));
     if (!ko->hoja) {
         bp_pintura_dudosa();
@@ -890,8 +894,27 @@ static bool bp_ko_silueta_empezar(bp_ko *ko, bp_res_cache *rc, const bp_val *res
     bp_ko_cupos_poner(&ko->cupos);
     bp_hc.gastado = ko->cupos.herencias;
     bp_hc.px = ko->cupos.her_px;
-    bp_ko_solo = (bp_ko_sin){true, bp_t3_nivel, bp_smask_n, bp_patron_dentro()};
+    bp_ko_solo = (bp_ko_sin){true, bp_smask_n};
     return true;
+}
+
+/* El formulario de un Do solo necesita su silueta si tapa algo y puede llevar opacidad dentro. */
+static bool bp_ko_silueta_formulario(bp_ko *ko, bp_res_cache *rc, const bp_val *res, const char *nombre, const bp_gstate *gs, bp_ko_otra *o) {
+    bp_doc *doc = ko->doc;
+    if (bp_cota_pagina.formas <= 0 || bp_ko_solo_forma()) return false;
+    const bp_val *stm = bp_res_lookup(rc, doc, ko->arena, res, "XObject", nombre);
+    if (!stm || stm->type != BP_VAL_STREAM || !bp_val_is_name(bp_dict_get_resolved(doc, ko->arena, stm->u.stream.dict, "Subtype"), "Form") ||
+        (doc->oc_hay && !bp_oc_visible(doc, ko->arena, bp_dict_get(stm->u.stream.dict, "OC")))) return false;
+    if (!bp_ko_pisa(ko, stm, gs) || bp_grupo_knockout_sobra(doc, stm) || bp_ko_alfa_es_forma(doc, stm)) return false;
+    return bp_ko_silueta_empezar(ko, stm->u.stream.data_len, o);
+}
+
+/* Solo el mosaico o la cadena que el intérprete del knockout pinta directamente en su objeto. Dentro de un
+ * formulario, una celda o un glifo se repite el contenido de fuera, una sola vez, por toda su silueta. */
+static bool bp_ko_trama(const bp_surface *surf, const bp_func_cache *fc) {
+    const bp_ko *ko = bp_ko_actual;
+    return ko && surf == &ko->elem && fc == ko->fc && bp_cota_pagina.formas > 0 && !bp_ko_solo.en &&
+           (ko->pintado[0] < ko->pintado[2] || ko->partes) && bp_cupo.formas < bp_cupo.tope;
 }
 
 /* Lo gastado va a la cuenta de las formas, lo que de cada tope, del suyo, y todo queda como después de dibujar el objeto: una ventana no sabe si
@@ -955,9 +978,11 @@ static void bp_ko_relleno_trazo(bp_res_cache *rc, const bp_val *resources, const
                   ko->depth);
     bp_caja_ruta(path, g.ctm, ko->elem.w, ko->elem.h, caja);
     if (!bp_ko_fundir(ko, &g, ko->ca, caja, resources, BP_IM_SIN_MASCARA)) return;
+    ko->silueta = NULL;
     bp_trazo_color(ko->doc, ko->arena, rc, ko->fc, resources, &g, path, &base_ctm, &ko->elem, ko->num_threads, ko->depth);
     bp_caja_trazo(path, &g, ko->elem.w, ko->elem.h, caja);
     bp_ko_fundir(ko, &g, ko->CA, caja, resources, BP_IM_SIN_MASCARA);
+    ko->silueta = NULL;
 }
 
 /* Quita del píxel g de un grupo no aislado la contribución de su fondo (11.4.8); a es su alfa sin el fondo. */

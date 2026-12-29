@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* ISO 32000-1, 11.4.6, 11.6.4 y 11.6.7. Sobre el amarillo de la página, un knockout pinta rojo
+ * y luego azul en la mitad izquierda de cada celda. La opacidad deja pasar el amarillo, la falta
+ * de forma deja pasar el rojo. El grupo se usa aislado y sin aislar, con los mismos recursos. */
+#include "prueba.h"
+
+enum { L = 192 };
+static uint8_t ref[2][4 * L * L], px[4 * L * L];
+#define FORM "/Type /XObject /Subtype /Form /BBox [0 0 96 96] "
+#define MOSAICO "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 12 12] /XStep 12 /YStep 12 "
+#define TINTA "0 0 1 rg 0 0 6 12 re f"
+#define RELLENO "/Pattern cs /P scn 12 12 72 72 re f"
+#define RECURSOS "<< /Pattern << /P 9 0 R >> >>"
+
+typedef struct caso {
+    const char *objeto, *celda;
+    uint8_t dentro[3];
+} caso;
+static const caso casos[] = {
+    {RELLENO, "/A gs " TINTA, {191, 191, 64}},
+    {RELLENO, "/Cero gs " TINTA, {255, 255, 0}},
+    {RELLENO, "/Forma gs " TINTA, {191, 0, 64}},
+    {RELLENO, "/Suave gs " TINTA, {191, 191, 64}},
+    {RELLENO, "/G Do", {191, 191, 64}},
+    {"/Pattern CS /P SCN 16 w 12 48 m 84 48 l S", "/A gs " TINTA, {191, 191, 64}},
+    {"/Pattern cs /D scn 12 12 72 72 re f*", "/A gs " TINTA, {191, 191, 64}},
+    {"/F Do", "/A gs " TINTA, {191, 191, 64}},
+    {"/H Do", "/A gs " TINTA, {191, 191, 64}},
+    {"BT /T 1 Tf 12 42 Td [(aa) 0 (aaaa)] TJ ET", TINTA, {191, 191, 64}},
+    {"/Mitad gs " RELLENO, "/A gs " TINTA, {223, 223, 32}},
+    {"/MediaForma gs " RELLENO, "/A gs " TINTA, {223, 96, 32}},
+    {"/Pattern cs /P scn BT /L 54 Tf 23 29 Td (H) Tj ET", "/A gs " TINTA, {191, 191, 64}},
+    {"/Pattern CS /P SCN 16 w 12 44 72 26 re B", "/A gs " TINTA, {191, 191, 64}},
+    {"/Linea gs /Pattern CS /P SCN 16 w 12 44 72 26 re B*", "/A gs " TINTA, {223, 223, 32}},
+    {RELLENO " " RELLENO, "/A gs " TINTA, {191, 191, 64}}
+};
+
+static pdf hacer(const caso *c) {
+    pdf p = {0};
+    pdf_arbol(&p, 2, 3, 1);
+    for (int i = 0; i < 2; i++)
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 96] /Contents 5 0 R /Resources << /XObject << /K %d 0 R >> >> >>", 6 + i);
+    pdf_contenido(&p, "1 1 0 rg 0 0 96 96 re f /K Do");
+    texto t = {0};
+    poner(&t, "1 0 0 rg 0 0 96 96 re f %s", c->objeto);
+    for (int i = 0; i < 2; i++)
+        pdf_flujo(&p, t.b, t.n, FORM "/Group << /S /Transparency /K true /I %s >> /Resources 8 0 R", i ? "true" : "false");
+    free(t.b);
+    pdf_objeto(&p, "<< /Pattern << /P 9 0 R /D 10 0 R >> /XObject << /F 11 0 R /H 12 0 R >> /Font << /T 13 0 R /L << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> >> "
+                   "/ExtGState << /Mitad << /ca .5 >> /Linea << /CA .5 >> /MediaForma << /ca .5 /AIS true >> >> >>");
+    pdf_flujo(&p, c->celda, strlen(c->celda), MOSAICO "/Resources 15 0 R");
+    const char *d = "/Pattern cs /P scn 0 0 12 12 re f";
+    pdf_flujo(&p, d, strlen(d), MOSAICO "/Resources " RECURSOS);
+    pdf_flujo(&p, RELLENO, strlen(RELLENO), FORM "/Resources " RECURSOS);
+    pdf_flujo(&p, RELLENO, strlen(RELLENO), FORM "/Group << /S /Transparency >> /Resources " RECURSOS);
+    pdf_objeto(&p, "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 12 12] /FontMatrix [1 0 0 1 0 0] "
+                   "/CharProcs << /a 14 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [12] /Resources 15 0 R >>");
+    pdf_contenido(&p, "12 0 d0 /A gs " TINTA);
+    pdf_objeto(&p, "<< /ExtGState << /A << /ca .25 >> /Cero << /ca 0 >> /Forma << /ca .25 /AIS true >> "
+                   "/Suave << /SMask << /S /Luminosity /G 16 0 R >> >> >> /XObject << /G 17 0 R >> >>");
+    const char *luz = ".25 g 0 0 12 12 re f", *g = "/A gs " TINTA;
+    pdf_flujo(&p, luz, strlen(luz), FORM "/Group << /S /Transparency /I true /CS /DeviceGray >> /Resources << >>");
+    pdf_flujo(&p, g, strlen(g), FORM "/Group << /S /Transparency /I true >> /Resources << /ExtGState << /A << /ca .25 >> >> >>");
+    pdf_acabar(&p);
+    return p;
+}
+
+static void ventanas(bp_doc *d, int k, int i) {
+    enum { V = L / 2 };
+    for (int j = 0; j < 4; j++) {
+        const int x = j % 2, y = j / 2;
+        bp_render_opts o = {0};
+        o.num_threads = 2;
+        o.use_viewport = 1;
+        o.vx0 = x * .5;
+        o.vy0 = y * .5;
+        o.vx1 = o.vx0 + .5;
+        o.vy1 = o.vy0 + .5;
+        int peor = bp_render_page(d, i, V, V, &o, px) ? 255 : 0;
+        for (int f = 0; f < V; f++) {
+            const uint8_t *fila = ref[i] + 4 * (L * (y * V + f) + x * V);
+            for (int a = 0; a < 4 * V; a++) {
+                const int m = abs(fila[a] - px[4 * V * f + a]);
+                if (m > peor) peor = m;
+            }
+        }
+        COMPROBAR(peor <= 2, "caso %d, página %d, ventana %d a %d niveles", k, i + 1, j, peor);
+    }
+}
+
+int main(void) {
+    static const uint8_t rojo[3] = {255, 0, 0};
+    for (int k = 0; k < (int)(sizeof(casos) / sizeof(*casos)); k++) {
+        const caso *c = &casos[k];
+        pdf p = hacer(c);
+        bp_doc *d = pdf_abrir(&p);
+        for (int i = 0; i < 2; i++) {
+            dibujar(d, i, L, L, 1, ref[i]);
+            comprobar_punto(ref[i], L, 2 * k + i, 78, 96, c->dentro, 2);
+            comprobar_punto(ref[i], L, 2 * k + i, 90, 96, rojo, 1);
+            comprobar_punto(ref[i], L, 2 * k + i, 6, 96, rojo, 1);
+        }
+        bp_close(d);
+        d = pdf_abrir(&p);
+        for (int i = 1; i >= 0; i--) ventanas(d, k, i);
+        for (int h = 8; h >= 1; h /= 2) {
+            for (int i = 1; i >= 0; i--) {
+                dibujar(d, i, L, L, h, px);
+                COMPROBAR(!memcmp(px, ref[i], sizeof(px)), "caso %d, página %d, %d hilos", k, i + 1, h);
+            }
+        }
+        bp_close(d);
+        pdf_liberar(&p);
+    }
+    return resultado("knockout_mosaico");
+}

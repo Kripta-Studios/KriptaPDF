@@ -435,7 +435,7 @@ static bp_t3_fuente *bp_t3_fuente_de(bp_doc *doc, bp_arena *arena, const bp_rell
  * /Widths (tabla 112) y la anchura de d0/d1 si no hay /Widths; tx = (w0 * Tfs + Tc + Tw[código 32]) * Th.
  * El modo de texto no cuenta en una Type3 (9.3.6), pero con el 3, como hacen los demás lectores, el glifo no se pinta: es
  * el del texto que se pone encima de una página escaneada. */
-static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len,
+static void bp_t3_cadena(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len,
                        bp_surface *surf) {
     bp_val *font = (bp_val *)gs->t3_font;
     if (!font || !bytes || len == 0) return;
@@ -576,4 +576,21 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
         bp_mat adv = {1.0, 0.0, 0.0, 1.0, pen * (gs->h_scale / 100.0), 0.0};
         gs->tm = bp_mat_mul(adv, gs->tm);
     }
+}
+
+/* La caché Type 3 guarda las instrucciones del CharProc, no sus píxeles. La segunda ejecución usa
+ * la misma posición de partida y solo la primera deja avanzada la matriz de texto. */
+static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len, bp_surface *surf) {
+    const bp_mat inicio = gs->tm;
+    bp_t3_cadena(doc, gs, rel, bytes, len, surf);
+    if (!bp_ko_trama(surf, rel->fc)) return;
+    if (gs->fill_cs != BP_CS_PATTERN && gs->stroke_cs != BP_CS_PATTERN && bp_ko_recursos_opacos(doc, gs->t3_font)) return;
+    bp_ko *ko = bp_ko_actual;
+    bp_ko_otra otra;
+    if (!bp_ko_silueta_empezar(ko, len, &otra)) return;
+    const bp_mat fin = gs->tm;
+    gs->tm = inicio;
+    bp_t3_cadena(doc, gs, rel, bytes, len, &otra.surf);
+    gs->tm = fin;
+    bp_ko_silueta_acabar(ko, &otra);
 }
