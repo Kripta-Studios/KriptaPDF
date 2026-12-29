@@ -6396,12 +6396,45 @@ static void bp_caja_volcar(const bp_caja_tarea *t, int dy, const uint16_t *enter
     bp_caja_pintar(t, dy, peso, acc);
 }
 
+/* Los colores CMYK de imágenes ya convertidos, para todos los hilos y todas las imágenes: la conversión solo depende de las cuatro
+ * muestras. Una foto tiene pocas decenas de miles de colores, pero revueltos: con los 1 << CMYK_BITS_IMAGEN sitios de cada hilo falla una
+ * muestra de cada cuatro, sin orden, y cuestan más esos saltos mal predichos que la cuenta. Aquí falla una de cada setenta. Cada sitio
+ * lleva la muestra y su color en los mismos 8 bytes, que se leen y se escriben de una vez: dos hilos no pueden dejarlo a medias, y lo
+ * que se lee vale siempre. El color lleva el bit 24, y un sitio sin usar, no. */
+#define BP_TINTAS_BITS 16
+static uint64_t bp_tintas_vistas[1 << BP_TINTAS_BITS];
+static inline uint32_t bp_tinta(const uint8_t *p) {
+    uint32_t de, v;
+    memcpy(&de, p, 4);
+    /* los que solo cambian en los tres bits bajos de una tinta, en la misma línea de la caché */
+    uint64_t *sitio = &bp_tintas_vistas[((de & ~7u) * 2654435769u >> (32 - BP_TINTAS_BITS + 3)) << 3 | (de & 7u)];
+    const uint64_t e = __atomic_load_n(sitio, __ATOMIC_RELAXED);
+    v = (uint32_t)(e >> 32);
+    if (__builtin_expect((uint32_t)e != de || !v, 0)) {
+        v = kripta_cmyk8_convertir(p);
+        __atomic_store_n(sitio, (uint64_t)v << 32 | de, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+static void bp_tintas_fila(const uint8_t *p, int n, uint8_t *rgb) {
+    for (; n > 0; n--, p += 4, rgb += 3) {
+        const uint32_t v = bp_tinta(p);
+        const uint8_t color[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
+        if (n > 1) memcpy(rgb, color, 4); /* de una vez: el cuarto byte lo pisa la siguiente */
+        else memcpy(rgb, color, 3);
+    }
+}
+
 /* Las columnas [xa, xb) de la fila en gris o RGB: tal cual, o pasadas a RGB en rgb. */
 static const uint8_t *bp_caja_fila_rgb(const bp_caja_tarea *t, const uint8_t *fila, uint8_t *rgb, kripta_cmyk8_visto *cmyk) {
     const int m = t->xb - t->xa;
     if (t->info->cs_type == BP_CS_RGB) return fila + (size_t)t->xa * 3u;
     if (t->info->cs_type == BP_CS_GRAY) return fila + t->xa;
     if (t->info->cs_type == BP_CS_CMYK) {
+        if (!t->info->cal.tintas) {
+            bp_tintas_fila(fila + (size_t)t->xa * 4u, m, rgb);
+            return rgb;
+        }
         for (int x = 0; x < m; x++) {
             const uint32_t v = kripta_cmyk8_en(t->info->cal.tintas, cmyk, CMYK_BITS_IMAGEN, fila + (size_t)(t->xa + x) * 4u);
             rgb[3 * x] = (uint8_t)v;
