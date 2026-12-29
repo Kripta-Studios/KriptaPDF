@@ -1123,11 +1123,10 @@ static void vuelta_familia(texto *t, const familia *f, const char *trampa) {
 }
 
 /* Programas de esa familia pintados por el motor directo, con uno y con cuatro hilos, por F1 y punto a punto con el código
- * plano. Ventanas de c anchas (de todo) y estrechas dentro del conjunto, donde actúan las pruebas de interior. El motor
- * directo se compara bit a bit sin kp3_horizonte. Con él (vía 3) solo pueden cambiar los puntos que escapan entre KP3_DUDA
- * y KP3_DUDA_TOPE vueltas, sin trampa en el programa; la cuenta de cada punto se saca de la primera salida. */
+ * plano. Ventanas de c anchas (de todo) y estrechas dentro del conjunto, donde actúan las pruebas de interior. Todo se
+ * compara bit a bit. */
 static void prueba_familia(int n) {
-    long directos = 0, con_trampa = 0, malos = 0, dentro = 0, medias = 0;
+    long directos = 0, con_trampa = 0, malos = 0, dentro = 0;
     for (int j = 0; j < n; j++) {
         familia fa = familia_al_azar();
         int puras = moneda(70) ? entre(300, 1400) : entre(20, 300), con = moneda(35) ? entre(20, 200) : 0;
@@ -1173,9 +1172,8 @@ static void prueba_familia(int n) {
         cr.funcs[0] = &fr;
         for (int i = 0; i < LADO * LADO * 4; i++) esp[i] = 1.0f;
         for (int py = 0; ok && py < LADO; py++) punto_a_punto(&cr, py, LADO);
-        for (int via = vivos ? 2 : 0; ok && via < (vivos ? 3 : 4); via++) {
+        for (int via = vivos ? 2 : 0; ok && via < 3; via++) {
             for (int i = 0; i < LADO * LADO * 4; i++) pix[i] = 1.0f;
-            bool sin_duda = true;
             if (via != 2) {
                 kp3_plan *P = kp3_nuevo(&ctx);
                 if (!P) {
@@ -1185,21 +1183,12 @@ static void prueba_familia(int n) {
                 }
                 directos++;
                 con_trampa += P->trampa != NULL;
-                if (via < 2) P->duda = 0;
-                sin_duda = P->duda == 0;
                 kp3_pagina(P, via ? 4 : 1);
                 kp3_liberar(P);
             } else if (!render_sh1_rows_f1(&ctx, 0, LADO)) {
                 fallos_internos++;
             }
-            bool mal = sin_duda && memcmp(esp, pix, sizeof(pix));
-            for (int i = 0; !sin_duda && i < LADO * LADO; i++) {
-                if (!memcmp(esp + 4 * i, pix + 4 * i, 4 * sizeof(float))) continue;
-                const double cuenta = (double)esp[4 * i] * puras;
-                mal |= cuenta < KP3_DUDA - 0.5 || cuenta > KP3_DUDA_TOPE - 0.5 || cuenta > puras - 0.5;
-                medias++;
-            }
-            if (mal) {
+            if (memcmp(esp, pix, sizeof(pix))) {
                 if (verboso && malos < 3) printf("FALLO familia %d por la vía %d\n  %.400s\n", j, via, f.b);
                 malos++;
             }
@@ -1210,9 +1199,9 @@ static void prueba_familia(int n) {
         ps_prog_free(ref);
         free(f.b);
     }
-    printf("familia cuadrática: %ld planes (%ld con trampa), %ld puntos interiores, %ld medias, %ld imágenes distintas\n",
-           directos, con_trampa, dentro, medias, malos);
-    if (malos || !directos || !con_trampa || !dentro || !medias) fallos_internos++;
+    printf("familia cuadrática: %ld planes (%ld con trampa), %ld puntos interiores, %ld imágenes distintas\n",
+           directos, con_trampa, dentro, malos);
+    if (malos || !directos || !con_trampa || !dentro) fallos_internos++;
 }
 #endif
 

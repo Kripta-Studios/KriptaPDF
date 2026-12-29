@@ -5720,6 +5720,12 @@ typedef enum sh_cs_kind {
 } sh_cs_kind;
 #define SH_COMPS(cs) ((int)(cs) & 7) /* sus componentes */
 
+/* Una coordenada del sombreado que solo depende de una de la página (sh1_ejes): ((x·q / p + pos) - m)·inv, con x el centro del
+ * píxel y p / q la escala de la página. */
+typedef struct sh1_eje {
+    double p, q, pos, m, inv;
+} sh1_eje;
+
 typedef struct sh_type1_ctx {
     bp_surface *surf;
     const uint8_t *clip_mask;
@@ -5730,6 +5736,9 @@ typedef struct sh_type1_ctx {
     double tol_u, tol_v, det;
     int x0, y0, ancho; /* en una ventana: dónde empieza en la página, y el ancho de ésta. inv y directa son las de la página */
     double du[4], dv[4]; /* de un píxel a los tres que le siguen */
+    bool ejes, girado;   /* u y v salen de eje: u, de la columna, y v, de la fila; o al revés, si está girado */
+    sh1_eje eje[2];
+    double *columnas;    /* sh1_columnas: la que cambia con la columna, desde la x0 & ~3 de la página; NULL, se calcula cada vez */
     bp_mat sh_mat;
     bool has_bbox;
     double bbox[4];
@@ -5882,9 +5891,39 @@ static inline void sh1_origen4(const sh_type1_ctx *ctx, sh1_duda *d, int px, int
     memcpy(uv, t, sizeof(t));
 }
 
-/* Una fila de la superficie, en la página: su centro y sus tramos de duda. */
+/* Una pareja (u, v). SH1_FIJAR: ya redondeada, el compilador no puede reordenar ni fundir lo que sigue (cada compilador tiene
+ * activa una de las dos barreras). */
+typedef double sh1_par __attribute__((vector_size(16)));
+#define SH1_FIJAR(p) do { BP_FIJARF(p); BP_PRODUCTO_SUELTO(p); } while (0)
+
+/* La coordenada e en los centros c. El divisor se lee cada vez: si no, clang en x86-64 ve que dos grupos dividen por lo mismo, y multiplica
+ * por su inverso, que no da los mismos bits. */
+static inline __attribute__((always_inline)) sh1_par sh1_en_eje(const sh1_eje *e, sh1_par c) {
+    const double escala = *(const volatile double *)&e->p;
+    sh1_par p = {escala, escala};
+    SH1_FIJAR(p);
+    c *= (sh1_par){e->q, e->q};
+    SH1_FIJAR(c);
+    c /= p;
+    SH1_FIJAR(c);
+    c += (sh1_par){e->pos, e->pos};
+    SH1_FIJAR(c);
+    c -= (sh1_par){e->m, e->m};
+    SH1_FIJAR(c);
+    c *= (sh1_par){e->inv, e->inv};
+    SH1_FIJAR(c);
+    return c;
+}
+
+/* En los cuatro centros desde c. */
+static __attribute__((noinline)) void sh1_en_eje4(const sh1_eje *e, double c, double t[4]) {
+    const sh1_par p = sh1_en_eje(e, (sh1_par){c, c + 1.0}), q = sh1_en_eje(e, (sh1_par){c + 2.0, c + 3.0});
+    t[0] = p[0], t[1] = p[1], t[2] = q[0], t[3] = q[1];
+}
+
+/* Una fila de la superficie, en la página: su centro, sus tramos de duda y, por ejes, la coordenada que no cambia en ella. */
 typedef struct sh1_fila {
-    double y;
+    double y, fija;
     sh1_duda duda;
 } sh1_fila;
 
@@ -5892,19 +5931,23 @@ static inline sh1_fila sh1_fila_de(const sh_type1_ctx *ctx, int py) {
     const double y = (double)(py + ctx->y0) + 0.5;
     double u, v;
     bp_mat_apply(ctx->inv, 0.0, y, &u, &v);
-    return (sh1_fila){y, sh1_duda_fila(ctx, u, v)};
+    return (sh1_fila){y, ctx->ejes ? sh1_en_eje(&ctx->eje[!ctx->girado], (sh1_par){y, y})[0] : 0.0, sh1_duda_fila(ctx, u, v)};
 }
-
-/* Una pareja (u, v). SH1_FIJAR: ya redondeada, el compilador no puede reordenar ni fundir lo que sigue (cada compilador tiene
- * activa una de las dos barreras). */
-typedef double sh1_par __attribute__((vector_size(16)));
-#define SH1_FIJAR(p) do { BP_FIJARF(p); BP_PRODUCTO_SUELTO(p); } while (0)
 
 /* Los puntos de los píxeles x a x + 3 de la página, con x múltiplo de 4. Cada redondeo está escrito, para que todos los caminos
  * entreguen los mismos bits; clang en arm64 funde la segunda suma. */
 static inline __attribute__((always_inline)) void sh1_grupo(const sh_type1_ctx *ctx, const sh1_fila *f, int x, double uv[2][4]) {
     const bp_mat *i = &ctx->inv;
     const double c = (double)x + 0.5, y = f->y;
+    if (ctx->ejes) {
+        double t[4];
+        if (ctx->columnas) memcpy(t, ctx->columnas + (x - (ctx->x0 & ~3)), sizeof(t));
+        else sh1_en_eje4(&ctx->eje[ctx->girado], c, t);
+        double *var = uv[ctx->girado], *fija = uv[!ctx->girado];
+        for (int l = 0; l < 4; l++) var[l] = t[l];
+        for (int l = 0; l < 4; l++) fija[l] = f->fija;
+        return;
+    }
     sh1_par p = (sh1_par){i->a, i->b} * (sh1_par){c, c};
     SH1_FIJAR(p);
     if (BP_CLANG_A64) {
@@ -5971,6 +6014,55 @@ static inline __attribute__((always_inline)) bool sh1_dentro4(const sh_type1_ctx
     return fuera == 0;
 }
 
+/* |v| como fracción p / q, con el signo en p: la escala de la página suele serlo (1008 / 1000) y en doble no cabe. La de términos
+ * más pequeños a menos de cuatro ulp; false si pide un denominador de más de 2^20. */
+static bool sh1_fraccion(double v, sh1_eje *e) {
+    const double x = fabs(v);
+    if (!(x > 0.0 && x < 0x1p20)) return false;
+    double r = x, p0 = 1.0, q0 = 0.0, p = floor(x), q = 1.0;
+    while (fabs(p / q - x) > 4.0 * DBL_EPSILON * x) {
+        r = 1.0 / (r - floor(r));
+        const double k = floor(r), p1 = k * p + p0, q1 = k * q + q0;
+        if (!(q1 <= 0x1p20)) return false;
+        p0 = p, q0 = q;
+        p = p1, q = q1;
+    }
+    e->p = copysign(p, v);
+    e->q = q;
+    return true;
+}
+
+/* La coordenada que se estira por escala y va a pos, los dos de la página; y m_escala y m, de la matriz del sombreado. */
+static bool sh1_eje_de(sh1_eje *e, double escala, double pos, double m_escala, double m) {
+    if (!sh1_fraccion(escala, e)) return false;
+    volatile double t = pos * e->q;
+    t = t / e->p;
+    e->pos = -t;
+    e->m = m;
+    t = 1.0 / m_escala;
+    e->inv = t;
+    /* pos - m se redondea en su última cifra: con dos desplazamientos enormes que se anulan, el punto se iría a otro píxel y no
+     * casaría con sh1_duda_fila. Hasta aquí, ese redondeo no llega a 2^-11 píxeles; más allá, la cuenta con las dos matrices juntas. */
+    return isfinite(e->inv) && (fabs(e->pos) + fabs(m)) * fabs(escala) < 0x1p40;
+}
+
+/* Si las dos matrices solo estiran, o la del sombreado además cambia los ejes, cada coordenada se calcula por su lado: el centro
+ * del píxel se lleva a la página y de ahí al sombreado. Si no, con la inversa de las dos juntas. */
+static bool sh1_ejes(sh_type1_ctx *ctx, bp_mat pag) {
+    const bp_mat m = ctx->sh_mat;
+    ctx->girado = m.a == 0.0 && m.d == 0.0;
+    if (pag.b != 0.0 || pag.c != 0.0 || !(ctx->girado || (m.b == 0.0 && m.c == 0.0))) return false;
+    if (ctx->girado) return sh1_eje_de(&ctx->eje[0], pag.d, pag.f, m.b, m.f) && sh1_eje_de(&ctx->eje[1], pag.a, pag.e, m.c, m.e);
+    return sh1_eje_de(&ctx->eje[0], pag.a, pag.e, m.a, m.e) && sh1_eje_de(&ctx->eje[1], pag.d, pag.f, m.d, m.f);
+}
+
+/* Prepara la coordenada de cada columna, que es la misma en todas las filas. Hay que liberar ctx->columnas. */
+static void sh1_columnas(sh_type1_ctx *ctx) {
+    const int x0 = ctx->x0 & ~3, n = ((ctx->x0 + ctx->surf->w - 1) | 3) - x0 + 1;
+    if (!ctx->ejes || !(ctx->columnas = (double *)malloc((size_t)n * sizeof(double)))) return;
+    for (int i = 0; i < n; i += 4) sh1_en_eje4(&ctx->eje[ctx->girado], (double)(x0 + i) + 0.5, ctx->columnas + i);
+}
+
 static void sh1_pasos(sh_type1_ctx *ctx) {
     for (int l = 0; l < 4; l++) {
         ctx->du[l] = l * ctx->inv.a;
@@ -5992,6 +6084,14 @@ static bool sh1_geometria(sh_type1_ctx *ctx, bp_mat ctm) {
     ctx->tol_v = sx * fabs(ctx->inv.b) + sy * fabs(ctx->inv.d);
     ctx->det = sh1_dif_productos(m.a, m.d, m.b, m.c);
     sh1_pasos(ctx);
+    ctx->ejes = sh1_ejes(ctx, ctm);
+    if (!ctx->ejes) {
+        ctx->girado = false;
+        return true;
+    }
+    /* Por ejes se redondean además los dos desplazamientos por separado, aunque juntos se anulen. */
+    ctx->tol_u += 8.0 * DBL_EPSILON * (fabs(ctx->eje[0].pos) + fabs(ctx->eje[0].m)) * fabs(ctx->eje[0].inv);
+    ctx->tol_v += 8.0 * DBL_EPSILON * (fabs(ctx->eje[1].pos) + fabs(ctx->eje[1].m)) * fabs(ctx->eje[1].inv);
     return true;
 }
 
@@ -6277,6 +6377,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     int nt = (num_threads > 0) ? num_threads : 1;
     if (nt > surf->h) nt = surf->h;
     if (nt > 64) nt = 64;
+    sh1_columnas(&ctx);
 
     bool hecho = false;
 #if defined(KRIPTA_E1)
@@ -6295,7 +6396,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         bp_ps_prog *corto = fn->u.t4.prog;
         fn->u.t4.prog = e1_ps_compile_bytes(corto->f1_texto, corto->f1_texto_n, fn, 0);
         ps_prog_free(corto);
-        if (!fn->u.t4.prog) { bp_func_free(fn); return -1; }
+        if (!fn->u.t4.prog) { bp_func_free(fn); free(ctx.columnas); return -1; }
         ctx.f1 = f1_sh1_usable(&ctx);
         ctx.e1 = e1_sh1_usable(&ctx);
     }
@@ -6328,5 +6429,6 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     for (int i = 0; i < ctx.n_funcs; i++) {
         bp_func_free(ctx.funcs[i]);
     }
+    free(ctx.columnas);
     return 0;
 }
