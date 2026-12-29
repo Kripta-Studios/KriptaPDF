@@ -437,12 +437,16 @@ static void bp_pz_mixta_media(bp_pz_mixta *m, const bp_pz_pieza *p) {
     }
 }
 
+static inline void bp_pz_pieza_cambio(bp_pz_pieza *p) {
+    for (int k = 0; k < 3; k++) p->cambio[k] = (double)p->pm[k] - (double)p->pm_fuera[k];
+    p->cambio[3] = (double)p->a - (double)p->a_fuera;
+}
+
 /* Lo que se ve en la pieza p y justo fuera, por sus figuras. */
 static void bp_pz_pieza_color(bp_pz_pieza *p, const bp_pat_node *node, const int de[2]) {
     bp_pz_color(node, de[0], p->pm, &p->a, &p->hijo, &p->rama);
     bp_pz_color(node, de[1], p->pm_fuera, &p->a_fuera, &p->hijo_fuera, &p->rama_fuera);
-    for (int k = 0; k < 3; k++) p->cambio[k] = (double)p->pm[k] - (double)p->pm_fuera[k];
-    p->cambio[3] = (double)p->a - (double)p->a_fuera;
+    bp_pz_pieza_cambio(p);
 }
 
 /* Añade la pieza q, en la que se ve dueno y justo fuera, fuera. */

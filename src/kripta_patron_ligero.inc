@@ -102,6 +102,7 @@ static bp_pat_node *bp_pa_aligerar(const bp_pat_node *node, double tope) {
     o->pa_piezas = NULL;
     o->pa_hijos = NULL;
     o->n_pa_hijos = 0;
+    o->pv_queda = NULL;
     bp_pa_preparar(o, arena);
     return o->pa_ok ? o : NULL;
 }

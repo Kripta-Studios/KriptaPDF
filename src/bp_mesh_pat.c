@@ -3233,6 +3233,8 @@ typedef struct bp_pat_op {
     double hw;                 /* Half line width for strokes */
     float rgb[3];
     const bp_pat_node *child;
+    bool con_vista;            /* vista: la media de lo que se ve de child en esta figura, si no es la suya (kripta_patron_vista.inc) */
+    float vista[4];
     bp_pt *pts;
     int n_pts;
     bp_pat_subpath *subs;
@@ -3271,6 +3273,9 @@ struct bp_pat_node {
     double pisadas; /* celdas en las que cae un punto, de media: las suyas por las del hijo que más tenga */
     double peso;    /* figuras y lados de la celda y de los hijos que puede visitar una muestra */
     int visitas;    /* incluye el propio nodo */
+    bool vario;     /* no se ve igual en toda la celda */
+    bool hijos_varios; /* algún hijo suyo es vario */
+    int *pv_queda;  /* trabajo que le queda al relleno para kripta_patron_vista.inc, o NULL */
     const struct bp_pat_rej *rej; /* qué figuras hay cerca de un punto (kripta_patron_rejilla.inc), o NULL */
     double cutoff_pstep;
     bp_mat matrix;
@@ -3310,6 +3315,7 @@ typedef struct bp_pat_cache {
     int len;
     int cap;
     struct bp_pz_moldes *moldes;
+    int *pv_queda;
     int formularios;  /* formularios leídos dentro de las celdas */
     bool rechazado;   /* alguna celda pinta algo que el árbol no representa: el patrón va por kripta_patron_mosaico.inc */
     bool falta;       /* faltó memoria al leer alguna: si se rechaza, puede ser por eso, y no se recuerda */
@@ -4104,8 +4110,31 @@ static inline void bp_pat_celdas(double v, double a0, double a1, double inv_paso
 
 #include "kripta_patron_rejilla.inc"
 
-/* Lo que pinta en (u, v) una celda, bajo lo ya acumulado en acc (premultiplicado); true si ya tapa lo de debajo. */
-static bool bp_pat_eval_celda(const bp_pat_node *node, double u, double v, float acc[4]) {
+/* Lo que se ve de los hijos en su sitio (kripta_patron_vista.inc). */
+#define BP_PV_LADO 1024.0          /* píxeles de lado con los que se mira la celda para integrar sus hijos */
+#define BP_PV_CELDAS 1000.0        /* celdas del hijo que puede tocar un trozo; con más, ya se reparten por igual */
+#define BP_PV_MUESTRAS 8192        /* si no se puede integrar */
+#define BP_PV_PASO (1.0 / 90.0)    /* lo que hay de una a otra, en celdas: un hijo mucho menor vale su media */
+#define BP_PV_MUESTRAS_MIN 256
+#define BP_PV_NODO 32768           /* trabajo por celda: celdas, cortes, hojas y nodos de cada muestra */
+#define BP_PV_ARBOL (8 * BP_PV_NODO) /* y por relleno */
+
+static void bp_pat_eval_sample(const bp_pat_node *root, double ox, double oy, double ux, double uy, double vx, double vy,
+                               double root_pstep, float *out_pm_rgb, float *out_a);
+static void bp_pa_dar_media(bp_pat_node *node);
+static bool bp_pv_vario(const bp_pat_node *node);
+
+/* El punto i de [0, 1) x [0, 1): la sucesión de razón áurea en dos dimensiones, que los reparte por igual sin ir al paso de
+ * ninguna red. */
+static inline void bp_pv_punto(int i, double *a, double *b) {
+    const double x = 0.5 + 0.7548776662466927 * i, y = 0.5 + 0.5698402909980532 * i;
+    *a = x - floor(x);
+    *b = y - floor(y);
+}
+
+/* Lo que pinta en (u, v) una celda, bajo lo ya acumulado en acc (premultiplicado); true si ya tapa lo de debajo. De un hijo,
+ * su media o, con vistas, lo que se ve de él en ese punto, que se suma en la de su figura (y uno más en su quinto número). */
+static bool bp_pat_eval_celda(const bp_pat_node *node, double u, double v, double (*vistas)[5], float acc[4]) {
     float acc_r = acc[0], acc_g = acc[1], acc_b = acc[2], acc_a = acc[3];
     bp_pat_rec rec;
     bp_pat_rec_desde(&rec, node, node->n_ops - 1, u, v, u, v);
@@ -4115,6 +4144,22 @@ static bool bp_pat_eval_celda(const bp_pat_node *node, double u, double v, float
         float rem = 1.0f - acc_a;
         if (op->kind == BP_PAT_OP_RECT_PAT || op->kind == BP_PAT_OP_POLY_PAT) {
             const bp_pat_node *ch = op->child;
+            if (vistas && ch->vario && ch->has_inv) {
+                const bp_mat im = ch->inv_matrix;
+                const double dx = BP_PV_PASO * node->xstep, dy = BP_PV_PASO * node->ystep;
+                const double paso = 0.5 * (dx * hypot(im.a, im.b) + dy * hypot(im.c, im.d));
+                float c[4];
+                bp_pat_eval_sample(ch, im.a * u + im.c * v + im.e, im.b * u + im.d * v + im.f, im.a * dx, im.b * dx, im.c * dy,
+                                   im.d * dy, paso, c, &c[3]);
+                for (int k = 0; k < 4; k++) vistas[i][k] += c[k];
+                vistas[i][4] += 1.0;
+                acc_r += rem * c[0];
+                acc_g += rem * c[1];
+                acc_b += rem * c[2];
+                acc_a += rem * c[3];
+                if (acc_a >= 0.99999f) { acc_a = 1.0f; break; }
+                continue;
+            }
             float ca = ch->mean_a;
             acc_r += rem * ch->mean_rgb[0] * ca;
             acc_g += rem * ch->mean_rgb[1] * ca;
@@ -4136,11 +4181,11 @@ static bool bp_pat_eval_celda(const bp_pat_node *node, double u, double v, float
     return acc_a >= 1.0f;
 }
 
-static void bp_pat_eval_point_in_cell(const bp_pat_node *node, double u, double v,
+static void bp_pat_eval_point_in_cell(const bp_pat_node *node, double u, double v, double (*vistas)[5],
                                       float *out_pm_rgb, float *out_a) {
     float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (node->ops_within_cell) {
-        (void)bp_pat_eval_celda(node, u, v, acc);
+        (void)bp_pat_eval_celda(node, u, v, vistas, acc);
     } else {
         int kx0, kx1, ky0, ky1;
         bp_pat_celdas(u, node->tx0, node->tx1, node->inv_xstep, &kx0, &kx1);
@@ -4148,7 +4193,7 @@ static void bp_pat_eval_point_in_cell(const bp_pat_node *node, double u, double 
         bool tapa = false;
         for (int ky = ky1; ky >= ky0 && !tapa; ky--) {
             for (int kx = kx1; kx >= kx0 && !tapa; kx--) {
-                tapa = bp_pat_eval_celda(node, u - (double)kx * node->xstep, v - (double)ky * node->ystep, acc);
+                tapa = bp_pat_eval_celda(node, u - (double)kx * node->xstep, v - (double)ky * node->ystep, vistas, acc);
             }
         }
     }
@@ -4174,6 +4219,39 @@ static int bp_dedup_coords(double *arr, int n, double eps) {
     return out;
 }
 
+/* La media de una celda con hijos que no se ven igual en todas partes, mirándolos en cada punto, y la de lo que se ve de
+ * cada uno en su figura. false si ya no queda trabajo o no hay memoria. */
+static bool bp_pat_media_puntos(bp_pat_node *node) {
+    const int queda = node->pv_queda ? *node->pv_queda : BP_PV_NODO;
+    const int n = queda / node->visitas < BP_PV_MUESTRAS ? queda / node->visitas : BP_PV_MUESTRAS;
+    if (n < BP_PV_MUESTRAS_MIN) return false;
+    double (*vistas)[5] = (double (*)[5])calloc((size_t)node->n_ops, sizeof(*vistas));
+    if (!vistas) return false;
+    if (node->pv_queda) *node->pv_queda -= n * node->visitas;
+    double suma[4] = {0.0, 0.0, 0.0, 0.0};
+    for (int i = 0; i < n; i++) {
+        double x, y;
+        float c[4];
+        bp_pv_punto(i, &x, &y);
+        x = node->bx0 + x * node->xstep;
+        y = node->by0 + y * node->ystep;
+        if (node->ops_within_cell && (x > node->bx1 || y > node->by1)) continue;
+        bp_pat_eval_point_in_cell(node, x, y, vistas, c, &c[3]);
+        for (int k = 0; k < 4; k++) suma[k] += c[k];
+    }
+    const float a = bp_clampf((float)(suma[3] / n), 0.0f, 1.0f);
+    node->mean_a = a;
+    for (int k = 0; k < 3; k++) node->mean_rgb[k] = a > 1e-6f ? bp_clampf((float)(suma[k] / n) / a, 0.0f, 1.0f) : 0.0f;
+    node->has_transparency = a < 0.9999f;
+    for (int i = 0; i < node->n_ops; i++) {
+        bp_pat_op *op = &node->ops[i];
+        op->con_vista = vistas[i][4] >= 16.0; /* con menos, la del hijo no es peor */
+        for (int k = 0; k < 4 && op->con_vista; k++) op->vista[k] = (float)(vistas[i][k] / vistas[i][4]);
+    }
+    free(vistas);
+    return true;
+}
+
 static void bp_pat_compute_mean(bp_pat_node *node) {
     const double cx0 = node->bx0;
     const double cy0 = node->by0;
@@ -4187,6 +4265,14 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
         node->mean_a = 0.0f;
         node->has_transparency = true;
         return;
+    }
+
+    if (node->hijos_varios) {
+        if (node->pa_ok) {
+            bp_pa_dar_media(node);
+            return;
+        }
+        if (bp_pat_media_puntos(node)) return;
     }
 
     bool used_exact = false;
@@ -4226,7 +4312,7 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
                         double mx = 0.5 * (xs[i] + xs[i + 1]);
                         double area = dx * dy;
                         float pm[3], a;
-                        bp_pat_eval_point_in_cell(node, mx, my, pm, &a);
+                        bp_pat_eval_point_in_cell(node, mx, my, NULL, pm, &a);
                         sum_r += area * (double)pm[0];
                         sum_g += area * (double)pm[1];
                         sum_b += area * (double)pm[2];
@@ -4259,7 +4345,7 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
                 double mx = cx0 + ((double)i + 0.5) * (node->xstep / (double)N);
                 if (mx > node->bx1) continue;
                 float pm[3], a;
-                bp_pat_eval_point_in_cell(node, mx, my, pm, &a);
+                bp_pat_eval_point_in_cell(node, mx, my, NULL, pm, &a);
                 sum_r += (double)pm[0];
                 sum_g += (double)pm[1];
                 sum_b += (double)pm[2];
@@ -4281,7 +4367,6 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
 /* Partición de la celda para la media exacta por área (kripta_patron_media_area.inc). */
 static struct bp_pz_moldes *bp_pz_moldes_nuevos(bp_arena *arena);
 static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena);
-static void bp_pa_dar_media(bp_pat_node *node);
 
 /* Lectura de una celda: el nodo que se llena y lo que comparten sus formularios. */
 typedef struct bp_pat_lector {
@@ -4852,6 +4937,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         const bp_pat_node *h = node->ops[i].child;
         if (!h) continue;
         node->pisadas = fmax(node->pisadas, h->pisadas);
+        node->hijos_varios = node->hijos_varios || (h->vario && h->has_inv);
         if (h->has_transparency) {
             debajo += h->peso;
             visitas += h->visitas;
@@ -4877,7 +4963,13 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
 
     if (!cache->moldes) cache->moldes = bp_pz_moldes_nuevos(arena);
     node->pa_moldes = cache->moldes;
+    if (!cache->pv_queda && node->hijos_varios) {
+        cache->pv_queda = (int *)bp_arena_alloc(arena, sizeof(int));
+        if (cache->pv_queda) *cache->pv_queda = BP_PV_ARBOL;
+    }
+    node->pv_queda = cache->pv_queda;
     bp_pa_preparar(node, arena);
+    node->vario = bp_pv_vario(node);
     if (node->pa_piezas) bp_pa_dar_media(node);
     else if (depth > 0) bp_pat_compute_mean(node);
     else node->sin_media = true; /* cuesta diez mil muestras, y puede que no se pinte con él */
@@ -4951,8 +5043,14 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                                            double pstep,
                                            double hx, double hy,
                                            float *out_pm_rgb, float *out_a) {
+    const float *vista = NULL; /* la media de p en la figura por la que se ha llegado, si no es la suya */
     for (int depth = 0; depth < 128; depth++) {
         if (pstep >= p->cutoff_pstep) {
+            if (vista) {
+                memcpy(out_pm_rgb, vista, 3 * sizeof(float));
+                *out_a = vista[3];
+                return true;
+            }
             float ca = p->mean_a;
             out_pm_rgb[0] = p->mean_rgb[0] * ca;
             out_pm_rgb[1] = p->mean_rgb[1] * ca;
@@ -5007,6 +5105,7 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                         double nhy = fabs(im.b) * hx + fabs(im.d) * hy;
                         hx = nhx; hy = nhy;
                         p = ch;
+                        vista = op->con_vista ? op->vista : NULL;
                         descended = true;
                         break;
                     }
@@ -5052,14 +5151,22 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
     int kx = INT_MAX, ky = 0; /* celda en la que se va, si se pisan; INT_MAX, por empezar */
 
     float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f, acc_a = 0.0f;
+    const float *vista = NULL; /* la media de p en la figura por la que se ha llegado, si no es la suya */
 
     for (;;) {
         if (op_idx == p->n_ops - 1 && pstep >= p->cutoff_pstep) {
             float rem = 1.0f - acc_a;
             float ca = p->mean_a;
-            acc_r += rem * p->mean_rgb[0] * ca;
-            acc_g += rem * p->mean_rgb[1] * ca;
-            acc_b += rem * p->mean_rgb[2] * ca;
+            if (vista) {
+                acc_r += rem * vista[0];
+                acc_g += rem * vista[1];
+                acc_b += rem * vista[2];
+                ca = vista[3];
+            } else {
+                acc_r += rem * p->mean_rgb[0] * ca;
+                acc_g += rem * p->mean_rgb[1] * ca;
+                acc_b += rem * p->mean_rgb[2] * ca;
+            }
             acc_a += rem * ca;
             if (acc_a >= 0.99999f || sp == 0) break;
             sp--;
@@ -5116,6 +5223,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                             double nvx = im.a * lvx + im.c * lvy;
                             double nvy = im.b * lvx + im.d * lvy;
                             p = ch;
+                            vista = op->con_vista ? op->vista : NULL;
                             u = nu; v = nv;
                             lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
                             pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
@@ -5147,6 +5255,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                             double nvx = im.a * lvx + im.c * lvy;
                             double nvy = im.b * lvx + im.d * lvy;
                             p = ch;
+                            vista = op->con_vista ? op->vista : NULL;
                             u = nu; v = nv;
                             lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
                             pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
@@ -5212,6 +5321,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                     double nvx = im.a * lvx + im.c * lvy;
                     double nvy = im.b * lvx + im.d * lvy;
                     p = ch;
+                    vista = op->con_vista ? op->vista : NULL;
                     u = nu; v = nv;
                     lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
                     pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
@@ -5526,6 +5636,10 @@ static bool bp_pat_vale(const bp_pat_job *j, bp_pat_node *root) {
         memcpy(n->mean_rgb, root->mean_rgb, sizeof(n->mean_rgb));
         n->mean_a = root->mean_a;
         n->has_transparency = root->has_transparency;
+        for (int i = 0; i < n->n_ops && n->n_ops == root->n_ops; i++) {
+            n->ops[i].con_vista = root->ops[i].con_vista;
+            memcpy(n->ops[i].vista, root->ops[i].vista, sizeof(n->ops[i].vista));
+        }
         n->sin_media = false;
     }
     return true;

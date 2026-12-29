@@ -208,7 +208,7 @@ static void BP_PA_N(nodo)(const bp_pa_est *e, const BP_PA_N(pol) *q, bp_pa_acum 
     const double celdas = (fi1 - fi0 + 1.0) * (fj1 - fj0 + 1.0);
     const bool caben = celdas <= (double)(BP_PA_N_TOPE - ac->trabajo);
     if (e->menuda || e->prof >= BP_PA_PROF || q->n > BP_PA_N_VERT - 4 || !caben) {
-        if (!caben) ac->dudoso = true;
+        if (!caben || e->prof >= BP_PA_PROF) ac->dudoso = true;
         bp_pa_sumar(ac, p->pa_media, p->pa_media[3], fabs(BP_PA_N(area)(q)) * jac);
         return;
     }

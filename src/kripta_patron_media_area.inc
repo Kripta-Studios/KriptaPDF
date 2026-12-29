@@ -104,6 +104,19 @@ struct bp_pa_rejilla {
 /* Lo que no son rectángulos. */
 #include "kripta_patron_piezas.inc"
 
+/* Los hijos de una celda, integrados donde se ven (kripta_patron_vista.inc). suma: de cada figura, la integral de lo que se
+ * ve de su hijo y el área en la que se ve. */
+typedef struct bp_pv_obra {
+    const bp_pat_node *node;
+    double (*suma)[5];
+    int queda;
+} bp_pv_obra;
+static void bp_pv_hoja(bp_pv_obra *V, int d, double x0, double y0, double x1, double y1, float c[4]);
+static void bp_pv_mixtas(bp_pv_obra *V, bp_pz_mixta *m, int nm, bp_pz_pieza *p, const double *v, const int *fondos,
+                         const int (*de)[2]);
+static int bp_pv_queda(const bp_pat_node *node);
+static void bp_pv_acabar(bp_pv_obra *V);
+
 typedef struct bp_pa_arbol {
     const double *xs, *ys;
     const short *dueno; /* figura que se ve en cada rectángulo elemental, o -1 */
@@ -113,6 +126,7 @@ typedef struct bp_pa_arbol {
     short *hoja;        /* por rectángulo elemental, su hoja */
     int n;
     const bp_pz_mixta *mixtas; /* dueno, desde node->n_ops, es una de estas */
+    bp_pv_obra *vistas; /* si algún hijo no se ve igual en todas partes; si no, NULL */
 } bp_pa_arbol;
 
 /* La integral de una celda por los lados de la pieza. */
@@ -132,7 +146,7 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
     struct bp_pa_kd *nd = &A->kd[k];
     memset(nd, 0, sizeof(*nd));
     double suma[4] = {0.0, 0.0, 0.0, 0.0};
-    for (int j = j0; j < j1; j++) {
+    for (int j = j0; j < j1 && (uno || !A->vistas); j++) {
         for (int i = i0; i < i1; i++) {
             const int d = du[j * ex + i];
             if (d < 0) continue;
@@ -159,6 +173,12 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
         } else if (d0 >= 0 && A->node->ops[d0].child) {
             nd->hijo = A->node->ops[d0].child;
             while (A->node->pa_hijos[nd->rama] != nd->hijo) nd->rama++;
+            if (nd->hijo->vario) {
+                float c[4];
+                bp_pv_hoja(A->vistas, d0, A->xs[i0], A->ys[j0], A->xs[i1], A->ys[j1], c);
+                memcpy(nd->pm, c, sizeof(nd->pm));
+                nd->a = c[3];
+            }
         }
         nd->nodos = 1;
         for (int j = j0; j < j1; j++) {
@@ -197,6 +217,14 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
     const int alto = mejor_eje ? bp_pa_kd_hacer(A, i0, i1, mejor, j1, prof + 1)
                                : bp_pa_kd_hacer(A, mejor, i1, j0, j1, prof + 1);
     if (alto < 0) return -1;
+    if (A->vistas) { /* la suma de sus mitades */
+        const double *cs = mejor_eje ? A->ys : A->xs;
+        const int c0 = mejor_eje ? j0 : i0, c1 = mejor_eje ? j1 : i1;
+        const double f = (cs[mejor] - cs[c0]) / (cs[c1] - cs[c0]);
+        const struct bp_pa_kd *b = &A->kd[bajo], *a = &A->kd[alto];
+        for (int c = 0; c < 3; c++) A->kd[k].pm[c] = (float)(f * b->pm[c] + (1.0 - f) * a->pm[c]);
+        A->kd[k].a = (float)(f * b->a + (1.0 - f) * a->a);
+    }
     A->kd[k].bajo = bajo;
     A->kd[k].alto = alto;
     A->kd[k].nodos = 1 + A->kd[bajo].nodos + A->kd[alto].nodos;
@@ -273,7 +301,13 @@ static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena) {
     int nx, ny;
     const bp_pz_molde *M = node->all_rects ? NULL : bp_pz_molde_de(node);
     struct bp_pz_celda *z = NULL;
+    bp_pv_obra V = {node, NULL, 0};
     if (!xs || !ys) goto fin;
+    if (node->hijos_varios) {
+        V.queda = bp_pv_queda(node);
+        V.suma = (double (*)[5])calloc((size_t)n, sizeof(*V.suma));
+        if (!V.suma) goto fin;
+    }
     if (M) {
         const struct bp_pa_rejilla *o = M->node->pa_rejilla;
         nx = o->ex + 1;
@@ -313,6 +347,13 @@ cortada:;
     if (M) memcpy(dueno, M->dueno, (size_t)(ex * ey) * sizeof(short));
     else if (!node->all_rects && !bp_pa_mezclas(&B, &L, xs, ex, ys, ey, mas == 0, dueno)) goto fin;
 
+    if (V.suma && z) {
+        bp_pv_mixtas(&V, (bp_pz_mixta *)z->mixtas, z->n_mixtas, (bp_pz_pieza *)z->piezas, z->v, M->fondos, M->de);
+        bp_pz_celda_sumar(z);
+    } else if (V.suma && L.n_mixtas > 0) {
+        bp_pv_mixtas(&V, L.mixtas, L.n_mixtas, L.piezas, L.v, L.fondos, (const int (*)[2])L.de);
+    }
+
     /* Lo que se ve en cada rectángulo elemental: la figura de más arriba que lo contiene, dentro de la BBox (la
      * rejilla hace que cada uno esté entero dentro o fuera de cada figura). */
     for (int jy = 0; jy < ey && node->all_rects; jy++) {
@@ -336,7 +377,7 @@ cortada:;
 
     kd = (struct bp_pa_kd *)malloc((size_t)(2 * ex * ey) * sizeof(struct bp_pa_kd));
     short *hoja = (short *)bp_arena_alloc(arena, (size_t)(ex * ey) * sizeof(short));
-    bp_pa_arbol A = {xs, ys, dueno, ex, node, kd, hoja, 0, z ? z->mixtas : L.mixtas};
+    bp_pa_arbol A = {xs, ys, dueno, ex, node, kd, hoja, 0, z ? z->mixtas : L.mixtas, V.suma ? &V : NULL};
     if (!kd || !hoja || bp_pa_kd_hacer(&A, 0, ex, 0, ey, 0) != 0) goto fin;
     struct bp_pa_rejilla *g = (struct bp_pa_rejilla *)bp_arena_alloc(arena, sizeof(*g));
     double *cortes = (double *)bp_arena_alloc(arena, (size_t)(nx + ny) * sizeof(double));
@@ -362,7 +403,10 @@ cortada:;
     node->pa_rejilla = g;
     node->pa_ok = true;
     bp_pz_molde_guardar(node, &L, dueno, ex * ey, arena);
+    if (V.suma) bp_pv_acabar(&V);
+    V.suma = NULL;
 fin:
+    free(V.suma);
     free(xs);
     free(ys);
     free(dueno);
@@ -708,6 +752,8 @@ typedef struct bp_pa_vista {
 #undef BP_PA_N_PIEZAS
 #undef BP_PA_N_MIXTA
 #undef BP_PA_N_INTEGRAL
+
+#include "kripta_patron_vista.inc"
 
 /* v, que cae entera en el hijo de la rama dada de su nodo, en el espacio del hijo. */
 static inline void bp_pa_vista_al_hijo(bp_pa_vista *v, const bp_pat_node *hijo, int rama) {
