@@ -3280,6 +3280,8 @@ struct bp_pat_node {
     int ramas;      /* caminos distintos hasta el fondo que puede seguir una muestra */
     bool vario;     /* no se ve igual en toda la celda */
     bool hijos_varios; /* algún hijo suyo es vario */
+    bool tosca;     /* su media, sin mirar qué se ve de sus hijos: bp_pat_medias dirá si hace falta */
+    bool hay_toscas; /* él o alguno de los de dentro */
     int *pv_queda;  /* trabajo que le queda al relleno para kripta_patron_vista.inc, o NULL */
     const struct bp_pat_rej *rej; /* qué figuras hay cerca de un punto (kripta_patron_rejilla.inc), o NULL */
     double cutoff_pstep;
@@ -4287,7 +4289,7 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
             bp_pa_dar_media(node);
             return;
         }
-        if (bp_pat_media_puntos(node)) return;
+        if (!node->tosca && bp_pat_media_puntos(node)) return;
     }
 
     bool used_exact = false;
@@ -5005,6 +5007,9 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     node->pv_queda = cache->pv_queda;
     bp_pa_preparar(node, arena);
     node->vario = bp_pv_vario(node);
+    node->tosca = node->hijos_varios && !node->pa_ok;
+    node->hay_toscas = node->tosca;
+    for (int i = 0; i < node->n_ops && !node->hay_toscas; i++) node->hay_toscas = node->ops[i].child && node->ops[i].child->hay_toscas;
     if (node->pa_piezas) bp_pa_dar_media(node);
     else if (depth > 0) bp_pat_compute_mean(node);
     else node->sin_media = true; /* cuesta diez mil muestras, y puede que no se pinte con él */
@@ -5071,12 +5076,16 @@ static inline bool bp_box_inside_op(const bp_pat_op *op, double bx0, double by0,
     }
 }
 
-/* La media con la que se ve el hijo de op si no se baja a él, o NULL si es la del hijo. La mirada mide huella veces los pasos
- * (ux, uy) y (vx, vy). Como en bp_pa_color_hoja: si la figura es mayor que ella, dentro se ven celdas enteras del hijo. */
-static inline const float *bp_pat_vista(const bp_pat_op *op, double ux, double uy, double vx, double vy, double huella) {
-    if (!op->con_vista) return NULL;
+/* La media con la que se ve p, el hijo de op, si no se baja a él, o NULL si es la suya. La mirada mide huella veces los pasos
+ * (ux, uy) y (vx, vy), que van en el espacio de p. Como en bp_pa_color_hoja: si la figura es mayor que ella, dentro se ven
+ * celdas enteras del hijo. */
+static inline const float *bp_pat_vista(const bp_pat_op *op, const bp_pat_node *p, double ux, double uy, double vx, double vy,
+                                        double huella) {
+    if (!op || !op->con_vista) return NULL;
+    const bp_mat m = p->matrix;
     const double w = op->x1 - op->x0, h = op->y1 - op->y0, k = huella * huella; /* sin raíces: va en cada muestra */
-    if (w * w > k * (ux * ux + vx * vx) && h * h > k * (uy * uy + vy * vy)) return NULL;
+    const double ax = m.a * ux + m.c * uy, ay = m.b * ux + m.d * uy, bx = m.a * vx + m.c * vy, by = m.b * vx + m.d * vy;
+    if (w * w > k * (ax * ax + bx * bx) && h * h > k * (ay * ay + by * by)) return NULL;
     return op->vista;
 }
 
@@ -5087,9 +5096,10 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                                            double pstep,
                                            double hx, double hy,
                                            float *out_pm_rgb, float *out_a) {
-    const float *vista = NULL; /* la media de p en la figura por la que se ha llegado, si no es la suya */
+    const bp_pat_op *por = NULL; /* la figura por la que se ha llegado a p */
     for (int depth = 0; depth < 128; depth++) {
         if (pstep >= p->cutoff_pstep) {
+            const float *vista = bp_pat_vista(por, p, lux, luy, lvx, lvy, 1.0);
             if (vista) {
                 memcpy(out_pm_rgb, vista, 3 * sizeof(float));
                 *out_a = vista[3];
@@ -5137,7 +5147,7 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                     const bp_pat_node *ch = op->child;
                     if (ch->has_inv && !ch->has_transparency) {
                         bp_mat im = ch->inv_matrix;
-                        vista = bp_pat_vista(op, lux, luy, lvx, lvy, 1.0);
+                        por = op;
                         u = im.a * wu + im.c * wv + im.e;
                         v = im.b * wu + im.d * wv + im.f;
                         double nux = im.a * lux + im.c * luy;
@@ -5195,10 +5205,11 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
     int kx = INT_MAX, ky = 0; /* celda en la que se va, si se pisan; INT_MAX, por empezar */
 
     float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f, acc_a = 0.0f;
-    const float *vista = NULL; /* la media de p en la figura por la que se ha llegado, si no es la suya */
+    const bp_pat_op *por = NULL; /* la figura por la que se ha llegado a p */
 
     for (;;) {
         if (op_idx == p->n_ops - 1 && pstep >= p->cutoff_pstep) {
+            const float *vista = bp_pat_vista(por, p, lux, luy, lvx, lvy, huella);
             float rem = 1.0f - acc_a;
             float ca = p->mean_a;
             if (vista) {
@@ -5268,9 +5279,9 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                             double nvy = im.b * lvx + im.d * lvy;
                             p = ch;
                             u = nu; v = nv;
-                            pstep = 0.5 * (sqrt(nux * nux + nuy * nuy) + sqrt(nvx * nvx + nvy * nvy));
-                            vista = pstep >= p->cutoff_pstep ? bp_pat_vista(op, lux, luy, lvx, lvy, huella) : NULL;
                             lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
+                            pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
+                            por = op;
                             op_idx = p->n_ops - 1;
                             descended = true;
                             break;
@@ -5300,9 +5311,9 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                             double nvy = im.b * lvx + im.d * lvy;
                             p = ch;
                             u = nu; v = nv;
-                            pstep = 0.5 * (sqrt(nux * nux + nuy * nuy) + sqrt(nvx * nvx + nvy * nvy));
-                            vista = pstep >= p->cutoff_pstep ? bp_pat_vista(op, lux, luy, lvx, lvy, huella) : NULL;
                             lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
+                            pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
+                            por = op;
                             op_idx = p->n_ops - 1;
                             descended = true;
                             break;
@@ -5366,9 +5377,9 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                     double nvy = im.b * lvx + im.d * lvy;
                     p = ch;
                     u = nu; v = nv;
-                    pstep = 0.5 * (sqrt(nux * nux + nuy * nuy) + sqrt(nvx * nvx + nvy * nvy));
-                    vista = pstep >= p->cutoff_pstep ? bp_pat_vista(op, lux, luy, lvx, lvy, huella) : NULL;
                     lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
+                    pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
+                    por = op;
                     descended = true;
                     break;
                 }
@@ -5664,6 +5675,40 @@ static void bp_p_pat_trozo(void *ctx, int k) {
 }
 #endif
 
+/* ¿Se pinta con la media de p, o de alguno de los de dentro, mirado con los pasos de m? Con demasiados nodos, que sí. */
+#define BP_PAT_MIRADOS 512
+static bool bp_pat_usa_media(const bp_pat_node *p, bp_mat m, int *mirados) {
+    if (++*mirados > BP_PAT_MIRADOS) return true;
+    if (!(0.5 * (hypot(m.a, m.b) + hypot(m.c, m.d)) < 0.999 * p->cutoff_pstep)) return true;
+    for (int i = 0; i < p->n_ops; i++) {
+        const bp_pat_node *ch = p->ops[i].child;
+        if (!ch || !ch->has_inv) continue;
+        const bp_mat im = ch->inv_matrix;
+        const bp_mat n = {im.a * m.a + im.c * m.b, im.b * m.a + im.d * m.b, im.a * m.c + im.c * m.d, im.b * m.c + im.d * m.d, 0.0, 0.0};
+        if (bp_pat_usa_media(ch, n, mirados)) return true;
+    }
+    return false;
+}
+
+/* Primero los de dentro, que los de fuera los miran. El de fuera del todo sigue sin media hasta bp_pat_vale. */
+static void bp_pat_afinar_medias(bp_pat_node *p) {
+    if (!p->hay_toscas) return;
+    p->hay_toscas = false;
+    for (int i = 0; i < p->n_ops; i++) {
+        if (p->ops[i].child) bp_pat_afinar_medias((bp_pat_node *)p->ops[i].child);
+    }
+    if (!p->tosca) return;
+    p->tosca = false;
+    if (!p->sin_media) bp_pat_compute_mean(p);
+}
+
+/* Mirar qué se ve de cada hijo cuesta miles de muestras, y si todas las celdas son mayores que el paso (ux, uy), (vx, vy)
+ * no se pinta con ninguna media: se deja la de siempre. Va antes de bajar por root o de copiarlo. */
+static void bp_pat_medias(bp_pat_node *root, double ux, double uy, double vx, double vy) {
+    int mirados = 0;
+    if (root->hay_toscas && bp_pat_usa_media(root, (bp_mat){ux, uy, vx, vy, 0.0, 0.0}, &mirados)) bp_pat_afinar_medias(root);
+}
+
 /* ¿Cuesta demasiado el relleno de j con muestras? */
 static bool bp_pat_demasiado(const bp_pat_job *j) {
     return !j->solid_fill && !j->pa && !bp_pat_ligera(j->cur_pat);
@@ -5753,6 +5798,7 @@ static int bp_pat_pintar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, co
     bp_mat dev_to_pat = bp_mat_mul(inv_page, root->inv_matrix);
     double ux = dev_to_pat.a, uy = dev_to_pat.b;
     double vx = dev_to_pat.c, vy = dev_to_pat.d;
+    bp_pat_medias(root, ux, uy, vx, vy);
 
     const bp_pat_node *cur_pat = root;
     double wx = bp_wrap_cell(ox, cur_pat->bx0, cur_pat->cell_x1, cur_pat->xstep, cur_pat->inv_xstep);

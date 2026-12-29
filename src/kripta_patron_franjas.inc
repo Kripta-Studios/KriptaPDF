@@ -57,6 +57,7 @@ static int bp_bg1_montar(bp_doc *doc, bp_bg1_patron *pj, const bp_val *pat_stm, 
     bp_mat dev_to_pat = bp_mat_mul(inv_page, root->inv_matrix);
     double ux = dev_to_pat.a, uy = dev_to_pat.b;
     double vx = dev_to_pat.c, vy = dev_to_pat.d;
+    bp_pat_medias(root, ux, uy, vx, vy);
 
     const bp_pat_node *cur_pat = root;
     double wx = bp_wrap_cell(ox, cur_pat->bx0, cur_pat->cell_x1, cur_pat->xstep, cur_pat->inv_xstep);
