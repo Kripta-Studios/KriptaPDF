@@ -108,7 +108,9 @@ static const bp_pz_molde *bp_pz_molde_de(const bp_pat_node *node) {
         const bp_pat_node *o = T->m[k].node;
         bool igual = o->n_ops == node->n_ops && o->bx0 == node->bx0 && o->by0 == node->by0 && o->bx1 == node->bx1 &&
                      o->by1 == node->by1 && o->xstep == node->xstep && o->ystep == node->ystep;
-        for (int i = 0; i < node->n_ops && igual; i++) igual = bp_pz_misma_figura(&node->ops[i], &o->ops[i], &quedan);
+        for (int i = 0; i < node->n_ops && igual; i++) {
+            igual = node->ops[i].igual == o->ops[i].igual && bp_pz_misma_figura(&node->ops[i], &o->ops[i], &quedan);
+        }
         if (igual) return &T->m[k];
     }
     return NULL;

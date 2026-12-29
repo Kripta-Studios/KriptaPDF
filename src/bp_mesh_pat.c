@@ -3228,6 +3228,7 @@ typedef struct bp_pat_curva {
 
 typedef struct bp_pat_op {
     bp_pat_op_kind kind;
+    int igual;                 /* la siguiente figura con el mismo child, o -1 (bp_pat_iguales) */
     double x0, y0, x1, y1;     /* Outer bbox (for RECT_STROKE: [xmin-hw, ymin-hw, xmax+hw, ymax+hw]) */
     double ix0, iy0, ix1, iy1; /* Inner hole for RECT_STROKE: [xmin+hw, ymin+hw, xmax-hw, ymax-hw] */
     double hw;                 /* Half line width for strokes */
@@ -3242,6 +3243,7 @@ typedef struct bp_pat_op {
     const bp_pat_curva *curvas; /* para aplanarlas mejor en una celda grande (kripta_patron_curvas.inc) */
     int n_curvas;
     bool even_odd;
+    bool repes;                /* alguna de las siguientes con el mismo child la toca */
     /* Relleno de polígono: sus aristas (x0, y0, x1, y1) por franjas horizontales de [ay0, ay1]
      * (bp_pat_poly_franjas); la franja k tiene las aristas [franja[k], franja[k + 1]). */
     const double *aristas;
@@ -3265,6 +3267,7 @@ typedef struct bp_pat_op {
  * multiplican en cada nivel. Con más, sale mejor pintar la celda una vez. */
 #define BP_PAT_RAMAS 4
 #define BP_PAT_PAREJAS 512
+#define BP_PAT_IGUALES 64   /* figuras del mismo hijo que se miran en un punto; y, si hay muchas, entre las que se buscan */
 #define BP_PAT_LEJOS 1e6    /* y a cuántos puede estar del origen de su /BBox */
 
 struct bp_pat_node {
@@ -3281,6 +3284,7 @@ struct bp_pat_node {
     bool vario;     /* no se ve igual en toda la celda */
     bool hijos_varios; /* algún hijo suyo es vario */
     bool tosca;     /* su media, sin mirar qué se ve de sus hijos: bp_pat_medias dirá si hace falta */
+    bool hay_repes; /* alguna figura suya lo es */
     bool hay_toscas; /* él o alguno de los de dentro */
     int *pv_queda;  /* trabajo que le queda al relleno para kripta_patron_vista.inc, o NULL */
     const struct bp_pat_rej *rej; /* qué figuras hay cerca de un punto (kripta_patron_rejilla.inc), o NULL */
@@ -4117,6 +4121,55 @@ static inline void bp_pat_celdas(double v, double a0, double a1, double inv_paso
 
 #include "kripta_patron_rejilla.inc"
 
+/* Un hijo va fijo a la celda que lo usa, no a la figura que rellena (ISO 32000-1, 8.7.3.1): dos figuras de una celda con el
+ * mismo hijo pintan lo mismo donde se tocan, huecos incluidos, y la de debajo no añade nada. Mirarla otra vez doblaría en cada
+ * nivel los caminos de una muestra. ¿Contiene (u, v) alguna figura posterior a la i de p, de su mismo hijo? */
+static bool bp_pat_ya_visto(const bp_pat_node *p, int i, double u, double v) {
+    int quedan = BP_PAT_IGUALES;
+    for (int k = p->ops[i].igual; k >= 0 && quedan > 0; k = p->ops[k].igual, quedan--) {
+        if (bp_pat_op_hits(&p->ops[k], u, v)) return true;
+    }
+    return false;
+}
+
+static inline bool bp_pat_se_tocan(const bp_pat_op *a, const bp_pat_op *b) {
+    return a->x0 <= b->x1 && b->x0 <= a->x1 && a->y0 <= b->y1 && b->y0 <= a->y1;
+}
+
+/* ¿Toca a la figura a alguna posterior a b, de su mismo hijo? */
+static bool bp_pat_otra_igual(const bp_pat_node *p, const bp_pat_op *a, const bp_pat_op *b) {
+    int quedan = BP_PAT_IGUALES;
+    for (int k = b->igual; k >= 0 && quedan > 0; k = p->ops[k].igual, quedan--) {
+        if (bp_pat_se_tocan(a, &p->ops[k])) return true;
+    }
+    return false;
+}
+
+/* ¿Es la figura k una de las que mira bp_pat_ya_visto desde la i? */
+static bool bp_pat_va_despues(const bp_pat_node *p, int i, int k) {
+    int quedan = BP_PAT_IGUALES;
+    for (int j = p->ops[i].igual; j >= 0 && quedan > 0; j = p->ops[j].igual, quedan--) {
+        if (j == k) return true;
+    }
+    return false;
+}
+
+static void bp_pat_iguales(bp_pat_node *node) {
+    node->hay_repes = false;
+    for (int i = node->n_ops - 1; i >= 0; i--) {
+        bp_pat_op *op = &node->ops[i];
+        op->igual = -1;
+        op->repes = false;
+        if (!op->child) continue;
+        const int hasta = node->n_ops > BP_PAT_PAREJAS && node->n_ops - i > BP_PAT_IGUALES ? i + BP_PAT_IGUALES : node->n_ops;
+        for (int k = i + 1; k < hasta && op->igual < 0; k++) {
+            if (node->ops[k].child == op->child) op->igual = k;
+        }
+        op->repes = op->child->has_transparency && bp_pat_otra_igual(node, op, op);
+        node->hay_repes = node->hay_repes || op->repes;
+    }
+}
+
 /* ¿Se puede pintar p con muestras? */
 static inline bool bp_pat_ligera(const bp_pat_node *p) {
     return p->peso * p->pisadas <= BP_PAT_MUCHO;
@@ -4161,6 +4214,7 @@ static bool bp_pat_eval_celda(const bp_pat_node *node, double u, double v, doubl
         float rem = 1.0f - acc_a;
         if (op->kind == BP_PAT_OP_RECT_PAT || op->kind == BP_PAT_OP_POLY_PAT) {
             const bp_pat_node *ch = op->child;
+            if (op->repes && bp_pat_ya_visto(node, i, u, v)) continue;
             if (vistas && ch->vario && ch->has_inv) {
                 const bp_mat im = ch->inv_matrix;
                 const double dx = BP_PV_PASO * node->xstep, dy = BP_PV_PASO * node->ystep;
@@ -4797,6 +4851,32 @@ static bool bp_pat_culpa(const bp_pat_cache *c, const bp_arena *arena, int depth
     return (c->formularios < BP_PAT_FORM_MAX && arena->total <= BP_PAT_ARBOL_MAX) || depth == 0;
 }
 
+/* ¿Tapa b, pintada después con el mismo patrón, todo lo de a? */
+static bool bp_pat_repite(const bp_pat_op *a, const bp_pat_op *b) {
+    if (a->child != b->child) return false;
+    if (b->kind == BP_PAT_OP_RECT_PAT) return b->x0 <= a->x0 && b->y0 <= a->y0 && b->x1 >= a->x1 && b->y1 >= a->y1;
+    return a->kind == b->kind && a->x0 == b->x0 && a->y0 == b->y0 && a->x1 == b->x1 && a->y1 == b->y1 && a->even_odd == b->even_odd &&
+           a->n_pts == b->n_pts && a->n_subs == b->n_subs && memcmp(a->pts, b->pts, (size_t)a->n_pts * sizeof(*a->pts)) == 0 &&
+           (a->n_subs == 0 || memcmp(a->subs, b->subs, (size_t)a->n_subs * sizeof(*a->subs)) == 0);
+}
+
+/* Quita las figuras rellenas con un patrón que otra posterior tapa con el mismo. Las dos pintan lo mismo en el mismo sitio,
+ * huecos incluidos (bp_pat_ya_visto), así que la de debajo no se ve. */
+static void bp_pat_quitar_repetidas(bp_pat_node *node) {
+    int n = 0;
+    for (int i = 0; i < node->n_ops; i++) {
+        bool repetida = false;
+        if (node->ops[i].child) {
+            const int hasta = node->n_ops - i > BP_PAT_IGUALES ? i + 1 + BP_PAT_IGUALES : node->n_ops;
+            for (int k = i + 1; k < hasta && !repetida; k++) repetida = bp_pat_repite(&node->ops[i], &node->ops[k]);
+        }
+        if (repetida) continue;
+        if (n != i) node->ops[n] = node->ops[i];
+        n++;
+    }
+    node->n_ops = n;
+}
+
 /* Lo que pinta una celda, dentro de su /BBox, y si se queda en su paso. */
 static void bp_pat_tinta(bp_pat_node *node) {
     node->ops_within_cell = true;
@@ -4950,8 +5030,10 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     /* Las celdas se pisan si lo que pinta una, y no solo su /BBox, sale del paso. */
     bp_pat_tinta(node);
     if (bp_pat_lejos(node)) bp_pat_cenir(node);
-    /* bp_pat_eval_sample vuelve de cada hijo con huecos para mirar lo de debajo, aunque sea
-     * el mismo hijo otra vez. Puede visitar todos los que se tocan en un punto, pero a lo sumo uno opaco. */
+    bp_pat_quitar_repetidas(node);
+    bp_pat_iguales(node);
+    /* bp_pat_eval_sample vuelve de cada hijo con huecos para mirar lo de debajo. Puede visitar todos los distintos que se
+     * tocan en un punto, pero a lo sumo uno opaco. */
     double debajo = 0.0, opaco = 0.0;
     int visitas = 0, ramas = 0, fin = 0, fin_ramas = 0, con_hijo = 0;
     for (int i = 0; i < node->n_ops; i++) con_hijo += node->ops[i].child != NULL;
@@ -4975,6 +5057,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
             const bp_pat_op *b = &node->ops[k];
             if (!b->child || !b->child->has_transparency) continue;
             if (!todos && !(a->x0 < b->x1 && b->x0 < a->x1 && a->y0 < b->y1 && b->y0 < a->y1)) continue;
+            if (todos ? b->igual >= 0 : b->child == h ? bp_pat_va_despues(node, i, k) : bp_pat_otra_igual(node, a, b)) continue;
             peso += b->child->peso;
             v += b->child->visitas;
             r += b->child->ramas;
@@ -5180,6 +5263,20 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
     return false;
 }
 
+/* Al volver a la celda (kx, ky) de p de un hijo con huecos: la primera figura desde la i hacia abajo que se ve en (u, v), o
+ * -1. Solo entonces puede salir una repetida. kx es INT_MAX si las celdas no se pisan. */
+static __attribute__((noinline)) int bp_pat_de_vuelta(const bp_pat_node *p, int i, int kx, int ky, double u, double v) {
+    const bool sola = kx == INT_MAX;
+    const double wu = bp_wrap_cell(u, p->bx0, p->cell_x1, p->xstep, p->inv_xstep) - (sola ? 0.0 : (double)kx * p->xstep);
+    const double wv = bp_wrap_cell(v, p->by0, p->cell_y1, p->ystep, p->inv_ystep) - (sola ? 0.0 : (double)ky * p->ystep);
+    bp_pat_rec rec;
+    bp_pat_rec_desde(&rec, p, i, wu, wv, wu, wv);
+    for (i = bp_pat_rec_sigue(&rec); i >= 0; i = bp_pat_rec_sigue(&rec)) {
+        if (bp_pat_op_hits(&p->ops[i], wu, wv) && !(p->ops[i].repes && bp_pat_ya_visto(p, i, wu, wv))) return i;
+    }
+    return -1;
+}
+
 static void bp_pat_eval_sample(const bp_pat_node *root,
                                double ox, double oy,
                                double ux, double uy,
@@ -5232,6 +5329,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
             pstep = stack[sp].pstep;
             op_idx = stack[sp].op_idx;
             kx = stack[sp].kx; ky = stack[sp].ky;
+            if (p->hay_repes) op_idx = bp_pat_de_vuelta(p, op_idx, kx, ky, u, v);
             continue;
         }
 
@@ -5400,6 +5498,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
         pstep = stack[sp].pstep;
         op_idx = stack[sp].op_idx;
         kx = stack[sp].kx; ky = stack[sp].ky;
+        if (p->hay_repes) op_idx = bp_pat_de_vuelta(p, op_idx, kx, ky, u, v);
     }
 
     out_pm_rgb[0] = acc_r;
@@ -5682,7 +5781,7 @@ static bool bp_pat_usa_media(const bp_pat_node *p, bp_mat m, int *mirados) {
     if (!(0.5 * (hypot(m.a, m.b) + hypot(m.c, m.d)) < 0.999 * p->cutoff_pstep)) return true;
     for (int i = 0; i < p->n_ops; i++) {
         const bp_pat_node *ch = p->ops[i].child;
-        if (!ch || !ch->has_inv) continue;
+        if (!ch || !ch->has_inv || p->ops[i].igual >= 0) continue;
         const bp_mat im = ch->inv_matrix;
         const bp_mat n = {im.a * m.a + im.c * m.b, im.b * m.a + im.d * m.b, im.a * m.c + im.c * m.d, im.b * m.c + im.d * m.d, 0.0, 0.0};
         if (bp_pat_usa_media(ch, n, mirados)) return true;

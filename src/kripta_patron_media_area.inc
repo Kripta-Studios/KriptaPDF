@@ -370,6 +370,7 @@ cortada:;
                     my < bp_clampd(op->y0, cy0, cy1) || my > bp_clampd(op->y1, cy0, cy1)) {
                     continue;
                 }
+                if (arriba >= 0 && op->child && op->child == node->ops[arriba].child) continue; /* pinta lo mismo */
                 if (arriba >= 0) goto fin; /* algo bajo un hijo con transparencia */
                 arriba = i;
                 if (op->kind == BP_PAT_OP_RECT_FILL || op->child->pa_media[3] >= 1.0f) break;
