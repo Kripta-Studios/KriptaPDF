@@ -463,6 +463,7 @@ static void bp_rep_vaciar(bp_doc *doc) {
     doc->outlines_obj_num = 0;
     doc->cifra_tr = 0;
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) free_objstm_slot(&doc->objstm_cache[i]);
+    objstm_olvidar_nulos(doc);
     /* La entrada de un objeto comprimido, (flujo, índice), puede ser la misma en la tabla nueva y llevar a otro sitio: lo leído con la
      * vieja no vale. */
     doc->meta_arena.leidos = NULL;

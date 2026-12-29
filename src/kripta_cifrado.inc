@@ -527,6 +527,7 @@ static void bp_cifra_abrir(bp_doc *doc) {
         doc->cifra = c;
         /* lo leído hasta aquí de un object stream venía cifrado */
         for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) free_objstm_slot(&doc->objstm_cache[i]);
+        objstm_olvidar_nulos(doc);
     } else {
         bp_cifra_liberar(c);
     }

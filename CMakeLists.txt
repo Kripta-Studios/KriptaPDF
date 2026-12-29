@@ -207,7 +207,8 @@ if(PROJECT_IS_TOP_LEVEL)
             mapa_sin_memoria capas_texto holgura_grupos mascara_foto copias_mascara mascara_guardada lienzo_menudo
             grupo_primero aparte_mascara xref_cadena jpeg_barridos combinados jpx_ordenes paginas_crecen grupo_vacio
             grupos_presupuesto fundir_detalle imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado
-            anotaciones_muchas recorte_repeticiones formularios_hondos imagen_linea_flate mallas_franjas)
+            anotaciones_muchas recorte_repeticiones formularios_hondos imagen_linea_flate mallas_franjas
+            objstm_desmedido)
         kripta_prueba(${nombre})
     endforeach()
     set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal
@@ -237,6 +238,7 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(kripta_imagen_linea_flate PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_limites_repetidos PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_fichas PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_objstm_desmedido PRIVATE ZLIB::ZLIB)
     find_package(Threads REQUIRED)
     target_link_libraries(kripta_contenido_solapado PRIVATE ZLIB::ZLIB Threads::Threads)
     target_link_libraries(kripta_avisos_contenido PRIVATE ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})

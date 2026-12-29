@@ -584,6 +584,7 @@ static bp_val *parse_array(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
         size_t before = *pos;
         bp_val *elem = parse_obj_depth(doc, arena, buf, len, pos, depth + 1, cur_obj_num);
         if (!elem) {
+            if (arena->lleno) break;
             if (*pos == before) *pos += 1;
             continue;
         }
@@ -658,6 +659,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
             /* Recover from unexpected token */
             size_t before = *pos;
             (void)parse_obj_depth(doc, arena, buf, len, pos, depth + 1, cur_obj_num);
+            if (arena->lleno) break;
             if (*pos == before) *pos += 1;
             continue;
         }
@@ -674,6 +676,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
         size_t before = *pos;
         bp_val *val = parse_obj_depth(doc, arena, buf, len, pos, depth + 1, cur_obj_num);
         if (!val) {
+            if (arena->lleno) break;
             if (*pos == before && *pos < len) *pos += 1; /* una clave cortada por el final: pasarse la daría por entera (objstm_leer) */
             continue;
         }
@@ -1129,6 +1132,43 @@ static _Thread_local bp_objstm_slot bp_propio_objstm; /* el último object strea
 static _Thread_local bool bp_propio_falta;   /* y si no ha podido inflar alguno que le hacía falta */
 static _Thread_local bool bp_propio_ocupado; /* se está leyendo de bp_propio_objstm: no se puede cambiar por otro */
 
+/* Dónde se recuerda que un objeto no cabe, y cómo. */
+static bp_xref_entry *objstm_nulo(bp_doc *doc, int stm_num, uint32_t idx, bp_xref_entry *e) {
+    *e = BP_XREF_MAKE(2, (uint64_t)(uint32_t)stm_num, (uint64_t)idx);
+    return &doc->objstm_nulos[((uint32_t)stm_num + idx) % BP_OBJSTM_NULOS];
+}
+
+static void objstm_olvidar_nulos(bp_doc *doc) {
+    for (int i = 0; i < BP_OBJSTM_NULOS; i++) __atomic_store_n(&doc->objstm_nulos[i], 0, __ATOMIC_RELAXED);
+}
+
+/* Analiza el objeto idx de s, que empieza en *pos. El que puede no caber va en una arena suya, que empieza vacía: así lo que ocupa
+ * no depende de lo que haya en la de quien lo pide. *nulo: no cabe en BP_OBJSTM_VALOR. Si donde no cabe es en el tope de arena,
+ * que es menor, queda dicho en ella. */
+static bp_val *objstm_analizar(bp_doc *doc, bp_arena *arena, const bp_objstm_slot *s, uint32_t idx, size_t *pos, bool *nulo) {
+    if (s->buf_len - *pos <= BP_OBJSTM_TEXTO) return parse_obj_depth(doc, arena, s->buf, s->buf_len, pos, 0, s->obj_nums[idx]);
+    const size_t queda = !arena->tope ? SIZE_MAX : arena->total < arena->tope ? arena->tope - arena->total : 1u;
+    bp_arena a;
+    bp_arena_init(&a, 64 * 1024);
+    a.tope = queda < BP_OBJSTM_VALOR ? queda : BP_OBJSTM_VALOR;
+    bp_val *v = parse_obj_depth(doc, &a, s->buf, s->buf_len, pos, 0, s->obj_nums[idx]);
+    if (a.falta) arena->falta = true;
+    if (a.lleno) {
+        if (a.tope == BP_OBJSTM_VALOR) *nulo = true;
+        else arena->lleno = true;
+        bp_arena_free(&a);
+        return NULL;
+    }
+    if (a.head) {
+        bp_arena_block *b = a.head;
+        while (b->next) b = b->next;
+        b->next = arena->head;
+        arena->head = a.head;
+        arena->total += a.total;
+    }
+    return v;
+}
+
 /* El objeto idx del object stream de s, en *res y *largo (NULL si no está o no vale). false si s es solo una parte y con
  * ella no se sabe: el análisis tiene que acabar, con lo que mira por delante, antes del final de lo inflado. */
 static bool objstm_leer(bp_doc *doc, bp_arena *arena, const bp_objstm_slot *s, uint32_t idx, bp_val **res, size_t *largo) {
@@ -1137,7 +1177,14 @@ static bool objstm_leer(bp_doc *doc, bp_arena *arena, const bp_objstm_slot *s, u
     const size_t ini = s->first_off + s->obj_offs[idx];
     size_t pos = ini;
     if (s->parte && pos >= s->buf_len) return false;
-    bp_val *v = pos < s->buf_len ? parse_obj_depth(doc, arena, s->buf, s->buf_len, &pos, 0, s->obj_nums[idx]) : NULL;
+    bool nulo = false;
+    bp_val *v = pos < s->buf_len ? objstm_analizar(doc, arena, s, idx, &pos, &nulo) : NULL;
+    if (nulo) {
+        bp_xref_entry e, *const sitio = objstm_nulo(doc, s->stm_obj_num, idx, &e);
+        if (!bp_lee_propia) __atomic_store_n(sitio, e, __ATOMIC_RELAXED);
+        return true;
+    }
+    if (arena->lleno) return true;
     if (s->parte) {
         size_t sigue = pos;
         skip_ws_comments(s->buf, s->buf_len, &sigue);
@@ -1191,6 +1238,8 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
             suyo = false; /* lo guardado era solo el principio: entero */
         }
     }
+    bp_xref_entry e;
+    if (__atomic_load_n(objstm_nulo(doc, stm_num, idx, &e), __ATOMIC_RELAXED) == e) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         bp_objstm_slot *hit = &doc->objstm_cache[i];

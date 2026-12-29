@@ -16,6 +16,7 @@
 #define BP_FIJO_EXP_MAXSTM 32
 #define BP_FIJO_EXP_AYUD 8
 #define BP_FIJO_EXP_SOLO 256                 /* objetos que mira si solo busca fuentes */
+#define BP_FIJO_EXP_BYTES ((size_t)64 << 20)   /* lo que guarda de lo que lee: al llegar ahí, deja de adelantar */
 #define BP_FIJO_EXP_SUELTO ((size_t)256 << 10) /* bytes de cada uno, como mucho */
 typedef struct bp_fijo_exp {
     bp_doc *doc;
@@ -138,8 +139,9 @@ static void *bp_fijo_explorador(void *arg) {
     bp_cuenta_hilo = x->cuenta;
     bp_arena a;
     bp_arena_init(&a, 64 * 1024);
+    a.tope = BP_FIJO_EXP_BYTES;
     if (!x->solo) bp_fijo_exp_andar(x, x->res, 0);
-    for (int ola = 0; ola < 64 && x->nsig > 0 && !__atomic_load_n(&x->parar, __ATOMIC_RELAXED); ola++) {
+    for (int ola = 0; ola < 64 && x->nsig > 0 && !a.lleno && !__atomic_load_n(&x->parar, __ATOMIC_RELAXED); ola++) {
         int *t = x->fr; x->fr = x->sig; x->sig = t;
         x->nfr = x->nsig; x->nsig = 0;
         /* object streams de esta oleada que faltan en la caché */
@@ -176,10 +178,11 @@ static void *bp_fijo_explorador(void *arg) {
             for (int i = 0; i < na; i++) if (ok[i]) pthread_join(ay[i], NULL);
         }
         /* cargar (ya en caché) y seguir sus referencias */
-        for (int i = 0; i < x->nfr && !__atomic_load_n(&x->parar, __ATOMIC_RELAXED); i++) {
+        for (int i = 0; i < x->nfr && !a.lleno && !__atomic_load_n(&x->parar, __ATOMIC_RELAXED); i++) {
             const int num = abs(x->fr[i]);
             const bool fuente = x->fr[i] < 0;
             bp_val *v = x->solo ? bp_fijo_suelto(doc, &a, num, fuente) : cargar_objeto(doc, &a, num, false);
+            if (a.lleno) break; /* puede estar a medias */
             if (fuente) bp_kf_adelantar(doc, v);
             bp_fijo_exp_andar(x, v, 0);
             if (x->solo && a.total > BP_FIJO_EXP_SUELTO) { /* de lo leído solo se guardan los números */

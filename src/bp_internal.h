@@ -177,6 +177,8 @@ typedef struct bp_arena {
     struct bp_arena *sueltos; /* con lee: donde van las lecturas que no se recuerdan, para que en esta no quede nada que dependa de ellas */
     size_t leido;             /* bytes que se han leído en ella por ser la lee de otra */
     bool falta;               /* alguna petición se quedó sin memoria */
+    bool lleno;               /* alguna no cabía en tope: no es falta de memoria, y pasa siempre con lo mismo */
+    size_t tope;              /* bytes que pueden sumar sus bloques, o 0 si no hay tope */
 } bp_arena;
 
 /* Las veces que a este hilo le ha faltado memoria al leer objetos. Lo leído mientras cambia puede estar a medias (un diccionario sin sus
@@ -193,7 +195,8 @@ static inline void bp_arena_init(bp_arena *a, size_t block_cap) {
     a->guiones = NULL;
     a->lee = a->sueltos = NULL;
     a->leido = 0;
-    a->falta = false;
+    a->falta = a->lleno = false;
+    a->tope = 0;
     a->total = 0;
     a->default_cap = block_cap ? block_cap : (64 * 1024);
 }
@@ -204,6 +207,10 @@ static inline void *bp_arena_alloc(bp_arena *a, size_t size) {
     if (!b || b->used + size > b->cap) {
         size_t cap = a->default_cap;
         if (size > cap) cap = size;
+        if (a->tope && (a->total > a->tope || cap > a->tope - a->total)) {
+            a->lleno = true;
+            return NULL;
+        }
         b = (bp_arena_block *)bp_o_falta(malloc(sizeof(bp_arena_block) + cap));
         if (!b) {
             a->falta = true;
@@ -461,6 +468,14 @@ typedef struct bp_objeto_grande {
 #else
 #define BP_OBJSTM_CACHE_SLOTS 8
 #endif
+
+/* Lo que puede ocupar, ya analizado, un objeto de un object stream (7.5.7): un flujo de 250 KB se infla a 240 MB de «<<>>», que serían
+ * 3 GB de valores. El que no cabe vale null: es un límite nuestro (anexo C), lo da su texto y es el mismo con cualquier número de
+ * hilos. Cada byte de texto ocupa 58 como mucho (en un diccionario de nombres vacíos), y con BP_OBJSTM_TEXTO o menos no hay que mirarlo;
+ * caben once millones de referencias. */
+#define BP_OBJSTM_VALOR ((size_t)512 << 20)
+#define BP_OBJSTM_TEXTO ((size_t)8 << 20)
+#define BP_OBJSTM_NULOS 256 /* los que se recuerdan, para no volver a inflarlos; por el número de su object stream */
 
 typedef struct bp_objstm_slot {
     int stm_obj_num;
@@ -790,6 +805,7 @@ struct bp_doc {
 
     bp_objstm_slot objstm_cache[BP_OBJSTM_CACHE_SLOTS];
     uint64_t objstm_tick;
+    bp_xref_entry objstm_nulos[BP_OBJSTM_NULOS]; /* con __atomic: dónde están los que no caben en BP_OBJSTM_VALOR (objstm_leer) */
     pthread_mutex_t cache_mu;
 
     bp_page_tree_index tree_idx;

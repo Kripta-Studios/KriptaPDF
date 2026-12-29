@@ -58,13 +58,14 @@ static void bp_og_anotar(bp_doc *doc, int obj_num, bp_xref_entry e, size_t largo
 
     bp_arena a;
     size_t n;
-    bp_arena_init(&a, 64 * 1024);
-    const unsigned faltas = bp_faltas;
-    bp_val *v = cargar_objeto_en(doc, &a, obj_num, false, &n);
-    const bool entero = v && bp_faltas == faltas;
-    n = bp_og_bytes(&a);
     size_t tope = BP_OG_BYTES;
     if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 16u < tope) tope = doc->mem_budget_bytes / 16u;
+    bp_arena_init(&a, 64 * 1024);
+    a.tope = tope; /* el que no va a caber se deja a medias: no hace falta analizarlo entero para saberlo */
+    const unsigned faltas = bp_faltas;
+    bp_val *v = cargar_objeto_en(doc, &a, obj_num, false, &n);
+    const bool entero = v && !a.lleno && bp_faltas == faltas;
+    n = bp_og_bytes(&a);
     pthread_mutex_lock(&doc->og_mu);
     const bool cabe = entero && n <= tope && doc->og_bytes <= tope - n;
     if (cabe) {
