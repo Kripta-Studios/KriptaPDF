@@ -1325,8 +1325,11 @@ bool bp_flujo_a_mano(bp_doc *doc, int num, const bp_val *stm) {
     return p + 6 <= doc->data_len && memcmp(b + p, "endobj", 6) == 0;
 }
 
+/* Lo que hace parar al repaso de enlace_a_secas_en: 1, fuera de las cadenas; 2, dentro */
+static const uint8_t enlace_para[256] = {['/'] = 1, ['<'] = 1, ['>'] = 1, ['%'] = 1, ['#'] = 1, ['('] = 3, [')'] = 3, ['\\'] = 2};
+
 /* ¿Es un enlace sin /AP el diccionario que hay en b[p..len)? Se miran sus nombres, a cualquier nivel: ninguno es AP, y Subtype sale una vez, en
- * el de fuera y con /Link detrás. Con un nombre que lleve #, un comentario, algo mal cerrado o más de 4 KB, no se sabe. suelto: no está en
+ * el de fuera y con /Link detrás. Con una # fuera de las cadenas, un comentario, algo mal cerrado o más de 4 KB, no se sabe. suelto: no está en
  * un object stream, y detrás va endobj, no un flujo. */
 static bool enlace_a_secas_en(const uint8_t *b, size_t len, size_t p, bool suelto) {
     if (p >= len) return false;
@@ -1334,33 +1337,24 @@ static bool enlace_a_secas_en(const uint8_t *b, size_t len, size_t p, bool suelt
     while (p < fin && is_pdf_ws(b[p])) p++;
     if (p + 2 > fin || memcmp(b + p, "<<", 2) != 0) return false;
     int nivel = 0;
-    bool enlace = false, tipo = false; /* tipo: lo último ha sido /Subtype */
+    bool enlace = false;
     while (p < fin) {
         const uint8_t c = b[p++];
+        if (!(enlace_para[c] & 1)) continue;
         if (c == '/') {
-            const size_t a = p;
-            while (p < fin && !is_pdf_sep(b[p]))
-                if (b[p++] == '#') return false;
-            const size_t n = p - a;
-            if (n == 2 && memcmp(b + a, "AP", 2) == 0) return false;
-            if (tipo) {
-                if (n != 4 || memcmp(b + a, "Link", 4) != 0) return false;
-                enlace = true;
-                tipo = false;
-            } else if (n == 7 && memcmp(b + a, "Subtype", 7) == 0) {
-                if (enlace || nivel != 1) return false;
-                tipo = true;
-            }
-            continue;
-        }
-        if (is_pdf_ws(c)) continue;
-        if (tipo || c == '%' || c == ')') return false;
-        if (c == '(') {
+            if (fin - p > 2 && b[p] == 'A' && b[p + 1] == 'P' && is_pdf_sep(b[p + 2])) return false;
+            if (fin - p < 8 || b[p] != 'S' || memcmp(b + p, "Subtype", 7) != 0 || !is_pdf_sep(b[p + 7])) continue;
+            p += 7;
+            while (p < fin && is_pdf_ws(b[p])) p++;
+            if (enlace || nivel != 1 || fin - p < 6 || memcmp(b + p, "/Link", 5) != 0 || !is_pdf_sep(b[p + 5])) return false;
+            enlace = true;
+            p += 5;
+        } else if (c == '(') {
             for (int hondo = 1; hondo > 0; p++) {
+                while (p < fin && !(enlace_para[b[p]] & 2)) p++;
                 if (p >= fin) return false;
                 if (b[p] == '\\') p++;
-                else if (b[p] == '(') hondo++;
-                else if (b[p] == ')') hondo--;
+                else hondo += b[p] == '(' ? 1 : -1;
             }
         } else if (c == '<') {
             if (p < fin && b[p] == '<') {
@@ -1375,30 +1369,48 @@ static bool enlace_a_secas_en(const uint8_t *b, size_t len, size_t p, bool suelt
             if (--nivel > 0) continue;
             while (p < fin && is_pdf_ws(b[p])) p++;
             return enlace && (!suelto || (p + 6 <= fin && memcmp(b + p, "endobj", 6) == 0));
+        } else {
+            return false; /* % # ) */
         }
     }
     return false;
 }
 
-bool bp_enlace_a_secas(bp_doc *doc, int num) {
-    if (bp_lee != BP_LEE_TODO || bp_lee_propia) return false;
-    pthread_mutex_lock(&doc->cache_mu);
+/* Con cache_mu cogido. *s: dónde estaba el object stream del anterior. */
+static bool enlace_a_secas(bp_doc *doc, int num, bp_objstm_slot **s) {
     const bp_xref_entry e = num > 0 && num < doc->xref_cap ? bp_xref_get(doc, num) : (bp_xref_entry){0};
-    bool enlace = false;
-    if (BP_XREF_TYPE(e) == 2) { /* solo si su object stream ya está inflado: si no, el primero se lee como siempre */
-        for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
-            bp_objstm_slot *s = &doc->objstm_cache[i];
-            if (!s->buf || s->stm_obj_num != (int)BP_XREF_HIGH(e)) continue;
-            const uint32_t idx = BP_XREF_LOW(e);
-            enlace = idx < (uint32_t)s->n_objs && enlace_a_secas_en(s->buf, s->buf_len, s->first_off + s->obj_offs[idx], false);
-            if (enlace) s->lru_tick = ++doc->objstm_tick;
-            break;
-        }
+    if (BP_XREF_TYPE(e) == 1) {
+        const size_t off = (size_t)BP_XREF_HIGH(e);
+        if (off >= doc->data_len) return false;
+        const size_t fin = doc->data_len - off > 4096u ? off + 4096u : doc->data_len; /* que no lea medio fichero con el cerrojo cogido */
+        size_t p = 0;
+        int64_t n = 0, gen = 0;
+        return cabecera_objeto(doc, off, fin, &p, &n, &gen) && n == num && enlace_a_secas_en(doc->data, doc->data_len, p, true);
     }
-    pthread_mutex_unlock(&doc->cache_mu);
-    if (BP_XREF_TYPE(e) != 1) return enlace;
-    const size_t p = bp_a_mano(doc, num);
-    return p > 0 && enlace_a_secas_en(doc->data, doc->data_len, p, true);
+    if (BP_XREF_TYPE(e) != 2) return false;
+    const int stm = (int)BP_XREF_HIGH(e);
+    if (!(*s)->buf || (*s)->stm_obj_num != stm) { /* solo si ya está inflado: si no, el primero se lee como siempre */
+        int i = 0;
+        while (i < BP_OBJSTM_CACHE_SLOTS && !(doc->objstm_cache[i].buf && doc->objstm_cache[i].stm_obj_num == stm)) i++;
+        if (i == BP_OBJSTM_CACHE_SLOTS) return false;
+        *s = &doc->objstm_cache[i];
+    }
+    const uint32_t idx = BP_XREF_LOW(e);
+    if (idx >= (uint32_t)(*s)->n_objs || !enlace_a_secas_en((*s)->buf, (*s)->buf_len, (*s)->first_off + (*s)->obj_offs[idx], false)) return false;
+    (*s)->lru_tick = ++doc->objstm_tick;
+    return true;
+}
+
+int bp_enlaces_a_secas(bp_doc *doc, bp_val *const *v, int i, int n) {
+    if (bp_lee != BP_LEE_TODO || bp_lee_propia) return i;
+    for (bool sigue = true; sigue && i < n;) {
+        pthread_mutex_lock(&doc->cache_mu);
+        bp_objstm_slot *s = &doc->objstm_cache[0];
+        for (const int tope = n - i > 64 ? i + 64 : n; sigue && i < tope; i += sigue)
+            sigue = v[i] && v[i]->type == BP_VAL_REF && enlace_a_secas(doc, v[i]->u.ref.num, &s);
+        pthread_mutex_unlock(&doc->cache_mu); /* cada 64, para no tener parados a los demás hilos */
+    }
+    return i;
 }
 
 bp_val *bp_load_obj(bp_doc *doc, bp_arena *arena, int obj_num) {

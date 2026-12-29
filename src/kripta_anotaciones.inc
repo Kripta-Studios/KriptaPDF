@@ -62,9 +62,9 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     int nx = 0, ne = 0;
     unsigned fuentes = 0; /* las de los campos sin apariencia */
     for (int i = 0; i < n; i++) {
-        bp_val *const cual = annots->u.arr.items[i];
-        if (cual && cual->type == BP_VAL_REF && bp_enlace_a_secas(doc, cual->u.ref.num)) continue; /* no se dibuja; hay páginas con miles */
-        bp_val *an = bp_resolve(doc, arena, cual);
+        i = bp_enlaces_a_secas(doc, annots->u.arr.items, i, n); /* no se dibujan; hay páginas con miles */
+        if (i == n) break;
+        bp_val *an = bp_resolve(doc, arena, annots->u.arr.items[i]);
         if (!an || an->type != BP_VAL_DICT) continue;
         int64_t f = bp_val_int(bp_dict_get_resolved(doc, arena, an, "F"), 0);
         if (f & (2 | 32)) continue; /* Hidden, NoView */

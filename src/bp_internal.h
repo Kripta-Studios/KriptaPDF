@@ -1047,8 +1047,9 @@ bp_val *bp_load_obj(bp_doc *doc, bp_arena *arena, int obj_num);
 /* ¿Se llega a stm desde el objeto num sin inflar nada? Es ese objeto, y no otro al que lleve, y su /Length tampoco está en un object
  * stream: si no, leerlo lo paga la página cada vez. */
 bool bp_flujo_a_mano(bp_doc *doc, int num, const bp_val *stm);
-/* ¿Se ve de pasada, sin analizarlo, que el objeto num es una anotación /Link sin /AP? Si hay la menor duda, false. */
-bool bp_enlace_a_secas(bp_doc *doc, int num);
+/* El primero de v[i..n) que no es una referencia a una anotación /Link sin /AP; n si lo son todos. Se mira de pasada, sin analizar los
+ * objetos, y a la menor duda se para en él. */
+int bp_enlaces_a_secas(bp_doc *doc, bp_val *const *v, int i, int n);
 bp_val *bp_resolve(bp_doc *doc, bp_arena *arena, bp_val *v);
 /* Contenido opcional (kripta_contenido_opcional.inc): ¿es visible el OCG u OCMD v (sin resolver: una referencia o un
  * diccionario)? Siempre true si el documento no apaga ningún OCG. */
