@@ -4115,6 +4115,11 @@ static inline void bp_pat_celdas(double v, double a0, double a1, double inv_paso
 
 #include "kripta_patron_rejilla.inc"
 
+/* ¿Se puede pintar p con muestras? */
+static inline bool bp_pat_ligera(const bp_pat_node *p) {
+    return p->peso * p->pisadas <= BP_PAT_MUCHO;
+}
+
 /* Lo que se ve de los hijos en su sitio (kripta_patron_vista.inc). */
 #define BP_PV_LADO 1024.0          /* píxeles de lado con los que se mira la celda para integrar sus hijos */
 #define BP_PV_CELDAS 1000.0        /* celdas del hijo que puede tocar un trozo; con más, ya se reparten por igual */
@@ -4128,6 +4133,11 @@ static void bp_pat_eval_sample(const bp_pat_node *root, double ox, double oy, do
                                double root_pstep, double huella, float *out_pm_rgb, float *out_a);
 static void bp_pa_dar_media(bp_pat_node *node);
 static bool bp_pv_vario(const bp_pat_node *node);
+
+/* El trabajo de una muestra: los nodos por los que baja y las figuras que mira en ellos. */
+static inline int bp_pv_cuesta(const bp_pat_node *p) {
+    return p->visitas + (int)fmin(0.25 * p->peso, BP_PV_NODO);
+}
 
 /* El punto i de [0, 1) x [0, 1): la sucesión de razón áurea en dos dimensiones, que los reparte por igual sin ir al paso de
  * ninguna red. */
@@ -4228,11 +4238,11 @@ static int bp_dedup_coords(double *arr, int n, double eps) {
  * cada uno en su figura. false si ya no queda trabajo o no hay memoria. */
 static bool bp_pat_media_puntos(bp_pat_node *node) {
     const int queda = node->pv_queda ? *node->pv_queda : BP_PV_NODO;
-    const int n = queda / node->visitas < BP_PV_MUESTRAS ? queda / node->visitas : BP_PV_MUESTRAS;
+    const int cuesta = bp_pv_cuesta(node), n = queda / cuesta < BP_PV_MUESTRAS ? queda / cuesta : BP_PV_MUESTRAS;
     if (n < BP_PV_MUESTRAS_MIN) return false;
     double (*vistas)[5] = (double (*)[5])calloc((size_t)node->n_ops, sizeof(*vistas));
     if (!vistas) return false;
-    if (node->pv_queda) *node->pv_queda -= n * node->visitas;
+    if (node->pv_queda) *node->pv_queda -= n * cuesta;
     double suma[4] = {0.0, 0.0, 0.0, 0.0};
     for (int i = 0; i < n; i++) {
         double x, y;
@@ -5065,7 +5075,8 @@ static inline bool bp_box_inside_op(const bp_pat_op *op, double bx0, double by0,
  * (ux, uy) y (vx, vy). Como en bp_pa_color_hoja: si la figura es mayor que ella, dentro se ven celdas enteras del hijo. */
 static inline const float *bp_pat_vista(const bp_pat_op *op, double ux, double uy, double vx, double vy, double huella) {
     if (!op->con_vista) return NULL;
-    if (op->x1 - op->x0 > huella * hypot(ux, vx) && op->y1 - op->y0 > huella * hypot(uy, vy)) return NULL;
+    const double w = op->x1 - op->x0, h = op->y1 - op->y0, k = huella * huella; /* sin raíces: va en cada muestra */
+    if (w * w > k * (ux * ux + vx * vx) && h * h > k * (uy * uy + vy * vy)) return NULL;
     return op->vista;
 }
 
@@ -5256,10 +5267,10 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                             double nvx = im.a * lvx + im.c * lvy;
                             double nvy = im.b * lvx + im.d * lvy;
                             p = ch;
-                            vista = bp_pat_vista(op, lux, luy, lvx, lvy, huella);
                             u = nu; v = nv;
+                            pstep = 0.5 * (sqrt(nux * nux + nuy * nuy) + sqrt(nvx * nvx + nvy * nvy));
+                            vista = pstep >= p->cutoff_pstep ? bp_pat_vista(op, lux, luy, lvx, lvy, huella) : NULL;
                             lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
-                            pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
                             op_idx = p->n_ops - 1;
                             descended = true;
                             break;
@@ -5288,10 +5299,10 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                             double nvx = im.a * lvx + im.c * lvy;
                             double nvy = im.b * lvx + im.d * lvy;
                             p = ch;
-                            vista = bp_pat_vista(op, lux, luy, lvx, lvy, huella);
                             u = nu; v = nv;
+                            pstep = 0.5 * (sqrt(nux * nux + nuy * nuy) + sqrt(nvx * nvx + nvy * nvy));
+                            vista = pstep >= p->cutoff_pstep ? bp_pat_vista(op, lux, luy, lvx, lvy, huella) : NULL;
                             lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
-                            pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
                             op_idx = p->n_ops - 1;
                             descended = true;
                             break;
@@ -5354,10 +5365,10 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                     double nvx = im.a * lvx + im.c * lvy;
                     double nvy = im.b * lvx + im.d * lvy;
                     p = ch;
-                    vista = bp_pat_vista(op, lux, luy, lvx, lvy, huella);
                     u = nu; v = nv;
+                    pstep = 0.5 * (sqrt(nux * nux + nuy * nuy) + sqrt(nvx * nvx + nvy * nvy));
+                    vista = pstep >= p->cutoff_pstep ? bp_pat_vista(op, lux, luy, lvx, lvy, huella) : NULL;
                     lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
-                    pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
                     descended = true;
                     break;
                 }
@@ -5655,7 +5666,7 @@ static void bp_p_pat_trozo(void *ctx, int k) {
 
 /* ¿Cuesta demasiado el relleno de j con muestras? */
 static bool bp_pat_demasiado(const bp_pat_job *j) {
-    return !j->solid_fill && !j->pa && j->cur_pat->peso * j->cur_pat->pisadas > BP_PAT_MUCHO;
+    return !j->solid_fill && !j->pa && !bp_pat_ligera(j->cur_pat);
 }
 
 /* ¿Se pinta el relleno de j con el árbol de root? Si es que sí, con su media calculada. */

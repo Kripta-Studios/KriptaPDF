@@ -62,12 +62,12 @@ static bool bp_pv_celdas(bp_pv_obra *V, const bp_pa_est *e, const bp_pa_pol *q, 
                 bp_pa_pol trozo = celda; /* bp_pa_kd lo gasta */
                 bp_pa_kd(e, 0, &trozo, &ac);
                 V->queda -= ac.trabajo;
-                const int n = V->queda / ch->visitas < BP_PV_MUESTRAS ? V->queda / ch->visitas : BP_PV_MUESTRAS;
+                const int cuesta = bp_pv_cuesta(ch), n = V->queda / cuesta < BP_PV_MUESTRAS ? V->queda / cuesta : BP_PV_MUESTRAS;
                 exacta = exacta && !ac.dudoso;
                 if (!ac.dudoso) {
                     for (int k = 0; k < 4; k++) t[k] = ac.s[k] / e->jac;
                 } else if (n >= BP_PV_MUESTRAS_MIN) {
-                    V->queda -= n * ch->visitas;
+                    V->queda -= n * cuesta;
                     for (int k = 0; k < 4; k++) t[k] = 0.0;
                     bp_pv_muestras(ch, &celda, area, n, t);
                 }
