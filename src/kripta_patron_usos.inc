@@ -133,37 +133,39 @@ static bool bp_patron_uso_unico(bp_doc *doc, bp_arena *arena, const bp_val *reso
     return u->t && bp_patron_uso_de(u->t, u->cap, obj)->n == 1;
 }
 
-/* Recorre el contenido [p, fin) y suma en usos los Do de cada objeto de dicc. false si algo no se entiende. */
+/* Recorre el contenido [p, fin) y suma en usos los Do de cada objeto de dicc. false si algo no se entiende. Solo se para en lo que empieza un
+ * nombre, una cadena o un comentario y en las letras de Do y BI, que son la orden si están solas. */
 static bool bp_form_usos_contar(bp_doc *doc, bp_arena *arena, const uint8_t *p, const uint8_t *fin, const bp_val *dicc, bp_patron_uso *usos,
                                 uint32_t cap) {
+    static const uint8_t mira[256] = {['('] = 1, ['%'] = 1, ['/'] = 1, ['B'] = 1, ['D'] = 1};
+    const uint8_t *const ini = p;
     uint32_t distintos = 0;
     char nombre[KF_NOMBRE_MAX + 1] = "";
     while (p < fin) {
         const uint8_t c = *p;
-        if (c == '(') {
+        if (!mira[c]) {
+            p++;
+        } else if (c == '(') {
             p = bp_patron_tras_cadena(p, fin);
         } else if (c == '%') {
             while (p < fin && *p != '\n' && *p != '\r') p++;
-        } else if (!bp_patron_regular(c) && c != '/') {
-            p++;
-        } else {
-            const uint8_t *q = c == '/' ? ++p : p;
+        } else if (c == '/') {
+            const uint8_t *q = ++p;
             while (p < fin && bp_patron_regular(*p)) p++;
             const size_t k = (size_t)(p - q);
-            if (c == '/') {
-                const bool vale = k > 0 && k <= KF_NOMBRE_MAX && !memchr(q, '#', k);
-                if (vale) memcpy(nombre, q, k);
-                nombre[vale ? k : 0u] = '\0';
-            } else if (k == 2 && q[0] == 'B' && q[1] == 'I') {
-                return false; /* los datos de una imagen en línea no son órdenes */
-            } else if (k == 2 && q[0] == 'D' && q[1] == 'o') {
-                const bp_val *v = nombre[0] ? bp_dict_get_resolved(doc, arena, dicc, nombre) : NULL;
-                if (!v || v->type != BP_VAL_STREAM || v->u.stream.obj_num <= 0) return false;
-                bp_patron_uso *u = bp_patron_uso_de(usos, cap, v->u.stream.obj_num);
-                if (u->obj == 0 && ++distintos > cap / 2u) return false;
-                u->obj = v->u.stream.obj_num;
-                u->n++;
-            }
+            const bool vale = k > 0 && k <= KF_NOMBRE_MAX && !memchr(q, '#', k);
+            if (vale) memcpy(nombre, q, k);
+            nombre[vale ? k : 0u] = '\0';
+        } else {
+            const uint8_t *q = p++;
+            if (p == fin || *p != (c == 'B' ? 'I' : 'o') || (q > ini && bp_patron_regular(q[-1])) || (p + 1 < fin && bp_patron_regular(p[1]))) continue;
+            if (c == 'B') return false; /* los datos de una imagen en línea no son órdenes */
+            const bp_val *v = nombre[0] ? bp_dict_get_resolved(doc, arena, dicc, nombre) : NULL;
+            if (!v || v->type != BP_VAL_STREAM || v->u.stream.obj_num <= 0) return false;
+            bp_patron_uso *u = bp_patron_uso_de(usos, cap, v->u.stream.obj_num);
+            if (u->obj == 0 && ++distintos > cap / 2u) return false;
+            u->obj = v->u.stream.obj_num;
+            u->n++;
         }
     }
     return true;
