@@ -515,7 +515,8 @@ typedef struct bp_ko_gasto {
     long pasos, baratas;           /* de bp_cuenta, lo que queda: una letra que no cabe guardada se paga cada vez */
 } bp_ko_gasto;
 /* No van, a propósito: los object streams (dec_objstm), que se pagan una vez; grupos, heredados, formas y
- * smask, que lleva bp_ko_cupos; y bp_cupo.trabajo, que no tiene tope. Con una cuenta más, decidir aquí si se gasta dos veces. */
+ * smask, que lleva bp_ko_cupos; bp_cupo.trabajo, que no tiene tope; bp_cupo.her_px, que es un tope;
+ * bp_cupo.densos, que solo gasta el contenido de la página. Con una cuenta más, decidir aquí si se gasta dos veces. */
 _Static_assert(sizeof(void *) != 8 || sizeof(long) != 8 || (sizeof(bp_cupo_pagina) == 112 && sizeof(bp_cuenta) == 128), "¿la repone bp_ko_gasto?");
 static bp_ko_gasto bp_ko_gastado(bp_doc *doc) {
     const bp_cuenta *const c = bp_cuenta_de(doc);
@@ -557,9 +558,10 @@ static void bp_ko_gasto_poner(bp_doc *doc, const bp_ko_gasto *g) {
 typedef struct bp_ko_cupos {
     int64_t grupos, heredados, smask, smask_tope;
     double herencias;
+    int64_t her_px;
 } bp_ko_cupos;
 static bp_ko_cupos bp_ko_cupos_ahora(void) {
-    return (bp_ko_cupos){bp_cupo.grupos, bp_cupo.heredados, bp_cupo.smask, bp_cupo.smask_tope, (double)bp_hc.gastado};
+    return (bp_ko_cupos){bp_cupo.grupos, bp_cupo.heredados, bp_cupo.smask, bp_cupo.smask_tope, (double)bp_hc.gastado, bp_hc.px};
 }
 static void bp_ko_cupos_poner(const bp_ko_cupos *c) {
     bp_cupo.grupos = c->grupos;
@@ -885,6 +887,7 @@ static bool bp_ko_silueta_empezar(bp_ko *ko, bp_res_cache *rc, const bp_val *res
     bp_ko_gasto_poner(doc, &ko->gasto);
     bp_ko_cupos_poner(&ko->cupos);
     bp_hc.gastado = ko->cupos.herencias;
+    bp_hc.px = ko->cupos.her_px;
     bp_ko_solo = (bp_ko_sin){true, bp_t3_nivel, bp_smask_n, bp_patron_dentro()};
     return true;
 }
@@ -897,6 +900,7 @@ static void bp_ko_silueta_acabar(bp_ko *ko, const bp_ko_otra *o) {
     const bp_ko_gasto g = bp_ko_gastado(doc);
     const double parte = (double)(g.inl - ko->gasto.inl + g.patrones - ko->gasto.patrones) / BP_INL_MAX_PINTURA +
                          (double)(g.rt - ko->gasto.rt) / (double)bp_rt_cupo.tope + (double)(bp_hc.gastado - ko->cupos.herencias) / BP_HER_TRABAJO +
+                         (double)(bp_hc.px - ko->cupos.her_px) / (double)(bp_cupo.her_px + BP_HER_PX_MIN) +
                          (double)(ko->gasto.texto - g.texto) / KF_MAX_PINTURA + (double)(ko->gasto.sueltas - g.sueltas) / KF_MAX_SUELTAS +
                          (double)(g.bytes - ko->gasto.bytes) / (double)bp_dec_para(doc, 0) +
                          (double)(g.copias - ko->gasto.copias) / BP_FORM_HOJAS_COPIAS + (g.hojas - ko->gasto.hojas) / BP_FORM_HOJAS_TOPE +
