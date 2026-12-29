@@ -977,12 +977,16 @@ static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, 
     if (memo && num >= doc->grupo_hojas_n) memo = NULL;
     if (memo && (__atomic_load_n(&memo[num], __ATOMIC_RELAXED) & 32u)) return false;
     if (!bp_fj_fusiona(doc, arena, form_res)) return false;
+    const int64_t leido = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
     size_t n = 0;
     uint8_t *datos = bp_decode_stream(doc, arena, form_stm, &n);
     const bool si = datos && n > 0 && bp_fj_solo_ops(doc, arena, datos, n, form_res, false) >= 2;
     bool hay_do = !datos;
     for (size_t i = 0; !hay_do && i + 1 < n; i++) hay_do = datos[i] == 'D' && datos[i + 1] == 'o';
-    if (memo && !hay_do && !bp_dec_dudar(doc)) __atomic_fetch_or(&memo[num], 32u, __ATOMIC_RELAXED);
+    if (memo && !hay_do && !bp_dec_dudar(doc)) {
+        __atomic_fetch_or(&memo[num], 32u, __ATOMIC_RELAXED);
+        bp_mg_libro.una_vez += __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED) - leido;
+    }
     free(datos);
     return si;
 }

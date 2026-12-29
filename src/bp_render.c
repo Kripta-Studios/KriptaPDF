@@ -707,7 +707,7 @@ typedef struct bp_mg_apuntado {
     bool mal;   /* algo ha dependido de lo que ya había salido en la página, o de algo que no se sabe repetir sin dibujarlo */
     int marcas; /* cuántas veces se ha apuntado un formulario como directo, contando las de las pasadas que se saltan */
     int n, obj[BP_MG_FORMULARIOS]; /* y cuáles */
-    int64_t una_vez; /* lo descodificado para mirar si uno se sobremuestrea (bp_fj_sobremuestrear): la próxima vez ya no se mira */
+    int64_t una_vez; /* lo descodificado para mirar si uno compone o se sobremuestrea (bp_fj_compone, bp_fj_sobremuestrear): la próxima vez ya no se mira */
 } bp_mg_apuntado;
 static _Thread_local bp_mg_apuntado bp_mg_libro;
 static void bp_mg_apuntar(int obj, int marcas) {
