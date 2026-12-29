@@ -54,7 +54,7 @@ int main(void) {
         } else {
             const uint8_t t[2] = {0, 255};
             for (int i = 0; i < (p < PINTAN ? TIRAS : DEMASIADOS); i++)
-                if (p == 1) rectangulo(&f, tensor, -404.0 + 708.0 * (i % EN_FILA) / EN_FILA, -10, 1.8, 320, 100, fondo, 3); /* inclinadas */
+                if (p == 1) rectangulo(&f, tensor, -99.0 + 403.0 * (i % EN_FILA) / EN_FILA, -10, 1.8, 320, 100, fondo, 3); /* inclinadas */
                 else rectangulo(&f, tensor, -4.0 + 308.0 * (i % EN_FILA) / EN_FILA, -10, 1.2, 320, 0, funcion ? t : fondo, funcion ? 1 : 3);
             rectangulo(&f, tensor, X0, Y0, X1 - X0, Y1 - Y0, 0, funcion ? t + 1 : cuadro, funcion ? 1 : 3);
         }
