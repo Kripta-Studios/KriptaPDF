@@ -226,7 +226,8 @@ static int bp_vt_llena(const double caja[4], bp_mat ctm, const int e[4]) {
 static bool bp_vt_patron(const bp_surface *surf, double x0, double y0, double x1, double y1, bp_pat_pagina *p) {
     int e[4];
     if (!bp_vt_entera(surf, e) || e[2] > BP_VT_LADO || e[3] > BP_VT_LADO) return false;
-    *p = (bp_pat_pagina){fmax(x0, e[0]), fmax(y0, e[1]), fmin(x1, (double)e[0] + e[2]), fmin(y1, (double)e[1] + e[3]), e[0], e[1]};
+    *p = (bp_pat_pagina){fmax(x0, e[0]), fmax(y0, e[1]), fmin(x1, (double)e[0] + e[2]), fmin(y1, (double)e[1] + e[3]), e[0], e[1],
+                         e[2], e[3]};
     return p->x0 < p->x1 && p->y0 < p->y1;
 }
 

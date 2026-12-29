@@ -150,7 +150,7 @@ int main(void) {
             j.wy = p->by0 + entre(0.0, p->ystep);
             j.ux = m.a; j.uy = m.b; j.vx = m.c; j.vy = m.d;
             j.surf = &surf;
-            plan = bp_pa_planear(&j, LADO * LADO, caso % 4 == 3 ? BP_PA_CELDA_HIJA : BP_PA_CELDA);
+            plan = bp_pa_planear(&j, &(bp_pa_todo){0, 0, LADO, LADO, LADO * LADO, 2.0 * LADO}, caso % 4 == 3 ? BP_PA_CELDA_HIJA : BP_PA_CELDA);
         }
         if (plan) {
             planes++;

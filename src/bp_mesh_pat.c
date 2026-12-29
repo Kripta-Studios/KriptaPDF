@@ -6000,7 +6000,7 @@ static int bp_pat_pintar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, co
     base_job.bm = bm;
     base_job.surf = surf;
     base_job.hilos = num_threads;
-    base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
+    base_job.pa = bp_pa_elegir(&base_job, iy0, iy1);
     if (!bp_pat_vale(&base_job, root)) return 1;
 #if defined(KRIPTA_B2)
     bp_b2_periodo(&base_job, iy0, iy1);

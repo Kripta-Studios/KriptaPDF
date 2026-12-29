@@ -1433,9 +1433,9 @@ int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh
  * (o no hay nada que pintar), 1 si el árbol no puede representar la celda (kripta_patron_mosaico.inc) y -1 si el patrón
  * no vale. */
 /* Un relleno con patrón en una ventana de la página (kripta_ventana.inc): su caja con la página entera, en píxeles de la ventana, y la
- * esquina de la página. NULL si no la hay o no se sabe. */
+ * esquina, el ancho y el alto de la página. NULL si no la hay o no se sabe. */
 typedef struct bp_pat_pagina {
-    double x0, y0, x1, y1, ex, ey;
+    double x0, y0, x1, y1, ex, ey, ancho, alto;
 } bp_pat_pagina;
 extern _Thread_local const bp_pat_pagina *bp_pat_entera;
 

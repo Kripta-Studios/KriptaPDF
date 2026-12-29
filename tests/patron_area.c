@@ -114,7 +114,7 @@ int main(void) {
             j.wy = p->by0 + (exacto ? 5.0 : entre(0.0, p->ystep));
             j.ux = m.a; j.uy = m.b; j.vx = m.c; j.vy = m.d;
             j.surf = &surf;
-            bp_pa_plan *plan = bp_pa_planear(&j, LADO * LADO, BP_PA_CELDA);
+            bp_pa_plan *plan = bp_pa_planear(&j, &(bp_pa_todo){0, 0, LADO, LADO, LADO * LADO, 2.0 * LADO}, BP_PA_CELDA);
             if (plan) {
                 planes++;
                 for (int i = 0; i < plan->n; i++) tablas += plan->est[i].tabla != NULL;

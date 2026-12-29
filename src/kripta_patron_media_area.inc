@@ -645,10 +645,18 @@ static void bp_pa_plan_liberar(bp_pa_plan *pl) {
     free(pl);
 }
 
-/* El plan del relleno de j, de npx píxeles, o NULL si su patrón no va por la media por área, sus ejes no se pueden
+/* Los píxeles de un relleno entero, [x0, x1) x [y0, y1), y el ancho más el alto de su lienzo. Si se pinta una ventana, los de la página,
+ * aunque caigan fuera de ella: el plan se elige con ellos, y así el trozo de la ventana sale como en la página. */
+typedef struct bp_pa_todo {
+    int x0, y0, x1, y1;
+    size_t npx;
+    double lienzo;
+} bp_pa_todo;
+
+/* El plan del relleno de j, de los píxeles T, o NULL si su patrón no va por la media por área, sus ejes no se pueden
  * invertir o no hay memoria. Los nodos se recorren por niveles, hasta BP_PA_MAX_EST; si no caben todos, sin ruta
  * rápida. */
-static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx, double celda) {
+static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, const bp_pa_todo *T, double celda) {
     const double det = j->ux * j->vy - j->vx * j->uy;
     if (j->solid_fill || !j->cur_pat->pa_ok || !isfinite(det) || det == 0.0) return NULL;
     const double D[4] = {j->vy / det, -j->vx / det, -j->uy / det, j->ux / det};
@@ -662,7 +670,7 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx, double celda) 
     memcpy(est[0].D, D, sizeof(D));
     est[0].corta = celda * celda;
     est[0].pieza = BP_PA_PIEZA_COSTE;
-    bp_pa_est_iniciar(&est[0], j->cur_pat, 0, (double)(j->surf->w + j->surf->h), j->wx, j->wy);
+    bp_pa_est_iniciar(&est[0], j->cur_pat, 0, T->lienzo, j->wx, j->wy);
     int n = 1;
     plan->piezas = false;
     double lejos = 0.0;
@@ -709,7 +717,7 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx, double celda) 
         }
         /* Las tablas, si entre todas no tienen más rectángulos que píxeles el relleno: con menos no salen a cuenta. */
         const size_t rejilla = (size_t)(p->pa_rejilla->ex * p->pa_rejilla->ey);
-        if (e->tabla || en_tablas + rejilla > npx || en_tablas + rejilla > BP_PA_MAX_TABLAS) continue;
+        if (e->tabla || en_tablas + rejilla > T->npx || en_tablas + rejilla > BP_PA_MAX_TABLAS) continue;
         e->tabla = bp_pa_tabla(e);
         if (e->tabla) plan->bytes += e->tabla->bytes;
         en_tablas += rejilla;

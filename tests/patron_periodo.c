@@ -67,7 +67,7 @@ int main(void) {
     j.cur_pat = &p;
     j.ux = j.vy = j.alpha = 1.0;
     j.surf = &surf;
-    j.pa = bp_pa_planear(&j, LADO * LADO, BP_PA_CELDA);
+    j.pa = bp_pa_planear(&j, &(bp_pa_todo){0, 0, LADO, LADO, LADO * LADO, 2.0 * LADO}, BP_PA_CELDA);
     bp_b2_periodo(&j, 0, LADO);
     COMPROBAR(j.pa && j.b2, "el relleno no tiene periodo");
     if (!j.pa || !j.b2) return resultado("patron_periodo");

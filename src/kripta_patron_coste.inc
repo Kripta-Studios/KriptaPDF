@@ -6,7 +6,7 @@
  * las muestras. Antes de pintar se hacen las cuentas en unos cuantos píxeles repartidos por el relleno: lo que recorre
  * cada camino, en instrucciones más o menos. Si la media por área sale cara, se prueba con la media de los hijos cuya
  * celda es pequeña, que es lo que toman las muestras; si aún así lo es, el relleno va con muestras. La decisión es del
- * relleno entero y solo depende de él, no de los hilos ni de la máquina. */
+ * relleno entero y solo depende de él, no de los hilos, de la máquina ni de la ventana de la página que se pida. */
 
 #define BP_PA_CARO 1.25         /* lo más que puede costar la media por área, en veces lo que las muestras */
 #define BP_PA_PRUEBA 256        /* píxeles en los que se mira */
@@ -14,10 +14,10 @@
 #define BP_PA_CELDA_HIJA (5.0 / 3.0) /* lado de celda (px) por debajo del cual un hijo vale su media si sale caro */
 
 /* El píxel i de los que se miran: van por la sucesión de razón áurea en dos dimensiones, que los reparte por igual. */
-static void bp_pa_pixel(const bp_pat_job *j, int y0, int y1, int i, int *px, int *py) {
+static void bp_pa_pixel(const bp_pa_todo *T, int i, int *px, int *py) {
     const double a = 0.5 + 0.7548776662466927 * i, b = 0.5 + 0.5698402909980532 * i;
-    *px = j->ix0 + (int)((a - floor(a)) * (j->ix1 - j->ix0));
-    *py = y0 + (int)((b - floor(b)) * (y1 - y0));
+    *px = T->x0 + (int)((a - floor(a)) * (T->x1 - T->x0));
+    *py = T->y0 + (int)((b - floor(b)) * (T->y1 - T->y0));
 }
 
 /* Lo que cuesta bp_pat_eval_sample en (u, v) del patrón p. */
@@ -100,7 +100,8 @@ static double bp_pa_coste_area(const bp_pa_plan *pl, int px, int py) {
 typedef struct bp_pa_prueba {
     const bp_pa_plan *pl;
     const bp_pat_job *j;
-    int y0, y1, n;
+    const bp_pa_todo *T;
+    int n;
     double area[BP_PA_PRUEBA], muestras[BP_PA_PRUEBA];
 } bp_pa_prueba;
 
@@ -109,20 +110,19 @@ static void bp_pa_prueba_trozo(void *ctx, int trozo) {
     const int i0 = trozo * BP_PA_PRUEBA_TROZO, i1 = i0 + BP_PA_PRUEBA_TROZO < P->n ? i0 + BP_PA_PRUEBA_TROZO : P->n;
     for (int i = i0; i < i1; i++) {
         int px, py;
-        bp_pa_pixel(P->j, P->y0, P->y1, i, &px, &py);
+        bp_pa_pixel(P->T, i, &px, &py);
         P->area[i] = bp_pa_coste_area(P->pl, px, py);
         P->muestras[i] = bp_pa_coste_muestras(P->j, px, py);
     }
 }
 
 /* ¿Cuesta el relleno de j bastante más con el plan que con muestras? */
-static bool bp_pa_caro(const bp_pa_plan *pl, const bp_pat_job *j, int y0, int y1, size_t npx) {
+static bool bp_pa_caro(const bp_pa_plan *pl, const bp_pat_job *j, const bp_pa_todo *T) {
     bp_pa_prueba P;
     P.pl = pl;
     P.j = j;
-    P.y0 = y0;
-    P.y1 = y1;
-    P.n = npx / 64 < BP_PA_PRUEBA ? (int)(npx / 64) : BP_PA_PRUEBA;
+    P.T = T;
+    P.n = T->npx / 64 < BP_PA_PRUEBA ? (int)(T->npx / 64) : BP_PA_PRUEBA;
     bp_p_repartir(bp_pa_prueba_trozo, &P, (P.n + BP_PA_PRUEBA_TROZO - 1) / BP_PA_PRUEBA_TROZO, P.n < BP_PA_PRUEBA ? 1 : j->hilos);
     double area = 0.0, muestras = 0.0;
     for (int i = 0; i < P.n; i++) {
@@ -132,22 +132,32 @@ static bool bp_pa_caro(const bp_pa_plan *pl, const bp_pat_job *j, int y0, int y1
     return area > BP_PA_CARO * muestras;
 }
 
-/* El plan más barato para j, en las filas [y0, y1), o NULL si va con muestras. */
-static bp_pa_plan *bp_pa_barato(const bp_pat_job *j, int y0, int y1, size_t npx) {
-    bp_pa_plan *pl = bp_pa_planear(j, npx, BP_PA_CELDA);
-    if (!pl || !pl->piezas || !bp_pa_caro(pl, j, y0, y1, npx)) return pl;
+/* El plan más barato para j, o NULL si va con muestras. */
+static bp_pa_plan *bp_pa_barato(const bp_pat_job *j, const bp_pa_todo *T) {
+    bp_pa_plan *pl = bp_pa_planear(j, T, BP_PA_CELDA);
+    if (!pl || !pl->piezas || !bp_pa_caro(pl, j, T)) return pl;
     const bool hijos = pl->est[0].hijos != 0;
     bp_pa_plan_liberar(pl);
-    pl = hijos ? bp_pa_planear(j, npx, BP_PA_CELDA_HIJA) : NULL;
-    if (!pl || !bp_pa_caro(pl, j, y0, y1, npx)) return pl;
+    pl = hijos ? bp_pa_planear(j, T, BP_PA_CELDA_HIJA) : NULL;
+    if (!pl || !bp_pa_caro(pl, j, T)) return pl;
     bp_pa_plan_liberar(pl);
     return NULL;
 }
 
-/* El plan con el que se pinta j, o NULL. Se elige con el tope BP_PA_PIEZA_COSTE y se pinta con BP_PA_PIEZA: el dibujo fino
- * cuesta algo más, y contarlo mandaría a las muestras patrones que con la media por área salen mucho mejor. */
-static bp_pa_plan *bp_pa_elegir(const bp_pat_job *j, int y0, int y1, size_t npx) {
-    bp_pa_plan *pl = bp_pa_barato(j, y0, y1, npx);
+/* El plan con el que se pinta j, en las filas [y0, y1), o NULL. Se elige con el tope BP_PA_PIEZA_COSTE y se pinta con
+ * BP_PA_PIEZA: el dibujo fino cuesta algo más, y contarlo mandaría a las muestras patrones que con la media por área salen mucho
+ * mejor. */
+static bp_pa_plan *bp_pa_elegir(const bp_pat_job *j, int y0, int y1) {
+    const bp_pat_pagina *p = bp_pat_entera;
+    bp_pa_todo T = {j->ix0, y0, j->ix1, y1, 0, p ? p->ancho + p->alto : (double)(j->surf->w + j->surf->h)};
+    if (p) {
+        T.x0 = (int)floor(p->x0);
+        T.y0 = (int)floor(p->y0);
+        T.x1 = (int)ceil(p->x1);
+        T.y1 = (int)ceil(p->y1);
+    }
+    T.npx = (size_t)(T.x1 - T.x0) * (size_t)(T.y1 - T.y0);
+    bp_pa_plan *pl = bp_pa_barato(j, &T);
     for (int i = 0; pl && i < pl->n; i++) pl->est[i].pieza = BP_PA_PIEZA;
     return pl;
 }

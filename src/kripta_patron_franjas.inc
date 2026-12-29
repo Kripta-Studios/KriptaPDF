@@ -160,7 +160,7 @@ static int bp_bg1_montar(bp_doc *doc, bp_bg1_patron *pj, const bp_val *pat_stm, 
     base_job.bm = bm;
     base_job.surf = surf;
     base_job.hilos = num_threads;
-    base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
+    base_job.pa = bp_pa_elegir(&base_job, iy0, iy1);
     pj->base_job = base_job;
     pj->iy0 = iy0;
     pj->iy1 = iy1;
