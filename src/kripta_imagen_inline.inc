@@ -9,7 +9,8 @@
  *   3. Datos: si el diccionario da /L (o /Length) o, sin filtros, el tamaño se calcula de W, H, BPC y los
  *      componentes, se leen esos bytes y se comprueba que siga EI; si no, se busca EI tras un blanco o tras el
  *      fin de los datos (bp_inl_buscar_ei), fuera de los bytes que el filtro da por datos (bp_inl_encajan), seguido de blanco,
- *      delimitador o fin, y de algo que parezca contenido (no binario). Tope BP_INL_DATOS_MAX.
+ *      delimitador o fin, y de algo que parezca contenido (no binario). En Flate, además, el flujo tiene que haber acabado
+ *      (bp_inl_sigue_flate). Tope BP_INL_DATOS_MAX.
  *   4. Claves y nombres abreviados (tabla 93: BPC CS D DP F H IM I W L; G RGB CMYK I AHx A85 LZW Fl RL CCF DCT)
  *      a los nombres de un XObject imagen; un /CS con nombre que no sea de dispositivo se busca en
  *      /Resources /ColorSpace.
@@ -327,10 +328,123 @@ static void bp_inl_en_vano(bp_inl_saldo *s, const bp_inl_mirado *m, size_t n) {
     s->vano += fuera < m->tramos ? fuera : m->tramos;
 }
 
+/* Unos datos Flate los acaba su último bloque (RFC 1951, 3.2.3), lleven dentro lo que lleven: para saber si un EI es suyo se inflan, sin
+ * guardar lo que sale. Se empieza al encontrar el primer EI que valdría, y se sigue por donde se iba. */
+#define BP_INL_SALE 65536u
+#define BP_INL_INFLADO_MAX ((size_t)1 << 30) /* lo que pueden dar entre todas las imágenes de un contenido; después, vale el primer EI */
+#define BP_INL_VANO 128u                     /* bytes que se inflan por lo que cuesta mirar un tramo */
+typedef struct bp_inl_inflado {
+    bp_zstream z;
+    uint8_t *sale;
+    size_t van; /* bytes de los datos que ya han entrado */
+    size_t dan; /* los que han salido */
+    size_t tam; /* los de la imagen, sin filtros, o 0 si no se sabe */
+    enum { BP_INL_SIN_EMPEZAR, BP_INL_A_MEDIAS, BP_INL_ENTERO, BP_INL_NO_SE_SABE } como;
+} bp_inl_inflado;
+
+static void bp_inl_empezar(bp_inl_inflado *x, const uint8_t *d, size_t n) {
+    x->como = BP_INL_NO_SE_SABE;
+    if (!d || n < 3 || (d[0] & 0x0F) != 8 || (d[0] * 256 + d[1]) % 31 != 0 || (d[1] & 0x20)) return;
+    if (!(x->sale = (uint8_t *)malloc(BP_INL_SALE)) || bp_inflateInit2(&x->z, -15) != Z_OK) {
+        free(x->sale);
+        x->sale = NULL;
+        return;
+    }
+    x->van = 2;
+    x->como = BP_INL_A_MEDIAS;
+}
+
+static void bp_inl_dejar(bp_inl_inflado *x) {
+    if (x->sale) bp_inflateEnd(&x->z);
+    free(x->sale);
+}
+
+/* Infla los n bytes siguientes; devuelve los que ha usado, que son menos si el flujo acaba en ellos o está roto. */
+static size_t bp_inl_inflar(bp_inl_inflado *x, bp_inl_saldo *s, const uint8_t *p, size_t n) {
+    size_t usa = 0;
+    while (x->como == BP_INL_A_MEDIAS && usa < n) {
+        const unsigned da = n - usa < BP_INL_DATOS_MAX ? (unsigned)(n - usa) : BP_INL_DATOS_MAX;
+        x->z.next_in = (uint8_t *)(uintptr_t)(p + usa);
+        x->z.avail_in = da;
+        do {
+            x->z.next_out = x->sale;
+            x->z.avail_out = BP_INL_SALE;
+            const int r = bp_inflate(&x->z, Z_NO_FLUSH);
+            const size_t sale = BP_INL_SALE - x->z.avail_out;
+            x->dan += sale;
+            s->inflado += sale;
+            if (r == Z_STREAM_END) x->como = BP_INL_ENTERO;
+            else if ((r != Z_OK && r != Z_BUF_ERROR) || s->inflado > BP_INL_INFLADO_MAX) x->como = BP_INL_NO_SE_SABE;
+        } while (x->como == BP_INL_A_MEDIAS && (x->z.avail_in > 0 || x->z.avail_out == 0));
+        usa += da - x->z.avail_in;
+    }
+    x->van += usa;
+    return usa;
+}
+
+/* Los n bytes siguientes son datos. */
+static void bp_inl_tomar(bp_inl_rd *r, bp_inl_buf *pb, size_t n, size_t *pasa) {
+    bp_inl_poner(pb, *r->pp, n);
+    *r->pp += n;
+    *pasa += n;
+}
+
+/* Si el flujo que acaba en *pp lleva detrás su suma, que puede faltar o estar cortada, y EI, los pasa. */
+static bool bp_inl_tras_flate(bp_inl_rd *r, bp_inl_buf *pb, size_t *pasa) {
+    bp_inl_asegurar(r, 80);
+    for (size_t k = 5; k-- > 0;) {
+        if ((size_t)(*r->pend - *r->pp) < k || !bp_inl_hay_ei(*r->pp + k, *r->pend)) continue;
+        bp_inl_tomar(r, pb, k, pasa);
+        while (bp_inl_blanco(**r->pp)) ++*r->pp;
+        *r->pp += 2;
+        return true;
+    }
+    return false;
+}
+
+typedef enum bp_inl_ei { BP_INL_ES_EI, BP_INL_ES_DATO, BP_INL_PASADO } bp_inl_ei;
+
+/* ¿Es de los datos el EI cuya E se acaba de leer? Los n bytes de antes están en d. Si con ellos el flujo no ha acabado se sigue inflando, y
+ * hasta saberlo no se pasa nada: si está roto, o se acaba el contenido, ese EI es el bueno. Son datos si el flujo acaba más allá y detrás va
+ * EI (PASADO: se ha pasado también), o si llena una ventana entera sin un fallo (DATO). Un contenido que se repite puede llenarla detrás de
+ * uno cortado, pero entonces sale mucho más de lo que ocupa la imagen. */
+static bp_inl_ei bp_inl_sigue_flate(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_inflado *x, const uint8_t *d, size_t n, size_t *pasa) {
+    if (x->como == BP_INL_SIN_EMPEZAR) bp_inl_empezar(x, d, n);
+    if (x->como == BP_INL_A_MEDIAS) (void)bp_inl_inflar(x, r->saldo, d + x->van, n - x->van);
+    if (x->como != BP_INL_A_MEDIAS) return BP_INL_ES_EI;
+    if (bp_inl_puede(r->saldo, 0) == 0) {
+        x->como = BP_INL_NO_SE_SABE;
+        return BP_INL_ES_EI;
+    }
+    (void)bp_inl_inflar(x, r->saldo, (const uint8_t *)"E", 1);
+    for (bool primera = true;; primera = false) {
+        bp_inl_asegurar(r, BP_INL_VENTANA);
+        const uint8_t *const p = *r->pp, *const end = bp_inl_vista(r);
+        const size_t hay = (size_t)(end - p), usa = bp_inl_inflar(x, r->saldo, p, hay);
+        const bool cabe = x->tam == 0 || x->dan / 4u <= x->tam + BP_INL_SALE;
+        const bool llena = hay == BP_INL_VENTANA && ((x->como == BP_INL_A_MEDIAS && cabe) || (x->como == BP_INL_ENTERO && hay - usa < 80));
+        if (primera && !llena) {
+            bool ei = false;
+            for (size_t k = 0; x->como == BP_INL_ENTERO && k <= 4 && k <= hay - usa; k++) ei |= bp_inl_hay_ei(p + usa + k, end);
+            if (!ei) {
+                x->como = BP_INL_NO_SE_SABE;
+                r->saldo->vano += usa / BP_INL_VANO + 1;
+                return BP_INL_ES_EI;
+            }
+        }
+        if (primera) bp_inl_put(pb, 'E');
+        if (x->como == BP_INL_A_MEDIAS && !llena) x->como = BP_INL_NO_SE_SABE; /* cortado */
+        if (x->como == BP_INL_NO_SE_SABE) return BP_INL_ES_DATO;
+        bp_inl_tomar(r, pb, usa, pasa);
+        if (x->como == BP_INL_ENTERO) return bp_inl_tras_flate(r, pb, pasa) ? BP_INL_PASADO : BP_INL_ES_DATO;
+    }
+}
+
 /* Paso 3 sin longitud conocida: copia en *pb hasta EI, y lo consume; en *pasa suma los bytes por los que pasa, se guarden o no. Delante de
  * EI va un blanco, pero los datos con filtro saben dónde acaban: detrás de su fin puede ir pegado. En ASCII85, «EI» y los delimitadores
  * también son datos: hasta su fin, solo vale un EI entre blancos. */
-static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin, size_t *pasa) {
+static bool bp_inl_buscar_con(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin, size_t *pasa, bp_inl_inflado *x) {
+    const uint8_t *const datos = r->cr ? NULL : *r->pp; /* con lector, el búfer se mueve: están en pb */
     int prev = -1, antes = -1;
     bool acabado = false; /* ya ha salido «~>», o «>» */
     for (;;) {
@@ -371,6 +485,14 @@ static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin, size_
             const int d = hay > 1 ? p[1] : -1;
             const bool entre_blancos = fin == BP_INL_A85 ? !acabado : !blanco && binario;
             if (d < 0 || ((bp_inl_blanco(d) || (bp_inl_delim(d) && !entre_blancos)) && (acabado || bp_inl_sigue_contenido(p + 1, *r->pend)))) {
+                if (fin == BP_INL_FLATE) {
+                    const bp_inl_ei es = bp_inl_sigue_flate(r, pb, x, datos ? datos : pb->roto ? NULL : pb->d, *pasa - 1, pasa);
+                    if (es == BP_INL_PASADO) return true;
+                    if (es == BP_INL_ES_DATO) {
+                        antes = prev = 'E'; /* uno que no es blanco: los que han pasado pueden no estar ya en el búfer */
+                        continue;
+                    }
+                }
                 (*r->pp)++;
                 if (pb->n > 0 && prev >= 0 && blanco) pb->n--; /* el blanco antes de EI */
                 return true;
@@ -380,6 +502,16 @@ static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin, size_
         antes = prev;
         prev = c;
     }
+}
+
+/* tam: los bytes de la imagen sin filtros, si se saben; solo se mira en Flate. */
+static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin, size_t tam, size_t *pasa) {
+    bp_inl_inflado x;
+    memset(&x, 0, sizeof(x));
+    x.tam = tam;
+    const bool acaba = bp_inl_buscar_con(r, pb, fin, pasa, &x);
+    bp_inl_dejar(&x);
+    return acaba;
 }
 
 /* Paso 3 con longitud: lee n bytes; luego blancos y EI. Si EI no está ahí, sigue buscándolo (los datos
@@ -403,7 +535,7 @@ static bool bp_inl_leer_n(bp_inl_rd *r, bp_inl_buf *pb, size_t n) {
     }
     bp_inl_buf sobra = {NULL, 0, 0, BP_INL_DATOS_MAX, false};
     size_t pasa = 0;
-    bool ok = bp_inl_buscar_ei(r, &sobra, BP_INL_CRUDO, &pasa);
+    bool ok = bp_inl_buscar_ei(r, &sobra, BP_INL_CRUDO, 0, &pasa);
     free(sobra.d);
     return ok;
 }
@@ -680,7 +812,7 @@ static bool bp_inl_leer(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp
     bp_inl_poner(pb, *r->pp, n);
     *pp += n;
     size_t pasa = 0;
-    const bool acaba = bp_inl_buscar_ei(r, pb, fin, &pasa);
+    const bool acaba = bp_inl_buscar_ei(r, pb, fin, fin == BP_INL_FLATE ? bp_inl_tam_crudo(doc, arena, dict) : 0, &pasa);
     if (n == 0) bp_inl_en_vano(r->saldo, &m, pasa);
     return acaba;
 }

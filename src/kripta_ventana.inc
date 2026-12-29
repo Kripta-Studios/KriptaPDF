@@ -477,7 +477,7 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
     double num6[6] = {0.0};
     int nq = 0;
     const bp_rs_marco *const fuera = m->fuera;
-    bp_inl_saldo saldo_inl = {0, 0, 0};
+    bp_inl_saldo saldo_inl = {0};
     bp_vt_recortes *rec = d && imagenes && !m->hay ? bp_vt_rec_abrir(fuera, caja, fm, hondo) : NULL;
     for (size_t i = 0; d && i < n && nq < BP_VT_ESTADOS && !(m->hay && !apuntar);) {
         const size_t i0 = i;

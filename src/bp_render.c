@@ -6,6 +6,7 @@
 #include "kripta_profile.h" /* perfil por host; siempre lo primero */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
+#include "kripta_inflado.h"
 #include "kripta_fuentes.h"
 #if defined(KRIPTA_P6)
 #include "kripta_hilos_trozos.h"
@@ -1941,7 +1942,7 @@ static inline bool bp_c1_en_la_orilla(double x0, double y0, double x1, double y1
 }
 /* Lo que se ha mirado en vano buscando dónde acaban las imágenes en línea de un contenido, de principio a fin (kripta_imagen_inline.inc). */
 typedef struct bp_inl_saldo {
-    size_t vano, da, imagenes;
+    size_t vano, da, imagenes, inflado;
 } bp_inl_saldo;
 static void bp_saltar_imagen_linea(bp_doc *doc, bp_arena *arena, const bp_val *resources, bp_inl_saldo *saldo, const uint8_t **pp, const uint8_t *end);
 #include "kripta_ventana.inc" /* las decisiones de un formulario, con la página entera aunque se dibuje por ventanas */
@@ -7906,7 +7907,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
     bp_gstate *const gs_stack = gs_grande ? gs_grande : gs_propia;
     const int niveles = gs_grande ? BP_PAGINA_GSTATE : BP_MAX_GSTATE;
     int gs_top = 0;
-    bp_inl_saldo saldo_inl = {0, 0, 0};
+    bp_inl_saldo saldo_inl = {0};
     bp_gs_hondos hondos = {0};
     bp_gstate_init_default(&gs_stack[0], base_ctm);
     if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_fuente_type3.inc) */
@@ -12483,7 +12484,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
 
     bp_op_val ops[BP_MAX_OPS];
     int n_ops = 0;
-    bp_inl_saldo saldo_inl = {0, 0, 0};
+    bp_inl_saldo saldo_inl = {0};
     bp_tok_buf tb;
     bp_tok_buf_init(&tb);
     bp_res_cache rc;

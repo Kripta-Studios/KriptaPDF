@@ -198,16 +198,16 @@ if(PROJECT_IS_TOP_LEVEL)
             imagen_capa mosaico_franjas lote_superficie trazos_formulario recorte_grande mosaicos_memoria color_tabla
             mascara_bits mascara_adelantada degradado_recorte cid_sin_memoria numeros_salteados grupo_imagenes
             lienzo_hijo trazos_tramos imagen_area imagen_una_vez jbig2_guardados formularios_pagina recorte_omitido
-            knockout_opaco formulario_suelto formulario_dos_veces patron_una_celda ramas_repetidas color_heredado memoria_estrenada
-            capas_formulario pinturas_pequenas recorte_tandas listas_releidas recorte_capas pila_sin_memoria
-            texto_fuentes campos_sin_apariencia imagen_sobra flujos_sin_fin paginas_grandes recorte_nulo
-            jpeg_por_filas imagen_bits_lista imagen_celdas lienzo_reabierto activar_sin_memoria numeros_menos
-            trazo_patron_memoria perfil_sin_memoria formularios_llenan mascara_releida trazos_lista tope_virtual
-            recorte_fino coma_decimal dibujo_sin_memoria cerrar_a_la_vez capas_cadena fichero_cortado mapa_sin_memoria
-            capas_texto holgura_grupos mascara_foto copias_mascara mascara_guardada lienzo_menudo grupo_primero aparte_mascara
-            xref_cadena jpeg_barridos combinados jpx_ordenes paginas_crecen grupo_vacio grupos_presupuesto fundir_detalle
-            imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado anotaciones_muchas recorte_repeticiones
-            formularios_hondos)
+            knockout_opaco formulario_suelto formulario_dos_veces patron_una_celda ramas_repetidas color_heredado
+            memoria_estrenada capas_formulario pinturas_pequenas recorte_tandas listas_releidas recorte_capas
+            pila_sin_memoria texto_fuentes campos_sin_apariencia imagen_sobra flujos_sin_fin paginas_grandes
+            recorte_nulo jpeg_por_filas imagen_bits_lista imagen_celdas lienzo_reabierto activar_sin_memoria
+            numeros_menos trazo_patron_memoria perfil_sin_memoria formularios_llenan mascara_releida trazos_lista
+            tope_virtual recorte_fino coma_decimal dibujo_sin_memoria cerrar_a_la_vez capas_cadena fichero_cortado
+            mapa_sin_memoria capas_texto holgura_grupos mascara_foto copias_mascara mascara_guardada lienzo_menudo
+            grupo_primero aparte_mascara xref_cadena jpeg_barridos combinados jpx_ordenes paginas_crecen grupo_vacio
+            grupos_presupuesto fundir_detalle imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado
+            anotaciones_muchas recorte_repeticiones formularios_hondos imagen_linea_flate)
         kripta_prueba(${nombre})
     endforeach()
     set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal
@@ -234,6 +234,7 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(kripta_imagen_repetida PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_imagen_ampliada PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_imagen_filas PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_imagen_linea_flate PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_limites_repetidos PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_fichas PRIVATE ZLIB::ZLIB)
     find_package(Threads REQUIRED)

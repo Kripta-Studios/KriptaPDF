@@ -98,7 +98,7 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
     unsigned trazos = 0, siguiente = 1;
     unsigned pila[BP_MAX_GSTATE], usa = 0, propio = 0; /* propio: lo que ya ha puesto el formulario */
     int tope = 0, hondos = 0, n_ops = 0; /* hondos: los q que no caben en pila */
-    bp_inl_saldo saldo_inl = {0, 0, 0};
+    bp_inl_saldo saldo_inl = {0};
     bp_op_val ops[BP_MAX_OPS];
     bp_tok_buf tb;
     bp_tok_buf_init(&tb);

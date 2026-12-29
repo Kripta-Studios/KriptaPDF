@@ -121,7 +121,7 @@ static bp_cota_suma bp_cota_contenido(bp_cota *c, const uint8_t *d, size_t n, co
     const uint8_t *p = d, *fin = d + n, *ini = d; /* ini: antes de los operandos */
     char op[32];
     int n_ops = 0;
-    bp_inl_saldo saldo_inl = {0, 0, 0};
+    bp_inl_saldo saldo_inl = {0};
     while (!c->no) {
         if (n_ops == 0) ini = p;
         p = bp_her_saltar(p, fin, c->ops, &n_ops);
