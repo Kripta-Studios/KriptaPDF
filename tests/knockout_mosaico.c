@@ -35,11 +35,11 @@ static const caso casos[] = {
     {RELLENO " " RELLENO, "/A gs " TINTA, {191, 191, 64}}
 };
 
-static pdf hacer(const caso *c) {
+static pdf hacer(const caso *c, int lado) {
     pdf p = {0};
     pdf_arbol(&p, 2, 3, 1);
     for (int i = 0; i < 2; i++)
-        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 96] /Contents 5 0 R /Resources << /XObject << /K %d 0 R >> >> >>", 6 + i);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 5 0 R /Resources << /XObject << /K %d 0 R >> >> >>", lado, lado, 6 + i);
     pdf_contenido(&p, "1 1 0 rg 0 0 96 96 re f /K Do");
     texto t = {0};
     poner(&t, "1 0 0 rg 0 0 96 96 re f %s", c->objeto);
@@ -88,11 +88,39 @@ static void ventanas(bp_doc *d, int k, int i) {
     }
 }
 
+/* El grupo ocupa un cuarto de página y toda la ventana. Cabe al contar la página completa. Cada objeto
+ * sustituye al anterior en la misma celda, de modo que tiene que salir el color de una sola pasada. */
+static void muchas(bool en_formulario) {
+    enum { V = 320, P = 2 * V };
+    static uint8_t pagina[4 * P * P], ventana[4 * V * V];
+    texto t = {0};
+    for (int j = 0; j < 52; j++) poner(&t, "%s", en_formulario ? "/H Do " : "/Pattern cs /P scn 0 0 96 96 re f ");
+    const caso c = {t.b, "/A gs " TINTA, {191, 191, 64}};
+    pdf p = hacer(&c, 192);
+    free(t.b);
+    bp_doc *d = pdf_abrir(&p);
+    bp_render_opts o = {.num_threads = 4, .use_viewport = 1, .vx1 = .5, .vy0 = .5, .vy1 = 1};
+    COMPROBAR(!bp_render_page(d, 1, V, V, &o, ventana), "ventana del mosaico repetido");
+    dibujar(d, 1, P, P, 1, pagina);
+    comprobar_punto(pagina, P, 1, 50, V / 2, c.dentro, 2);
+    comprobar_punto(ventana, V, 1, 50, V / 2, c.dentro, 2);
+    int peor = 0;
+    for (int y = 0; y < V; y++) {
+        for (int a = 0; a < 4 * V; a++) {
+            const int m = abs(pagina[4 * P * (y + V) + a] - ventana[4 * V * y + a]);
+            if (m > peor) peor = m;
+        }
+    }
+    COMPROBAR(peor <= 2, "mosaico repetido %s, ventana a %d niveles", en_formulario ? "en formulario" : "directo", peor);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     static const uint8_t rojo[3] = {255, 0, 0};
     for (int k = 0; k < (int)(sizeof(casos) / sizeof(*casos)); k++) {
         const caso *c = &casos[k];
-        pdf p = hacer(c);
+        pdf p = hacer(c, 96);
         bp_doc *d = pdf_abrir(&p);
         for (int i = 0; i < 2; i++) {
             dibujar(d, i, L, L, 1, ref[i]);
@@ -112,5 +140,7 @@ int main(void) {
         bp_close(d);
         pdf_liberar(&p);
     }
+    muchas(false);
+    muchas(true);
     return resultado("knockout_mosaico");
 }

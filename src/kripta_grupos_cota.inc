@@ -3,8 +3,9 @@
  *
  * Un knockout que se queda sin presupuesto a medias sale muy distinto, y si pasa en la página y no en una de sus ventanas, no se parecen. Aquí se
  * decide antes de pintar el primero, una vez para todos los de la página. Se suma lo que costarían, con sus repeticiones, mirando los contenidos: los
- * píxeles de cada grupo, los de cada objeto de un knockout y los de volver a dibujar los formularios que lleva (bp_ko_silueta_empezar). Si cabe en el
- * tope, se pintan así y el presupuesto ya no se acaba. Si no cabe, ninguno: el presupuesto se gasta y se acaba como siempre, el fondo de un grupo de
+ * píxeles de cada grupo, los de cada objeto de un knockout y los de volver a dibujar los formularios, mosaicos y glifos que lleva.
+ * Si caben, solo queda por cobrar el trabajo interior de las formas (bp_ko_silueta_acabar). Si no cabe, ninguno: el presupuesto
+ * se gasta y se acaba como siempre, el fondo de un grupo de
  * dentro es lo que el knockout lleva pintado, y su alfa vale por su forma.
  *
  * La decisión es la misma en la página y en sus ventanas, a cualquier escala, con cualquier número de hilos y se haya dibujado antes lo que se haya
@@ -50,6 +51,7 @@ typedef struct bp_cota_suma {
     double grupos, formas; /* lo que gasta de cada presupuesto */
     double caro;           /* imágenes, sombreados y objetos sueltos, que al pintar su forma se pintan otra vez */
     double objetos, caras; /* del contenido, sin los de sus formularios */
+    double directas;       /* formas de mosaicos y glifos que puede pintar directamente el knockout */
     double bytes;          /* que se interpretan: un grupo pequeño dentro de otros no aislados apenas pinta, pero se recorre muchas veces */
     bool trama;            /* puede pintar con un patrón de mosaico o una letra Type 3: lo que cuesta repetirlo se cobra al pintar */
 } bp_cota_suma;
@@ -155,14 +157,20 @@ static bp_cota_suma bp_cota_contenido(bp_cota *c, const uint8_t *d, size_t n, co
             break;
         }
         case BP_OP1('B'): case BP_OP2('B', '*'): case BP_OP1('b'): case BP_OP2('b', '*'):
+            if (ko && trama) s.directas += 2.0;
             s.objetos += 2.0; /* con dos opacidades, el relleno y el trazo van uno detrás de otro */
             break;
         case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP1('S'): case BP_OP1('s'):
+            if (ko && trama) s.directas += 1.0;
+            s.objetos += 1.0;
+            break;
         case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): case BP_OP1('\''): case BP_OP1('"'):
+            if (ko && trama) s.directas += 2.0; /* puede rellenar y trazar */
             s.objetos += 1.0;
             break;
         case BP_OP2('B', 'I'):
             bp_saltar_imagen_linea(c->doc, c->arena, res, &saldo_inl, &p, fin);
+            if (ko && trama) s.directas += 1.0; /* estarcido */
             s.objetos += 1.0;
             s.caras += 1.0;
             break;
@@ -177,6 +185,7 @@ static bp_cota_suma bp_cota_contenido(bp_cota *c, const uint8_t *d, size_t n, co
             s.objetos += 1.0;
             if (!x || x->type != BP_VAL_STREAM) break;
             if (!bp_val_is_name(bp_dict_get_resolved(c->doc, c->arena, x->u.stream.dict, "Subtype"), "Form")) {
+                if (ko && trama) s.directas += 1.0;
                 s.caras += 1.0;
                 break;
             }
@@ -198,7 +207,6 @@ static bp_cota_suma bp_cota_contenido(bp_cota *c, const uint8_t *d, size_t n, co
                 if (num > 0 && num < c->n_sabe) c->sabe[num] |= BP_COTA_OPACO;
                 break;
             }
-            bp_cota_pagina.tramas |= h.trama; /* el coste de sus celdas o glifos solo se sabe al pintarlos */
             s.formas += suya + h.grupos + h.caro; /* otra vez, sin opacidad: ya no se busca la forma de lo de dentro */
             s.bytes += h.bytes;
             break;
@@ -257,7 +265,7 @@ static bp_cota_suma bp_cota_formulario(bp_cota *c, const bp_val *stm, const bp_v
     free(d);
     s.caro = veces * (s.caro + a * (s.caras + (con_grupo ? 0.0 : s.objetos)));
     s.grupos = veces * (s.grupos + (grupo ? a : 0.0)) + (ko ? s.objetos * a : 0.0);
-    s.formas *= veces;
+    s.formas = veces * (s.formas + a * s.directas);
     s.bytes = veces * (s.bytes + (double)n + 64.0);
     *area = a;
     return s;
@@ -281,6 +289,7 @@ static bool bp_cota_cabe(bp_cota *c, int pagina) {
         if (d && !c->no) {
             const bool trama = bp_cota_mirar(c, res, false, 0);
             const bp_cota_suma s = bp_cota_contenido(c, d, n, res, bp_mat_identity(), caja, 1.0, false, true, trama, 0);
+            bp_cota_pagina.tramas |= s.trama;
             grupos += s.grupos;
             formas += s.formas;
             bytes += s.bytes;

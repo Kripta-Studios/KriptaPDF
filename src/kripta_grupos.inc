@@ -865,10 +865,15 @@ static bool bp_ko_pisa(bp_ko *ko, const bp_val *stm, const bp_gstate *gs) {
 static bool bp_ko_silueta_empezar(bp_ko *ko, size_t bytes, bp_ko_otra *o) {
     bp_doc *doc = ko->doc;
     bp_mg_libro.mal = true; /* gasta de lo suyo y deja lo demás como estaba */
-    const size_t n = ko->acotado ? (size_t)(ko->suya[2] - ko->suya[0]) * (size_t)(ko->suya[3] - ko->suya[1]) : (size_t)ko->elem.w * (size_t)ko->elem.h;
-    /* Distintas cadenas de un TJ escriben en la misma hoja, que se compone una sola vez. */
-    if (!bp_grupos_cobrar_de(&bp_cupo.formas, (ko->silueta ? 0 : n) + bytes) ||
-        (bp_cota_pagina.tramas && bp_cupo.formas > bp_cupo.tope)) return false;
+    if (bp_cota_pagina.tramas) {
+        /* La cota de la página ya incluye las superficies y el contenido. Cobrarlos otra vez aquí
+         * agotaría antes una ventana donde el grupo ocupa más. El coste interior sí tiene su tope. */
+        if (bp_cupo.formas >= bp_cupo.tope) return false;
+        bp_cupo.usos++;
+    } else {
+        const size_t n = ko->acotado ? (size_t)(ko->suya[2] - ko->suya[0]) * (size_t)(ko->suya[3] - ko->suya[1]) : (size_t)ko->elem.w * (size_t)ko->elem.h;
+        if (!bp_grupos_cobrar_de(&bp_cupo.formas, n + bytes)) return false;
+    }
     if (!ko->hoja) ko->hoja = (float *)calloc((size_t)ko->elem.w * (size_t)ko->elem.h * 4u, sizeof(float));
     if (!ko->hoja) {
         bp_pintura_dudosa();
