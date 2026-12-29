@@ -117,20 +117,22 @@ bool bp_pila_para_otro(bp_doc *doc, size_t n) {
     return false;
 }
 
+bool bp_en_pila(size_t n, void *(*f)(void *), void *arg) {
+    pthread_attr_t a;
+    pthread_t h;
+    if (pthread_attr_init(&a) != 0) return false;
+    const bool creado = pthread_attr_setstacksize(&a, n) == 0 && bp_hilo_crear(&h, &a, f, arg) == 0;
+    pthread_attr_destroy(&a);
+    if (creado) pthread_join(h, NULL);
+    return creado;
+}
+
 /* Hace f(arg) aquí o, si quedan menos de minimo bytes de pila, en un hilo propio, con menos si no hay memoria para tanta. Si tampoco se
  * puede crear, aquí, si hay para empezar: para leer objetos basta con lo de uno sin nada dentro, que casi siempre existe ya. */
 bool bp_con_pila(size_t minimo, void *(*f)(void *), void *arg) {
     const size_t queda = bp_pila_queda();
     for (size_t n = (size_t)BP_PILA_PROPIA; queda < minimo && n > queda && n >= (size_t)1 << 20; n /= 4) {
-        pthread_attr_t a;
-        pthread_t h;
-        if (pthread_attr_init(&a) != 0) break;
-        const bool creado = pthread_attr_setstacksize(&a, n) == 0 && bp_hilo_crear(&h, &a, f, arg) == 0;
-        pthread_attr_destroy(&a);
-        if (creado) {
-            pthread_join(h, NULL);
-            return true;
-        }
+        if (bp_en_pila(n, f, arg)) return true;
     }
     bp_pila_mirar();
     if (!bp_pila_cabe(minimo > BP_PILA_OBJETOS ? BP_PILA_OBJETOS : BP_PILA_HOJA)) return false;

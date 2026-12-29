@@ -1130,7 +1130,47 @@ static int bp_form_ficha(const bp_doc *doc, const bp_form_falta *f) {
     return i;
 }
 
-#define BP_FORM_NIVELES 48 /* lo que hay a más profundidad no se dibuja */
+#define BP_FORM_NIVELES 48 /* lo que hay a más profundidad no se dibuja... */
+/* ...salvo si no es un ciclo: la norma no pone tope a los formularios dentro de otros (8.10.1), y lo que falta es pila. Entonces la página
+ * se dibuja otra vez con pila de sobra (bp_render_page) y hasta estos niveles. En un ciclo se corta donde siempre: con más niveles costaría
+ * más y no estaría mejor. Los de más de BP_FORM_NIVELES no llevan superficie propia, que con cientos serían varios GB: sus objetos se pintan
+ * uno a uno donde están (bp_form_por_objetos), que es lo que pide la norma si no son un grupo; si lo son, se parece. */
+#define BP_FORM_NIVELES_HONDA 512
+#define BP_PILA_HONDA ((size_t)256 << 20)
+/* Lo que pueden costar entre todos, en píxeles, y lo que cuesta cada uno además de los suyos: si cada uno pinta dos veces el siguiente, se
+ * doblan con cada nivel. El tope da para dos mil páginas enteras. */
+#define BP_FORM_HONDO 50000.0
+#define BP_FORM_HONDOS(px) fmax(4294967296.0, 2048.0 * (px))
+static _Thread_local double bp_form_hondos;
+
+/* Los formularios abiertos en este hilo, por profundidad; 0 donde no se sabe cuál es (un patrón, una letra Type 3). */
+static _Thread_local int bp_form_abiertos[BP_FORM_NIVELES_HONDA + 1];
+static inline void bp_form_entrar(int depth, int num) {
+    if (depth < 0 || depth >= BP_FORM_NIVELES_HONDA) return;
+    bp_form_abiertos[depth] = num > 0 ? num : 0;
+    bp_form_abiertos[depth + 1] = 0;
+}
+
+/* ¿Son los n primeros todos formularios, y distintos? */
+static bool bp_form_sin_ciclo(int n) {
+    if (n <= 0 || n > BP_FORM_NIVELES_HONDA) return false;
+    for (int i = n <= BP_FORM_NIVELES + 1 ? 0 : n - 1; i < n; i++) { /* de los de antes ya se sabe */
+        if (bp_form_abiertos[i] == 0) return false;
+        for (int k = 0; k < i; k++)
+            if (bp_form_abiertos[k] == bp_form_abiertos[i]) return false;
+    }
+    return true;
+}
+
+/* ¿Se dibuja lo que está a esa profundidad, dentro de los n formularios abiertos? Si no, deja dicho si cabría con más pila. */
+static bool bp_form_cabe(bp_doc *doc, int depth, int n) {
+    if (depth < BP_FORM_NIVELES) return true;
+    if (!bp_form_sin_ciclo(n)) return false;
+    bp_cuenta *const c = bp_cuenta_de(doc);
+    if (c->honda) return depth < BP_FORM_NIVELES_HONDA;
+    __atomic_store_n(&c->hondo, true, __ATOMIC_RELAXED);
+    return false;
+}
 
 /* Algo no se dibuja por lo que tiene por fuera: está a esa profundidad, o es un patrón, una máscara o una letra Type 3 que se lleva a sí mismo. La
  * textura del formulario que lo lleva depende de dónde se dibujó, y no lo dice: con las rehechas entre las más nuevas quedaban otras al volver a la
@@ -2005,6 +2045,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     const bool hoja = quien && quien->hoja && !quien->capa && allow_cache && !bp_form_de_varias;
     bp_pintado *const en = bp_pintado_en(surf);
     if (!form_stm || form_stm->type != BP_VAL_STREAM) return;
+    bp_form_entrar(depth, form_stm->u.stream.obj_num);
     if (depth >= BP_FORM_NIVELES) {
         bp_form_cortar(doc);
         bp_cortar(doc);
@@ -2721,7 +2762,8 @@ static bool bp_form_tinta_unica(bp_doc *doc, bp_arena *arena, const bp_her_quien
 static bool bp_form_por_objetos(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *parent_res,
                                 const bp_her_quien *q, bp_surface *surf, int num_threads, int depth) {
     if (bp_fj_sin_pixeles(surf, false)) return true; /* FRANJAS: aquí no se graba */
-    if (!surf->rgba || !bp_her_queda()) return false;
+    const bool honda = depth >= BP_FORM_NIVELES; /* con su propia cuenta: la otra es para los que además se componen aparte */
+    if (!surf->rgba || (honda ? bp_form_hondos >= BP_FORM_HONDOS((double)surf->w * surf->h) : !bp_her_queda())) return false;
     const bp_val *dic = form_stm->u.stream.dict;
     double c[4] = {0.0, 0.0, 1000.0, 1000.0};
     bp_val *v = bp_dict_get_resolved(doc, arena, dic, "BBox");
@@ -2731,8 +2773,10 @@ static bool bp_form_por_objetos(bp_doc *doc, bp_arena *arena, const bp_val *form
     const bp_gstate g = bp_sitio_estado(doc, arena, dic, q->gs, q->resources, q->base_ctm, depth);
     double zona[4];
     bp_sitio sitio = bp_sitio_de(&g, c, res, surf, zona);
-    bp_her_cobrar(BP_HER_COSTE(0) - 4.5e4, fmax(zona[2] - zona[0], 0.0) * fmax(zona[3] - zona[1], 0.0)); /* sin textura */
-    sitio.cobra = true;
+    const double px = fmax(zona[2] - zona[0], 0.0) * fmax(zona[3] - zona[1], 0.0);
+    if (honda) bp_form_hondos += BP_FORM_HONDO + px;
+    else bp_her_cobrar(BP_HER_COSTE(0) - 4.5e4, px); /* sin textura */
+    sitio.cobra = !honda;
     sitio.lote = sitio.en_pagina && bp_sitio_pesa_pagina(doc, arena, form_stm);
     bp_pintado *const en = bp_pintado_en(surf);
     if (en) en->todo = true; /* pinta en ella sin pasar por su textura */
@@ -2751,7 +2795,17 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
     const bp_her_quien *q = bp_her_do;
     const struct bp_gs_opacidad suya = q ? bp_gs_suya(q->gs) : (struct bp_gs_opacidad){1.0f, 1.0f, BP_BM_NORMAL, NULL};
     unsigned objetos = 0;
-    if (q && form_stm && form_stm->type == BP_VAL_STREAM && depth < 48 &&
+    if (form_stm && form_stm->type == BP_VAL_STREAM) bp_form_entrar(depth, form_stm->u.stream.obj_num);
+    if (depth >= BP_FORM_NIVELES && q && form_stm && form_stm->type == BP_VAL_STREAM && bp_form_cabe(doc, depth, depth + 1)) {
+        bp_her_do = NULL;
+        if (!bp_form_por_objetos(doc, arena, form_stm, parent_res, q, surf, num_threads, depth)) {
+            bp_form_cortar(doc);
+            bp_cortar(doc);
+        }
+        bp_her_soltar();
+        return;
+    }
+    if (q && form_stm && form_stm->type == BP_VAL_STREAM && depth < BP_FORM_NIVELES &&
         (suya.ca != 1.0f || suya.CA != 1.0f || (q->gs->sin_opacidad ? suya.smask != NULL : smask_lum != NULL) || suya.bm != BP_BM_NORMAL) &&
         !bp_dict_get(form_stm->u.stream.dict, "Group")) {
         /* Los de pocos objetos sencillos se guardan en la caché, con una textura por objeto; los demás se pintan sin ella. */
@@ -7800,6 +7854,7 @@ static void bp_ko_caja_ruta(bp_ko *ko, uint32_t op, const bp_gstate *gs, const b
 /* Lo que se sabe de los formularios de una página, y lo gastado en ellos, no pasa a la siguiente. */
 static void bp_formularios_pagina(void) {
     bp_form_n_directos = bp_form_n_repetidos = 0;
+    bp_form_hondos = 0.0;
     bp_memo_pagina();
     memset(bp_sitio_vistos, 0, sizeof(bp_sitio_vistos));
     bp_form_trabajo = bp_form_hojas = 0.0;
@@ -7833,7 +7888,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
     bp_t3_toma *toma = bp_t3_toma_semilla;
     bp_t3_toma_semilla = NULL;
     if (!doc || !surf || !surf->rgba) return -1;
-    if (depth >= BP_FORM_NIVELES || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) {
+    if (!bp_form_cabe(doc, depth, depth) || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) {
         bp_form_cortar(doc);
         bp_cortar(doc);
         return 0;
@@ -12884,15 +12939,17 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
 }
 
 /* En *falta, si ha faltado memoria o pila: 2, algo no se ha pintado, y es un error; 1, algo se ha pintado de otra manera. *momentos: si se
- * puede componer con media y varianza y, a la vuelta, si se ha hecho. */
+ * puede componer con media y varianza y, a la vuelta, si se ha hecho. *honda: si hay pila para BP_FORM_NIVELES_HONDA y, a la vuelta, si
+ * ha faltado algo por no haberla. */
 static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
-                             const bp_render_opts *opts, uint8_t *rgba_out, int *falta, int *momentos) {
+                             const bp_render_opts *opts, uint8_t *rgba_out, int *falta, int *momentos, bool *honda) {
     bool valida = (doc && rgba_out && wpx > 0 && hpx > 0 && page_idx >= 0 && page_idx < doc->page_count &&
                    BP_MEDIDAS_CABEN(wpx, hpx));
     const bp_hilo_antes antes = bp_hilo_subir();
     void *ex = NULL;
     bp_arena fa;
-    bp_cuenta cuenta = {.lista = true, .sin_momentos = !*momentos}, *const fuera = bp_cuenta_abrir(&cuenta);
+    bp_cuenta cuenta = {.lista = true, .sin_momentos = !*momentos, .honda = *honda};
+    bp_cuenta *const fuera = bp_cuenta_abrir(&cuenta);
     const unsigned faltas = bp_faltas;
     const bp_reserva reserva = bp_reserva_pagina();
     const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
@@ -12937,6 +12994,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     *falta = cuenta.sin_pila || bp_faltas != faltas ? 2
            : cuenta.dudosa || bp_reserva_a_medias() ? 1 : 0;
     *momentos = cuenta.con_momentos;
+    *honda = cuenta.hondo;
     bp_reserva_hilo = reserva;
     return *falta == 2 ? -1 : r;
 }
@@ -12952,23 +13010,26 @@ static double bp_reloj(clockid_t cual) { /* -1 si no se sabe */
 static bool bp_repetir_vale(double tardo, double cpu, double cpu_ya) {
     return tardo <= BP_REPETIR_HASTA || (tardo <= 10 * BP_REPETIR_HASTA && cpu >= 0 && cpu_ya >= cpu && cpu_ya - cpu <= BP_REPETIR_HASTA);
 }
-typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; uint8_t *rgba; int r, falta; } bp_pagina_pedido;
+typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; uint8_t *rgba; int r, falta; bool honda; } bp_pagina_pedido;
 static void *bp_pagina_hacer(void *arg) {
     bp_pagina_pedido *p = arg;
     const double empieza = bp_reloj(CLOCK_MONOTONIC), cpu = bp_reloj(CLOCK_PROCESS_CPUTIME_ID);
+    const bool honda = p->honda;
     int momentos = 1;
-    p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta, &momentos);
+    p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta, &momentos, &p->honda);
     const int hilos = p->falta ? bp_get_num_threads(p->doc, p->opts) : 1;
     if (hilos > 1 && bp_repetir_vale((bp_reloj(CLOCK_MONOTONIC) - empieza) * hilos, cpu, bp_reloj(CLOCK_PROCESS_CPUTIME_ID))) { /* cada hilo pide lo suyo: con uno puede caber */
         bp_render_opts uno = {0};
         if (p->opts) uno = *p->opts;
         uno.num_threads = 1;
         momentos = 1;
-        p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, &uno, p->rgba, &p->falta, &momentos);
+        p->honda = honda;
+        p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, &uno, p->rgba, &p->falta, &momentos, &p->honda);
     }
     if (momentos && p->falta) { /* sin varianza pide menos; si faltaba algo ya no es lo mismo, y se dice (bp_render_incomplete) */
         momentos = 0;
-        p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta, &momentos);
+        p->honda = honda;
+        p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta, &momentos, &p->honda);
         if (!p->falta) p->falta = 1;
     }
     return NULL;
@@ -12979,14 +13040,26 @@ int bp_render_incomplete(void) { return bp_a_medias; }
 
 int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out) {
-    bp_pagina_pedido p = {doc, page_idx, wpx, hpx, opts, rgba_out, -1, 0};
+    bp_pagina_pedido p = {doc, page_idx, wpx, hpx, opts, rgba_out, -1, 0, false};
     const size_t bytes = wpx > 0 && hpx > 0 ? (size_t)wpx * (size_t)hpx * 4u : 0u;
     bp_estreno e;
     bp_memoria_partir(rgba_out, bytes);
     bp_memoria_entera(rgba_out, bytes);
     const bool hay_pagina = doc && page_idx >= 0 && page_idx < doc->page_count; /* si no la hay, la memoria ni se pide */
     bp_estreno_empezar(&e, rgba_out, hay_pagina && bp_get_num_threads(doc, opts) > 1 ? bytes : 0u);
-    const bool hecha = bp_con_pila(BP_PILA_DIBUJO, bp_pagina_hacer, &p); /* sin memoria, p.r queda en -1 */
+    bool hecha = bp_con_pila(BP_PILA_DIBUJO, bp_pagina_hacer, &p); /* sin memoria, p.r queda en -1 */
+    if (hecha && p.honda) { /* más de BP_FORM_NIVELES formularios, uno dentro de otro */
+        const int r = p.r;
+        bool cabe = bp_en_pila(BP_PILA_HONDA, bp_pagina_hacer, &p);
+        if (cabe && p.falta == 2) { /* no ha cabido: como sin ella */
+            cabe = false;
+            p.honda = false;
+            hecha = bp_con_pila(BP_PILA_DIBUJO, bp_pagina_hacer, &p);
+        } else if (p.r != 0) {
+            p.r = r;
+        }
+        if (!cabe && p.falta == 0) p.falta = 1; /* falta lo de más adentro, y es por memoria */
+    }
     bp_estreno_acabar(&e);
     bp_a_medias = !hecha || p.falta != 0;
     return p.r;

@@ -206,7 +206,8 @@ if(PROJECT_IS_TOP_LEVEL)
             recorte_fino coma_decimal dibujo_sin_memoria cerrar_a_la_vez capas_cadena fichero_cortado mapa_sin_memoria
             capas_texto holgura_grupos mascara_foto copias_mascara mascara_guardada lienzo_menudo grupo_primero aparte_mascara
             xref_cadena jpeg_barridos combinados jpx_ordenes paginas_crecen grupo_vacio grupos_presupuesto fundir_detalle
-            imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado anotaciones_muchas recorte_repeticiones)
+            imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado anotaciones_muchas recorte_repeticiones
+            formularios_hondos)
         kripta_prueba(${nombre})
     endforeach()
     set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal

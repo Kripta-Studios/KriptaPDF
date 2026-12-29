@@ -206,7 +206,8 @@ static bool bp_sitio_giro(const bp_surface *surf) {
 static bool bp_form_en_sitio(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_val *parent_res, const bp_gstate *gs,
                              bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
     const int num = stm->u.stream.obj_num;
-    if (!bp_en_pagina || bp_form_de_varias || depth + 1 >= 48 || num <= 0 || surf->muestras > 0.0f || !surf->rgba ||
+    bp_form_entrar(depth, num);
+    if (!bp_en_pagina || bp_form_de_varias || depth + 1 >= BP_FORM_NIVELES || num <= 0 || surf->muestras > 0.0f || !surf->rgba ||
         bp_gs_suya(gs).ca != 1.0f || bp_gs_suya(gs).CA != 1.0f || bp_gs_suya(gs).bm != BP_BM_NORMAL || bp_gs_suya(gs).smask ||
         bp_form_ya_directo(num) || bp_sitio_giro(surf)) {
         return false;

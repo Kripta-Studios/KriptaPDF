@@ -520,6 +520,8 @@ typedef struct bp_cuenta {
     uint32_t n_letras, cap_letras; /* las letras que ya ha pagado, en letras: tabla abierta, de quien abre la cuenta */
     uint64_t *letras;
     bool lista;           /* lleva la de las imágenes pagadas: la de una página, y la de lo que se prueba a pintar en ella */
+    bool honda;           /* hay pila de sobra: los formularios de dentro de otros se dibujan hasta BP_FORM_NIVELES_HONDA */
+    bool hondo;           /* no la hay, y por eso alguno se ha quedado sin dibujar (bp_form_cabe) */
     struct bp_cuenta *de; /* si puede acabar sin cobrarse, la de la página: lo que esa ha pagado también vale */
     struct bp_img_pagadas *imagenes; /* kripta_imagen_guardada.inc; de quien abre la cuenta */
 } bp_cuenta;
@@ -1164,6 +1166,7 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
 #define BP_PILA_CADA 16
 #define BP_PILA_NIVEL ((size_t)640 << 10) /* un nivel, con lo que llama hasta el siguiente: unos 290 KB, y lo que se llama a sí mismo */
 bool bp_con_pila(size_t minimo, void *(*f)(void *), void *arg);
+bool bp_en_pila(size_t n, void *(*f)(void *), void *arg); /* siempre en otro hilo, con n bytes; false, sin llamar a f, si no se puede crear */
 bool bp_pila_para_otro(bp_doc *doc, size_t n);
 /* Al leer un objeto dentro de otros: ¿hay pila para BP_PILA_CADA niveles más? Si no la hay, lo leído queda a medias, y lo dicen
  * bp_cuenta.sin_pila y, al abrir, que no tiene cuenta, bp_pila_falto: si ha pasado en este hilo desde la última vez que se preguntó. */
