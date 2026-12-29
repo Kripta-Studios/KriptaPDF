@@ -938,8 +938,18 @@ static void bp_ko_silueta_acabar(bp_ko *ko, const bp_ko_otra *o) {
                          (double)(g.imagenes - ko->gasto.imagenes) / (double)BP_DEC_IMAGENES + (double)(g.capas - ko->gasto.capas) / (double)BP_OC_BYTES +
                          (double)(g.pasos_capas - ko->gasto.pasos_capas) / (double)BP_OC_PASOS + (double)(g.rehechas - ko->gasto.rehechas) / BP_MEMO_REPETIR +
                          (double)(ko->gasto.pasos - g.pasos) / (double)KF_MAX_PASOS + (double)(ko->gasto.baratas - g.baratas) / (double)KF_MAX_PASOS;
+    int64_t mascaras = bp_cupo.smask - ko->cupos.smask;
+    if (bp_cota_pagina.tramas) {
+        /* Una máscara de forma (/AIS) se calcula también al pintar el color. Las anidadas ya tienen allí su tope
+         * (bp_render_smask_lum_ampliar). Repetirlas una vez cuesta como mucho lo mismo más lo que se cobre aquí.
+         * Cobrarlo todo en píxeles de la ventana agotaría las formas antes que en la página, aun con la misma celda.
+         * En un objeto con varias partes, lo pagado por una no se descuenta otra vez en la siguiente. */
+        mascaras = bp_cupo.smask > o->cupos.smask ? bp_cupo.smask - o->cupos.smask : 0;
+        ko->cupos.smask = o->cupos.smask;
+        ko->cupos.smask_tope = o->cupos.smask_tope;
+    }
     bp_cupo.formas += (int64_t)(parte * (double)bp_cupo.tope + g.guiones - ko->gasto.guiones) + (bp_cupo.grupos - ko->cupos.grupos) +
-                      (bp_cupo.heredados - ko->cupos.heredados) + (bp_cupo.smask - ko->cupos.smask);
+                      (bp_cupo.heredados - ko->cupos.heredados) + mascaras;
     bp_ko_gasto_poner(doc, &o->gasto);
     bp_ko_cupos_poner(&o->cupos);
     bp_hc_volver(&o->herencias);
