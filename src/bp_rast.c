@@ -106,6 +106,8 @@ void bp_path_reset(bp_path *p) {
     p->caro = false;
     p->faltan_cajas = 0;
     p->cajas_sin_ver = 0;
+    p->caja_baja = false;
+    p->cajas_fuera = 0;
     p->caja_cierra = false;
     p->con_fuera = false;
     p->sello = 0;

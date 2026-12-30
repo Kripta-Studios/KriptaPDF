@@ -96,18 +96,25 @@ static int bp_actualizar_frente(const bp_frente *a, int na, const bp_cambio *e, 
 /* Cada intervalo horizontal continúa hacia abajo mientras no cambien sus
  * extremos. prev y sig son índices en salida, en orden creciente de x.
  * Si la descomposición cuesta demasiado (visitas: unos milisegundos)
- * volvemos al lote original intacto. */
-static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, const bp_surface *surf, int *cuenta) {
+ * volvemos al lote original intacto. par_impar: lo que rellena la regla par-impar, en vez de la unión; dos cajas
+ * iguales se anulan. NULL: vale el lote, porque ninguna pisa a otra (*cuenta 0), o no se ha podido saber (-1). */
+static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, const bp_surface *surf, bool par_impar, int *cuenta) {
     int n = rb->len, cap = n;
+    *cuenta = -1;
     if (n > (int)((16u << 20) / (4 * sizeof(bp_cambio) + 4 * sizeof(bp_frente) + 2 * sizeof(int)))) return NULL;
-    if (bp_bandas_separadas(rb, false) || bp_bandas_separadas(rb, true)) return NULL;
-    if (bp_tiras_aparte(rb, surf->w, surf->h)) return NULL;
+    if (bp_bandas_separadas(rb, false) || bp_bandas_separadas(rb, true) || bp_tiras_aparte(rb, surf->w, surf->h)) {
+        *cuenta = 0;
+        return NULL;
+    }
     bp_dev_rect *salida = malloc((size_t)n * sizeof(*salida));
     bp_cambio *ev = malloc(4 * (size_t)n * sizeof(*ev));
     bp_frente *bordes = malloc(4 * (size_t)n * sizeof(*bordes));
     int *v = malloc(2 * (size_t)n * sizeof(*v));
     bool solape = false;
-    if (!salida || !ev || !bordes || !v) goto fallo;
+    if (!salida || !ev || !bordes || !v) {
+        if (par_impar) bp_pintura_dudosa();
+        goto fallo;
+    }
     int ne = 0;
     for (int i = 0; i < n; i++) {
         bp_dev_rect c;
@@ -140,7 +147,7 @@ static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, const bp_surface *su
         for (int t = 0; t < na; t++) {
             vueltas += a[t].d;
             if (vueltas > 1) solape = true;
-            bool sigue = vueltas != 0;
+            bool sigue = par_impar ? (vueltas & 1) != 0 : vueltas != 0;
             if (dentro == sigue) continue;
             dentro = sigue;
             if (sigue) {
@@ -158,7 +165,10 @@ static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, const bp_surface *su
                     if (cap >= max) goto fallo;
                     cap = cap < max / 2 ? 2 * cap : max;
                     bp_dev_rect *q = realloc(salida, (size_t)cap * sizeof(*q));
-                    if (!q) goto fallo;
+                    if (!q) {
+                        if (par_impar) bp_pintura_dudosa();
+                        goto fallo;
+                    }
                     salida = q;
                 }
                 salida[ns] = (bp_dev_rect){x, y, u, z};
@@ -170,7 +180,10 @@ static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, const bp_surface *su
         sig = ant;
         np = m;
     }
-    if (!solape) goto fallo;
+    if (!solape) {
+        *cuenta = 0;
+        goto fallo;
+    }
     *cuenta = ns;
     goto fin;
 fallo:
@@ -183,13 +196,19 @@ fin:
     return salida;
 }
 
-/* f y F, solo para lotes de un mismo sentido y sin recorte pendiente.
+/* f y F, solo para lotes de un mismo sentido y sin recorte pendiente; con par_impar, f*, de los dos sentidos.
  * Los consumidores copian el lote si el dibujo queda aplazado. */
-static bool bp_rellenar_cajas(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int nt, int depth) {
+static bool bp_rellenar_cajas(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, bool par_impar, int nt, int depth) {
     bp_rect_batch lote;
     bp_dev_rect *piezas = NULL;
-    int n;
-    if (rb->len > 1 && (piezas = bp_union_cajas(rb, surf, &n)) != NULL) {
+    int n = 0;
+    if (rb->len > 1) piezas = bp_union_cajas(rb, surf, par_impar, &n);
+    if (par_impar && n < 0) return false; /* sumar cajas que se pisan no es esa regla */
+    if (piezas) {
+        if (n == 0) { /* se anulan todas */
+            free(piezas);
+            return true;
+        }
         lote = *rb;
         lote.use_f32 = true;
         lote.rects = piezas;
@@ -216,4 +235,30 @@ static bool bp_rellenar_cajas(const bp_rect_batch *rb, const bp_gstate *gs, bp_s
 #endif
     if (piezas) free(piezas);
     return ok;
+}
+
+/* Con más cajas, f* va a K0. n cajas son como mucho 4n² + 4n visitas y n² piezas de bp_union_cajas: con estas no llega a ninguno de sus
+ * topes, que la página podría pasar y una ventana, con menos cajas, no. */
+#define BP_PAR_IMPAR_MAX 1000
+
+/* f* de un trayecto que solo son cajas de lados de ejes y alguna tan baja que K0 podría no pintarla (bp_caja_es_baja): con su área,
+ * como f. Lo deciden todas las de la página entera, también las que no están en el lote de la ventana. false: lo pinta K0, como un
+ * recorte pendiente, un patrón, una máscara suave o un modo de fusión, que con f también van a K0. */
+static bool bp_rellenar_par_impar(bp_rect_batch *rb, bp_path *path, const bp_gstate *gs, bp_surface *surf, int pendiente, int stag_n,
+                                  int nt, int depth) {
+    if (stag_n || pendiente || path->pt_len > 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict || gs->bm != BP_BM_NORMAL) return false;
+    if ((int64_t)rb->len + path->cajas_fuera > BP_PAR_IMPAR_MAX) return false;
+    bool baja = path->caja_baja;
+    for (int i = 0; i < rb->len && !baja; i++) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
+        baja = bp_caja_es_baja(y0, y1);
+    }
+    if (!baja) return false;
+    path->caja_cierra = false; /* si no se ve, en la página entera va al lote (bp_paint_fill_fino) */
+    if (rb->len <= 0 || (gs->fill_alpha > 1e-7f && !bp_rellenar_cajas(rb, gs, surf, true, nt, depth))) return false;
+    rb->len = 0;
+    rb->degenerados = 0;
+    bp_path_sin_cajas(path);
+    return true;
 }
