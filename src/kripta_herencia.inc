@@ -19,6 +19,7 @@ enum {
     BP_HER_TL = 1u << 13, BP_HER_TS = 1u << 14, BP_HER_TR = 1u << 15,
     BP_HER_TODO = (1u << 16) - 1u,
     BP_HER_AIS = 1u << 16, /* solo en la clave: /AIS se hereda también al entrar en grupos (11.6.6) */
+    BP_HER_TK = 1u << 17,  /* lo mismo con /TK false */
     BP_HER_NUM = 16 + 17 + BP_HER_CAPAS, /* primer bit del número en her_usa */
     BP_HER_MASCARA = (1u << (17 + BP_HER_CAPAS)) - 1u,
     BP_HER_TRAZO = BP_HER_TRZ | BP_HER_GROSOR | BP_HER_REMATE | BP_HER_UNION | BP_HER_INGLETE | BP_HER_GUIONES,
@@ -282,10 +283,11 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     if (!q) return NULL;
     const bp_gstate *g = q->gs;
     unsigned e = bp_her_distinto(g);
-    bool algo = e || g->alfa_forma || g->sin_color;
+    bool algo = e || g->alfa_forma || g->tk_no || g->sin_color;
     if (algo && !bp_her_agotado()) {
         if (e) e &= bp_her_usa_pagina(doc, arena, stm);
         if (g->alfa_forma) e |= BP_HER_AIS;
+        if (g->tk_no) e |= BP_HER_TK;
         algo = e || g->sin_color;
     }
     if (algo && !bp_her_queda()) {
@@ -295,6 +297,7 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     if (!algo && !q->capa) return NULL;
     bp_gstate_init_default(&h->gs, bp_mat_identity());
     h->gs.alfa_forma = g->alfa_forma;
+    h->gs.tk_no = g->tk_no;
     h->patron = h->patron_trz = bp_mat_identity();
     h->n = 0;
     h->gs.sin_color = g->sin_color;

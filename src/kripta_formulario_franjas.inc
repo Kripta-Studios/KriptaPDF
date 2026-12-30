@@ -691,7 +691,7 @@ static int bp_fj_aplazada_recursos(const bp_fj_rec *R, int i) { return R->aplaza
 static bool bp_fj_mismas(const bp_fj_textura *a, const bp_fj_textura *b) {
     return a->num == b->num && a->cw == b->cw && a->ch == b->ch && a->muestras == b->muestras && a->recursos == b->recursos &&
            bp_form_misma_region(a->region, b->region) && !a->her.cobrar && !b->her.cobrar &&
-           a->her.gs.alfa_forma == b->her.gs.alfa_forma;
+           a->her.gs.alfa_forma == b->her.gs.alfa_forma && a->her.gs.tk_no == b->her.gs.tk_no;
 }
 
 /* c es la textura del objeto de orden k de t, opaca. */

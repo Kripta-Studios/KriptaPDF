@@ -264,7 +264,8 @@ static bool bp_texto_usar(bp_pbin_ctx *ctx, bp_pbin_slot *s, bp_gstate *gs, size
     if (l->en == p->n || p->t[l->en].ci != ci) return false;
     const bp_texto_hecho *const t = &p->t[l->en++];
     if (!bp_bandas_en(ctx->surf) || gs->t3_font || gs->render_mode != 0 || !(gs->fill_alpha > 1e-7f) ||
-        gs->fill_cs == BP_CS_PATTERN || gs->smask_dict || gs->bm != BP_BM_NORMAL) {
+        gs->fill_cs == BP_CS_PATTERN || gs->smask_dict || gs->bm != BP_BM_NORMAL ||
+        (gs->tk_no && gs->fill_alpha < 0.9999f)) {
         return false;
     }
     bp_texto_vista v;

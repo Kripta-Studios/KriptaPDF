@@ -670,7 +670,7 @@ static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena,
     bp_bg1_lienzo *ld = bp_bg1_ld;
     if (!ld || depth != ld->prof || surf != ld->surf) return;
     if (!ld->pendiente) {
-        if (recorta || ld->hijo || gs->smask_dict || ruta->pt_len == 0) return;
+        if (recorta || ld->hijo || gs->smask_dict || ruta->pt_len == 0 || bp_tk_pinta) return;
         if (ruta->pt_len >= BP_LD_PTS_REPARTO) ld->pendiente = true;
         else if (!bp_ld_reabre(ld)) return;
         bp_ld_mascara_tls = gs->clip_mask;

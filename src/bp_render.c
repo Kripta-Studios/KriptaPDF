@@ -425,6 +425,7 @@ typedef struct bp_gstate {
     float stroke_alpha;
     bp_blend_mode bm;
     bool alfa_forma; /* /AIS, inicialmente false (ISO 32000-1, 11.6.4) */
+    bool tk_no;      /* /TK false; inicialmente /TK es true (9.3.8, kripta_texto_junto.inc) */
     bp_val *smask_dict;
     bp_mat smask_ctm;
     /* Lo que diría el contenido, si se está pintando sin su opacidad (bp_ko_solo_forma). */
@@ -515,6 +516,7 @@ static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
 /* La máscara que llevan operaciones del lienzo diferido sin pintar, o NULL (kripta_lienzo.inc): antes de que cambie o se suelte hay
  * que pintarlas. */
 static _Thread_local const uint8_t *bp_ld_mascara_tls;
+static _Thread_local bool bp_tk_pinta; /* se pinta una cadena que lee la superficie (kripta_texto_junto.inc): el lienzo no se vuelve a abrir */
 static void bp_ld_ante_mascara(void);
 
 /* La máscara de gs, que es suya, va a cambiar: si era de un recorte guardado, ya no lo es. */
@@ -4547,8 +4549,19 @@ static inline void a70_recorte_aparte(bp_gstate *gs, int w, int h) {
 static inline void a70_saldar(void) {
     if (a70_tls) a70_drain(a70_tls);
 }
+/* Con lo encolado ya pintado, lo que sigue se pinta directamente hasta bp_bandas_volver con lo que devuelve. */
+static inline void *bp_bandas_apartar(void) {
+    a70_reg *const r = a70_tls;
+    if (r) a70_direct_begin(r);
+    return r;
+}
+static inline void bp_bandas_volver(void *r) {
+    if (r) a70_direct_end((a70_reg *)r);
+}
 #else
 static inline void a70_saldar(void) {}
+static inline void *bp_bandas_apartar(void) { return NULL; }
+static inline void bp_bandas_volver(void *r) { (void)r; }
 static inline void a70_recorte_aparte(bp_gstate *gs, int w, int h) { (void)gs, (void)w, (void)h; }
 #endif /* A70 */
 /* ==================== Path & Paint Helpers ==================== */
@@ -5869,6 +5882,7 @@ typedef struct bp_relleno_ctx {
     int num_threads;
 } bp_relleno_ctx;
 
+#include "kripta_texto_junto.inc" /* /TK: letras translúcidas que se pisan */
 #include "kripta_texto.inc" /* texto con fuentes que no son Type3 */
 
 /* El texto demasiado bajo para verse (bp_text_is_subpixel) no se lee si lo siguiente es ET: nada usa ya la
@@ -6792,6 +6806,9 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                 }
                 if ((v = bp_dict_get_resolved(doc, arena, gsd, "AIS")) != NULL && v->type == BP_VAL_BOOL)
                     gs->alfa_forma = v->u.b;
+                if ((v = bp_dict_get_resolved(doc, arena, gsd, "TK")) != NULL && v->type == BP_VAL_BOOL)
+                    gs->tk_no = !v->u.b;
+                bp_tk_gs(doc, arena, resources);
                 if ((v = bp_dict_get_resolved(doc, arena, gsd, "SMask")) != NULL) {
                     if (bp_val_is_name(v, "None")) {
                         gs->smask_dict = NULL;
@@ -8089,6 +8106,8 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
     bp_cupo.trabajo += (int64_t)stream_len;
     bp_oc_revisar(doc, arena, resources);
     const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
+    const bp_tk tk_fuera = bp_tk_apartar();
+    bp_tk *const tk = &bp_tk_tls;
 
     const bool en_pagina_antes = bp_en_pagina;
     bp_en_pagina = depth == 0 || (sitio && sitio->en_pagina);
@@ -8443,6 +8462,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             continue;
         }
         bp_gstate *gs = &gs_stack[gs_top];
+        if (tk->vivo && bp_tk_ajeno(op_code)) tk->vivo = false;
         if (bp_ld_toca_volver(&ld_marco, false)) {
             bp_puntos_cerrar(&puntos);
             BP_LD_VOLVER();
@@ -8945,8 +8965,10 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
         case BP_OP2('B', 'T'):
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
+            bp_tk_objeto(tk, !gs->tk_no && !ko);
             break;
         case BP_OP2('E', 'T'):
+            bp_tk_objeto(tk, false);
             bp_kf_fin_texto(gs, surf, num_threads); /* recorte de texto pendiente (Tr 4..7) */
             break;
         case BP_OP2('T', 'd'):
@@ -8987,6 +9009,17 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
                 bool sigue_et = bp_next_op_is_ET_cr(&p, &end, cr);
                 BP_TOPES();
                 if (sigue_et) break;
+            }
+            if (bp_tk_mira(tk, gs, true, true) && !tk->vivo) { /* con una sola cadena no hay qué pisar */
+                int cadenas = 1;
+                if (op_code == BP_OP2('T', 'J') && n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
+                    cadenas = 0;
+                    for (size_t k = 0; k < ops[n_ops - 1].u.arr.count; k++) cadenas += tb.arr_buf[ops[n_ops - 1].u.arr.start + k].kind == TOK_STR;
+                }
+                if (cadenas < 2) {
+                    tk->sola = bp_next_op_is_ET_cr(&p, &end, cr);
+                    BP_TOPES();
+                }
             }
             if (op_code == BP_OP2('T', 'j') && n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
                 const bp_relleno_ctx rel = {arena, &rc, &fc, resources, base_ctm, num_threads};
@@ -9091,6 +9124,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
 
     bp_mc_salir(mc_prev);
     bp_kf_recorte_volver(recorte_fuera);
+    bp_tk_volver(tk_fuera);
 
     bp_func_cache_destroy(&fc);
     free(rbatch.rects);
@@ -10039,6 +10073,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     if (bp_mc.tapa && (op_code = bp_oc_op(op_code)) == 0) return;
     if (ctx->path.oculta && bp_oculta_antes_op(&ctx->path, &ctx->rbatch, ctx->stag_n, op_code)) return;
     bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
+    if (bp_tk_ajeno(op_code)) bp_tk_tls.vivo = false;
 #if defined(KRIPTA_A2)
     /* A2 (kripta_path_normalizar.inc): una Bézier recta es exactamente `x3 y3 l`. */
     if (a2_es_curva(op_code)) {
@@ -10183,8 +10218,10 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     case BP_OP2('B', 'T'):
         gs->tm = bp_mat_identity();
         gs->tlm = bp_mat_identity();
+        bp_tk_objeto(&bp_tk_tls, !gs->tk_no);
         return;
     case BP_OP2('E', 'T'):
+        bp_tk_objeto(&bp_tk_tls, false);
         bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads);
         return;
     case BP_OP2('T', 'd'):
@@ -10219,6 +10256,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     case BP_OP2('T', 'j'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
             if (bp_text_is_subpixel(gs) && bp_next_op_is_ET(*pp, vista)) return;
+            if (bp_tk_mira(&bp_tk_tls, gs, true, true) && !bp_tk_tls.vivo) bp_tk_tls.sola = bp_next_op_is_ET(*pp, vista);
             const bp_relleno_ctx rel = bp_pbin_relleno(ctx);
             bp_draw_text_bytes(ctx->doc, gs, &rel, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, ctx->surf, ctx->depth);
@@ -11173,8 +11211,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 #endif
 
     bp_jt_estado *const jt = &bp_jt;
+    bp_tk *const tk = &bp_tk_tls;
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
+        if (tk->vivo && cmd->kind != BP_PBIN_RAW_SEQ && /* q: detrás puede ir una serie de puntos */
+            ((cmd->kind != BP_PBIN_NUMS && cmd->kind != BP_PBIN_NAME && cmd->kind != BP_PBIN_STR && cmd->kind != BP_PBIN_STR_ARR) ||
+             bp_tk_ajeno(cmd->op_code) || cmd->op_code == BP_OP1('q'))) tk->vivo = false;
         if (bp_mc.tapa && (cmd->kind == BP_PBIN_NUMS || cmd->kind == BP_PBIN_NAME) && bp_oc_op(cmd->op_code) != cmd->op_code) {
             bp_pbin_exec_one_op(ctx, cmd->op_code, NULL, 0, NULL, NULL, NULL);
             continue;
@@ -11256,7 +11298,10 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             gs->font_size = v[0];
             gs->tm = bp_pbin_tm(cmd, v);
             gs->tlm = gs->tm;
+            bp_tk_objeto(tk, !gs->tk_no); /* el bloque es un BT entero, de una cadena */
+            tk->sola = true;
             if (s->piezas_n > 0 && !bp_text_is_subpixel(gs) && bp_texto_usar(ctx, (bp_pbin_slot *)s, gs, ci, &lector)) {
+                bp_tk_objeto(tk, false);
                 bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads);
                 continue;
             }
@@ -11271,6 +11316,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 gs->tm.f = v[2];
                 gs->tlm = gs->tm;
             }
+            bp_tk_objeto(tk, false);
             bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads); /* el bloque lleva su ET */
             continue;
         }
@@ -11538,8 +11584,10 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP2('B', 'T'):
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
+            bp_tk_objeto(tk, !gs->tk_no);
             break;
         case BP_OP2('E', 'T'):
+            bp_tk_objeto(tk, false);
             bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads);
             break;
         case BP_OP2('T', 'd'):
@@ -11586,6 +11634,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP2('T', 'J'):
             if (cmd->kind == (cmd->op_code == BP_OP2('T', 'j') ? BP_PBIN_STR : BP_PBIN_STR_ARR)) {
                 if (na && bp_text_is_subpixel(gs)) break;
+                tk->sola = na != 0;
                 const bp_relleno_ctx rel = bp_pbin_relleno(ctx);
                 bp_draw_text_bytes(ctx->doc, gs, &rel, raw + cmd->str_off, cmd->str_len, ctx->surf, ctx->depth);
             }
@@ -13275,6 +13324,8 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     const unsigned faltas = bp_faltas;
     const bp_reserva reserva = bp_reserva_pagina();
     const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
+    const bp_tk tk_fuera = bp_tk_apartar();
+    bp_tk_enteras = 0;
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina();
@@ -13310,6 +13361,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_mg_soltar();
     bp_memo_pagina();
     bp_kf_recorte_volver(recorte_fuera);
+    bp_tk_volver(tk_fuera);
     bp_cuenta_abrir(fuera);
     free(cuenta.letras);
     bp_img_pagadas_soltar(&cuenta);

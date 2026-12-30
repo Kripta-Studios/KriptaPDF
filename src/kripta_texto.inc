@@ -251,6 +251,57 @@ static bool bp_kf_toca(const bp_path *ruta, const bp_subpath *sp, bp_mat m, cons
     return x1 >= c[0] - 1.0 && x0 <= c[2] + 1.0 && y1 >= c[1] - 1.0 && y0 <= c[3] + 1.0;
 }
 
+/* bp_tk_empezar con la caja de una cadena. */
+static bool bp_tk_cadena(bp_tk_obra *o, const bp_gstate *gs, const bp_path *ruta, bool traza, double grosor, bp_surface *surf, int depth, bool translucida) {
+    int c[4];
+    if (traza) {
+        const bp_mat m = gs->ctm;
+        const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
+        const double medio = 0.5 * fmax(1.0, grosor * sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d));
+        bp_caja_ruta_margen(ruta, m, medio * fmax(1.5, inglete) + 2.0, surf->w, surf->h, c);
+    } else {
+        bp_caja_ruta(ruta, gs->ctm, surf->w, surf->h, c);
+    }
+    if (gs->clip_mask && gs->clip_caja_de == gs->clip_mask) {
+        for (int i = 0; i < 2; i++) {
+            if (c[i] < gs->clip_caja[i]) c[i] = gs->clip_caja[i];
+            if (c[i + 2] > gs->clip_caja[i + 2]) c[i + 2] = gs->clip_caja[i + 2];
+        }
+    }
+    return bp_tk_empezar(o, gs, surf, depth, c, translucida);
+}
+
+/* ¿Se cortan las cajas de dos letras de la cadena, con grosor de margen? Sin mirar qué cae en la superficie: en una ventana, lo mismo que en la
+ * página. Las cajas van en el espacio de usuario: con la letra girada sobra algo. */
+static bool bp_kf_se_pisan(const bp_gstate *gs, const uint8_t *bytes, size_t len, double grosor) {
+    enum { CERCA = 64 };
+    double v[CERCA][4];
+    int n = 0;
+    bp_path una;
+    bp_path_init(&una);
+    bp_kf_resumen res;
+    bp_kf_estado e = {.tm = gs->tm, .ctm = gs->ctm, .tam = gs->font_size, .tc = gs->char_space, .tw = gs->word_space, .th = gs->h_scale / 100.0,
+                      .subida = gs->text_rise, .w = 1, .h = 1, .margen = 1e7, .pagina = bp_cuenta_hilo ? bp_cuenta_hilo->pagina : 0u, .res = &res};
+    bool pisan = false;
+    for (size_t de; len > 0 && !pisan; bytes += de, len -= de) {
+        double dx = 0.0, dy = 0.0;
+        bool hubo;
+        de = bp_kf_primer_codigo(gs->kf, bytes, len);
+        bp_path_reset(&una);
+        bp_kf_trazar(gs->kf, bytes, de, &e, &una, &dx, &dy, &hubo);
+        e.tm = bp_mat_mul((bp_mat){1.0, 0.0, 0.0, 1.0, dx, dy}, e.tm);
+        if (!(res.x0 <= res.x1)) continue;
+        const double c[4] = {res.x0 - grosor, res.y0 - grosor, res.x1 + grosor, res.y1 + grosor};
+        for (int k = n > CERCA ? n - CERCA : 0; k < n && !pisan; k++) {
+            const double *o = v[k % CERCA];
+            pisan = c[0] < o[2] && c[2] > o[0] && c[1] < o[3] && c[3] > o[1];
+        }
+        memcpy(v[n++ % CERCA], c, sizeof(c));
+    }
+    bp_path_free(&una);
+    return pisan;
+}
+
 /* Dibuja la cadena con la fuente actual (su programa incrustado o una cara del sistema) y avanza Tm. */
 static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes,
                           size_t len, bp_surface *surf, int depth) {
@@ -262,10 +313,24 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
     bool traza = (modo == 1 || modo == 2 || modo == 5 || modo == 6) && gs->stroke_alpha > 1e-7f;
     bool recorta = modo >= 4;
     bool lienzo = surf && surf->rgba && surf->w > 0 && surf->h > 0;
+    bp_tk *const tk = &bp_tk_tls;
+    const bool translucida = bp_tk_translucido(gs, rellena, traza);
+    if (translucida && lienzo && (gs->tk_no || (tk->abierto && rellena && traza))) { /* cada letra, un elemento (9.3.8) */
+        const size_t una = bp_kf_primer_codigo(gs->kf, bytes, len);
+        if (una < len && (gs->fill_cs != BP_CS_PATTERN || bp_kf_sueltas(doc, len / una)) && bp_kf_se_pisan(gs, bytes, len, traza ? fabs(gs->line_width) : 0.0)) {
+            tk->sola = false;
+            for (size_t n = una; len > 0; bytes += n, len -= n) {
+                n = bp_kf_primer_codigo(gs->kf, bytes, len);
+                bp_kf_dibujar(doc, gs, rel, bytes, n, surf, depth);
+            }
+            return;
+        }
+    }
 
     if (rellena && traza && bp_kf_letra_a_letra(gs)) {
         const size_t una = bp_kf_primer_codigo(gs->kf, bytes, len);
         if (una < len && ((gs->fill_cs != BP_CS_PATTERN && gs->stroke_cs != BP_CS_PATTERN) || bp_kf_sueltas(doc, len / una))) {
+            tk->sola = false;
             for (size_t n = una; len > 0; bytes += n, len -= n) {
                 n = bp_kf_primer_codigo(gs->kf, bytes, len);
                 bp_kf_dibujar(doc, gs, rel, bytes, n, surf, depth);
@@ -331,9 +396,10 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
 
     if (ruta.pt_len > 0 && rellena) {
         const size_t una = bp_kf_primer_codigo(gs->kf, bytes, len);
-        if (una < len && !gs->smask_dict && gs->bm == BP_BM_NORMAL && !(traza && bp_rt_aparte(gs)) && bp_kf_del_reves(&ruta, &res) &&
+        if (una < len && ((!gs->smask_dict && gs->bm == BP_BM_NORMAL) || tk->abierto) && !(traza && bp_rt_aparte(gs)) && bp_kf_del_reves(&ruta, &res) &&
             (gs->fill_cs != BP_CS_PATTERN || bp_kf_sueltas(doc, len / una))) { /* letra a letra */
             bp_kf_ruta_soltar(prestada, &ruta);
+            tk->sola = false;
             for (size_t n = una; len > 0; bytes += n, len -= n) {
                 n = bp_kf_primer_codigo(gs->kf, bytes, len);
                 bp_kf_dibujar(doc, gs, rel, bytes, n, surf, depth);
@@ -354,7 +420,18 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
             const bool recta = (m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0);
             const bool entera = parte.sub_len == ruta.sub_len && res.puntos == ruta.pt_len && !res.suelto && isfinite(res.area);
             bp_pt extremos[2] = {{res.x0, res.y0}, {res.x1, res.y1}};
+            bp_tk_obra obra;
+            const bool junta = bp_tk_mira(tk, gs, rellena, traza) && !(tk->sola && !tk->vivo) && bp_tk_cadena(&obra, gs, &parte, traza, grosor, surf, depth, translucida);
             bp_kf_pintar(doc, gs, rel, &parte, rellena, traza, grosor, surf, depth, recta && entera ? extremos : NULL);
+            if (junta && obra.forma) {
+                bp_gstate g = *gs;
+                bp_surface forma = bp_tk_forma(&obra, surf, &g);
+                bp_relleno_ctx r = *rel;
+                r.base_ctm.e -= obra.caja[0];
+                r.base_ctm.f -= obra.caja[1];
+                bp_kf_pintar(doc, &g, &r, &parte, rellena, traza, grosor, &forma, depth, NULL);
+            }
+            if (junta) bp_tk_acabar(&obra, surf);
         }
     }
     if (recorta && lienzo && hubo) {
