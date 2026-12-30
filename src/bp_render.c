@@ -6555,6 +6555,7 @@ static void bp_do_formulario(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
  * deshacer un recorte, no se sabe si lo que pintó la anterior sigue a la vista. */
 static inline void bp_tiras_op(bp_tiras *t, uint32_t op) {
     if (op == BP_OP1('q')) t->nivel++;
+    else if (!t->hay && t->nivel == 0) return; /* nada que olvidar: lo normal, y son millones de órdenes */
     else if (op == BP_OP1('Q') && t->nivel > 0) t->nivel--;
     else if (op != BP_OP2('c', 'm') && op != BP_OP2('D', 'o') && op != BP_OP2('g', 's') && op != BP_OP2('B', 'I')) bp_tiras_olvidar(t);
 }
@@ -8950,6 +8951,13 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             bp_inline_image_op(doc, arena, &rc, &fc, resources, gs, surf, num_threads, depth, base_ctm, &saldo_inl, &p, &end, cr);
             BP_TOPES();
             break;
+        case BP_OP3('B', 'M', 'C'): case BP_OP3('B', 'D', 'C'): case BP_OP3('E', 'M', 'C'):
+            if (!bp_oc_activo(doc)) { /* sin capas, bp_exec_cold_op no hace nada con ellas, y puede haber millones */
+                if (rbatch.len > 0) bp_rect_batch_antes_op(&rbatch, &path, op_code, gs, pending_clip, stag_n);
+                BP_FLUSH_STAG();
+                break;
+            }
+            /* fallthrough */
         default:
             if (op_code == BP_OP2('f', '*') && !bp_puntos_pendiente(&puntos) && pending_clip == 0) {
                 bp_piezas_empezar(&puntos, gs, false, stag_n, stag_closed, stag_x, stag_y, &rbatch, &path, surf);
