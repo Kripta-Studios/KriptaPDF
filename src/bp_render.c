@@ -9167,13 +9167,13 @@ static uint8_t *bp_unir_flujos(bp_doc *doc, bp_arena *arena, const bp_val **stms
         if (need > cap) {
             size_t ncap = cap ? cap * 2 : 4096;
             while (ncap < need) ncap *= 2;
-            uint8_t *nb = (uint8_t *)realloc(buf, ncap);
-            if (!nb && u) {
+            uint8_t *nb = (uint8_t *)(realloc)(buf, ncap); /* si falla, aún no cuenta como falta */
+            if (!nb) {
                 bp_unir_soltar(u);
                 u = NULL;
                 nb = (uint8_t *)realloc(buf, ncap);
+                if (!nb) { free(chunk); free(buf); return NULL; }
             }
-            if (!nb) { free(chunk); free(buf); return NULL; }
             buf = nb;
             cap = ncap;
         }
