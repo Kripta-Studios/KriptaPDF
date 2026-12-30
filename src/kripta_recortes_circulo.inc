@@ -273,7 +273,7 @@ static bool c1_franja_circulos(bp_c1_lote *l, int *k, int *pagina, const float v
 #define C1_PAG_M 1e-6
 static inline bool c1_ruta_cubre(const c1_op *o, const bp_path *path, const double g[4], double m);
 static bool c1_ruta_pagina(const bp_c1_lote *l, const c1_op *o, const bp_path *path) {
-    const double g[4] = {0.0, 0.0, (double)l->w, (double)l->h};
+    const double g[4] = {(double)o->vx0, 0.0, fmax((double)l->w, (double)o->vx1), (double)l->h}; /* vx0 <= 0 */
     return c1_ruta_cubre(o, path, g, C1_PAG_M);
 }
 

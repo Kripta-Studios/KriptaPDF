@@ -1476,6 +1476,7 @@ typedef struct bp_path {
     bool curva_fuera;  /* alguna curva pasa por la página entera, y en la ventana que se pinta no se ve entera (bp_curva_en_pagina) */
     bool ondula;       /* alguna curva sube y baja en la superficie: resumida, puede tener menos vueltas (bp_c1_misma_regla) */
     int faltan_cajas;  /* las que no se han añadido porque no se ven, y en la página entera sí se verían, y su huella */
+    bool cajas_lado;   /* si faltan, alguna está en las filas de la ventana, a un lado */
     uint64_t cajas_sin_ver;
     int cajas_fuera; /* las que en la página entera irían al lote de cajas y en la ventana no (bp_caja_en_pagina)... */
     bool caja_baja;  /* ... y si alguna es más baja que BP_CAJA_BAJA */

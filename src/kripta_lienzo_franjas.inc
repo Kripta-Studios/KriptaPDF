@@ -1104,7 +1104,8 @@ static void bp_ld_hacer_recortes(bp_bg1_lienzo *ld, bool sombra) {
         for (; i < n && v[i]->nivel == k; i++) {
             const bp_mat ctm = g->ctm;
             g->ctm = v[i]->ctm;
-            bp_apply_pending_clip(g, &v[i]->ruta, v[i]->even_odd ? 2 : 1, ld->surf->w, ld->surf->h, ld->num_threads);
+            memcpy(g->clip_antes, v[i]->antes, sizeof(g->clip_antes));
+            bp_aplicar_recorte(g, &v[i]->ruta, v[i]->even_odd ? 2 : 1, ld->surf->w, ld->surf->h, ld->num_threads);
             g->ctm = ctm;
             if (v[i]->cerrado) bp_c1_vaciar_ctx(bp_c1_tls);
             else if (sombra && v[i] == ld->lote_de) {

@@ -37,6 +37,7 @@ struct bp_ld_recorte {
     int nivel;    /* de la pila de estados */
     int largo;    /* cuántos hay hasta el de más fuera */
     int vivo[4], firme[4], entero[4];
+    int antes[2]; /* bp_gstate.clip_antes al hacerlo */
     int k0;       /* bp_rast_recorte_caja de su ruta, que no cambia: 0 sin hacer, 1 la caja k0_caja, 2 no la tiene */
     int k0_caja[4];
     bp_ld_borde *borde;
@@ -341,6 +342,7 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     n->ctm = gs->ctm;
     n->even_odd = even_odd;
     n->nivel = *m->tope;
+    memcpy(n->antes, gs->clip_antes, sizeof(n->antes));
     n->largo = f ? f->largo + 1 : 1;
     n->fuera = f;
     n->base = bp_ld_lote_suyo(gs) ? f->base : n;

@@ -29,6 +29,13 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja
                  const double entera[4], bp_surface *surf, int num_threads);
 /* Abierto y de este dueño y máscara; sin dueño, abierto sobre esa máscara (mask NULL: sobre cualquiera). */
 bool bp_c1_abierto(const bp_c1_lote *l, const void *dueno, const uint8_t *mask);
+/* La máscara con la que se ha abierto l solo tiene vivas, en la superficie entera, las columnas [de[0], de[1]) (vacío: no se sabe).
+ * Siempre true. */
+bool bp_c1_mascara_de(bp_c1_lote *l, const int de[2]);
+/* Antes de meter un relleno: en la superficie entera, los recortes que lleva dejan vivas las columnas [x0, x1) de cada fila. Uno que
+ * no llegue hasta ahí no la tapa allí, y aquí tampoco, aunque tape todo lo que se ve. Sin esto, o sin saber la máscara, se decide con
+ * lo que se ve. */
+void bp_c1_vivo(bp_c1_lote *l, double x0, double x1);
 /* Guardan la operación; false: no se puede diferir (quien llama vacía el lote y sigue con K0). */
 bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd);
 /* ¿Entra el relleno de path en un lote de w x h? 1, sí; 0, no pinta nada y el lote sigue; -1, no: lo pinta K0 y el lote se cierra. */

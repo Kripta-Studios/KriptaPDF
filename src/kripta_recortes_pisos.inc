@@ -156,7 +156,7 @@ static bool c1_piso_cerrar(const bp_c1_lote *l, const c1_vaiven *g, struct c1_pi
  * puede no haber pasado aún por ella. */
 static bool c1_piso_pagina(const bp_c1_lote *l, const c1_tanda *t, const c1_op *o) {
     if (o->tipo == C1_RECTS) {
-        return o->nrect <= 4 && c1_rects_cubren(l, o, (const float *)(t->arena + o->o_rect), 0, l->h, 0, l->w);
+        return o->nrect <= 4 && c1_rects_cubren(l, o, (const float *)(t->arena + o->o_rect), 0, l->h, 0, l->w, false);
     }
     if (o->nsubs != 1 || o->varios) return false;
     bp_path p;

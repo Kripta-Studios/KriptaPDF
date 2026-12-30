@@ -130,6 +130,7 @@ void bp_c1_guardado_pasar(const bp_c1_lote *g, bp_c1_lote *l, const uint8_t *mas
         if (o->tipo == C1_RECORTE) continue;
         const float *R = (const float *)(g->arena + o->o_rect);
         bp_path p;
+        if (l) l->vx0 = o->vx0, l->vx1 = o->vx1;
         if (o->tipo == C1_RUTA) {
             c1_ruta_de(&t, o, &p);
             if (l && bp_c1_meter_ruta(l, &p, o->ctm, o->eo, o->r, o->g, o->b, o->a, o->bm)) continue;

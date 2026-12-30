@@ -30,11 +30,20 @@ static bp_c1_lote *bp_c1_lote_de(const bp_gstate *gs) {
     return NULL;
 }
 
+/* El relleno de gs que se va a meter en el lote l: hasta dónde llega a lo ancho, en la superficie entera, lo que dejan vivo sus recortes,
+ * si son todos rectangulares. Una ventana solo ve un trozo de cada fila (bp_c1_vivo). */
+static void bp_c1_vivo_de(bp_c1_lote *l, const bp_gstate *gs) {
+    const double *e = bp_c1_entera, *r = gs->clip_ruta;
+    if (!(e[0] < e[2]) || gs->clip_otro || gs->clip_ajeno) bp_c1_vivo(l, 0.0, 0.0);
+    else bp_c1_vivo(l, fmax(e[0], floor((double)(float)r[0])), fmin(e[2], ceil((double)(float)r[2])));
+}
+
 /* C1: con el lote abierto, el relleno sólido sin máscara suave se guarda; si no, se vacía. Va antes que A70: con el lote abierto A70 no
  * tiene nada encolado (se vació al abrirlo) y la máscara aún no está escrita. */
 static bool bp_c1_relleno(const bp_gstate *gs, const bp_path *path, bool even_odd) {
     bp_c1_lote *c1 = bp_c1_lote_de(gs);
     if (!c1) return false;
+    bp_c1_vivo_de(c1, gs);
     if (!(gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) && gs->smask_dict == NULL &&
         bp_c1_meter_ruta(c1, path, gs->ctm, even_odd, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, gs->bm)) return true;
     bp_c1_vaciar(c1);

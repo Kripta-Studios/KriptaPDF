@@ -71,7 +71,8 @@ static bool bp_ld_apartar(bp_bg1_lienzo *ld, bp_gstate *gs, const bp_path *path,
     }
     for (int i = debajo; i < n; i++) {
         gs->ctm = v[i]->ctm;
-        bp_apply_pending_clip(gs, &v[i]->ruta, v[i]->even_odd ? 2 : 1, w, h, ld->num_threads);
+        memcpy(gs->clip_antes, v[i]->antes, sizeof(gs->clip_antes));
+        bp_aplicar_recorte(gs, &v[i]->ruta, v[i]->even_odd ? 2 : 1, w, h, ld->num_threads);
         if (v[i]->cerrado) bp_c1_vaciar_ctx(bp_c1_tls);
         else if (v[i]->faltan && bp_c1_tls) bp_c1_faltan(bp_c1_tls->lote, v[i]->faltan, v[i]->falta);
     }

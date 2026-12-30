@@ -56,11 +56,14 @@ typedef struct c1_op {
     float r, g, b, a;
     bp_blend_mode bm;
     bool rect_opaco;
+    float vx0, vx1; /* relleno: bp_c1_vivo, si se sale de [0, w); si no, 0 */
     /* fase A */
     bp_edge *edges;
     int *left_w;
     int ne, y0, y1;
     bool vacio;
+    bool corta;        /* relleno de una ruta que no llega hasta donde dice bp_c1_vivo... */
+    bool mira;         /* ... o que en unas filas puede llegar y en otras no (c1_ruta_llega) */
     bool circulo;      /* recorte: el círculo (cx, cy, radio) del dispositivo (c1_circulo), sin aristas */
     double cx, cy, radio;
     bool redondo;      /* el primer recorte del lote, con su ruta: es el círculo (cx, cy, radio) (c1_abre_serie) */
@@ -203,6 +206,8 @@ struct bp_c1_lote {
     double pagina[4];  /* la caja de la página en la superficie, que en una tesela se sale de ella; vacía: no se sabe */
     double entera[4];  /* la superficie entera (bp_c1_entera); vacía, ésta */
     uint32_t numero;   /* cuántas veces se ha abierto */
+    int antes[2];      /* bp_c1_mascara_de */
+    float vx0, vx1;    /* del relleno que se va a meter (c1_op) */
     int caja[4];       /* con las filas sin preparar, todo píxel vivo de la máscara está en [x0, x1) x [y0, y1) */
     /* cauce: un hilo coordinador ejecuta la tanda anterior mientras se guarda la siguiente */
     pthread_t coord;
@@ -292,6 +297,9 @@ static c1_op *c1_op_nueva(bp_c1_lote *l) {
     c1_op *o = &l->ops[l->nops];
     memset(o, 0, sizeof(*o));
     o->seq = l->seq + 1; /* se confirma al guardarla (l->nops++) */
+    o->vx0 = l->vx0;
+    o->vx1 = l->vx1;
+    l->vx0 = l->vx1 = 0.0f;
     return o;
 }
 
@@ -1059,6 +1067,66 @@ static void c1_materializar_fila(bp_c1_lote *l, int y, long long seq) {
     f->m[2] = rgb[2];
 }
 
+/* ¿Cubre el recorte enteros todos los píxeles vivos de las filas [lo, hi)? Entonces taparlos es lo mismo que pintarlos encima, y da igual lo que
+ * haya fuera de la ventana. */
+static __attribute__((noinline)) bool c1_todo_lleno(const bp_c1_lote *l, int lo, int hi) {
+    for (int y = lo; y < hi; y++) {
+        const c1_fila *f = &l->F[y];
+        if (f->lx0 >= f->lx1) continue;
+        const c1_cursor q = c1_llenos_fila(l, y);
+        if (q.fa > f->lx0 || q.fb < f->lx1) return false;
+    }
+    return true;
+}
+
+#define C1_MIRA_PUNTOS 256
+static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p);
+/* Como c1_llega, del relleno de ruta o en las filas [lo, hi): en cada subfila, con lo que tiene fuera de la ventana. Quien
+ * llama ya sabe que en la ventana la cubre: basta con que llegue en su centro o cerca de un extremo, que K0 redondea los altos a su favor. */
+static __attribute__((noinline)) bool c1_ruta_llega(const bp_c1_lote *l, const c1_op *o, int lo, int hi) {
+    if (!o->mira) return !o->corta;
+    bp_path p;
+    c1_ruta_de(&l->x, o, &p);
+    /* lo que hay que cubrir: lo de fuera y el píxel de la ventana que lo toca; de los de dentro responde quien llama */
+    const double a = o->vx0 < 0.0f ? (double)o->vx0 : l->w - 0.5, b = o->vx1 > (float)l->w ? (double)o->vx1 : 0.5, e = 1e-4;
+    double q[C1_MIRA_PUNTOS][2];
+    for (int i = 0; i < p.pt_len; i++) {
+        q[i][0] = BP_AFIN(o->ctm.a, p.pts[i].x, o->ctm.c, p.pts[i].y, o->ctm.e);
+        q[i][1] = BP_AFIN(o->ctm.b, p.pts[i].x, o->ctm.d, p.pts[i].y, o->ctm.f);
+    }
+    for (int f = 4 * lo, en = 0; f < 4 * hi;) {
+        const double yc = 0.25 * f + (en == 0 ? 0.125 : en == 1 ? 0.249 : 0.001);
+        struct { double x; int d; } c[C1_MIRA_PUNTOS];
+        int n = 0;
+        for (int s = 0; s < p.sub_len; s++) {
+            const int ini = p.subs[s].start, m = BP_SUB_COUNT(&p.subs[s]);
+            for (int i = 0; i < m; i++) {
+                const double *u = q[ini + i], *v = q[ini + (i + 1 < m ? i + 1 : 0)];
+                if ((u[1] <= yc) == (v[1] <= yc)) continue;
+                const double x = u[0] + (v[0] - u[0]) * ((yc - u[1]) / (v[1] - u[1]));
+                int j = n++;
+                for (; j > 0 && c[j - 1].x > x; j--) c[j] = c[j - 1];
+                c[j].x = x;
+                c[j].d = u[1] <= yc ? 1 : -1;
+            }
+        }
+        bool cubre = false;
+        double desde = 0.0;
+        for (int i = 0, vueltas = 0; i < n && !cubre;) {
+            const double x = c[i].x;
+            const bool antes = o->eo ? (vueltas & 1) != 0 : vueltas != 0;
+            for (; i < n && c[i].x <= x + e; i++) vueltas += c[i].d;
+            const bool ahora = o->eo ? (vueltas & 1) != 0 : vueltas != 0;
+            if (!antes && ahora) desde = x;
+            else if (antes && !ahora) cubre = desde <= a + e && x >= b - e;
+        }
+        if (!cubre && en == 2) return false;
+        en = cubre ? 0 : en + 1;
+        f += cubre;
+    }
+    return true;
+}
+
 /* Fila no uniforme a la que un relleno opaco cubre toda la parte viva: se compone ya, con alfa igual al
  * área viva (1 en el interior: K0 escribe rgb, 1), y la fila pasa a ser uniforme de ese color. */
 static void c1_unificar(bp_c1_lote *l, int y, const float *rgb, long long seq) {
@@ -1182,7 +1250,7 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
     }
     bool sobre = false;
     for (int i = 0; i < t->nq; i++) {
-        if (t->Q[i].s <= lx0 && lx1 <= t->Q[i].e) { sobre = true; break; }
+        if (t->Q[i].s <= lx0 && lx1 <= t->Q[i].e) { sobre = c1_ruta_llega(l, o, y, y + 1) || c1_todo_lleno(l, y, y + 1); break; }
     }
     if (sobre) {
         c1_pendiente(l, y, o);
@@ -1283,6 +1351,11 @@ static inline bool c1_rect_cubre(int w, int h, int y, int yz, int lx0, int lx1,
     return (float)(lx0 + 1) - x0 >= 1.0f && (float)lx1 <= x1;
 }
 
+/* ¿Llega el relleno o, que abarca las columnas [x0, x1], hasta donde llega en la superficie entera la parte viva de sus filas? */
+static inline bool c1_llega(const bp_c1_lote *l, const c1_op *o, float x0, float x1) {
+    return (o->vx0 >= 0.0f || x0 <= o->vx0) && (o->vx1 <= (float)l->w || x1 >= o->vx1);
+}
+
 /* Cuántos de los n primeros píxeles, al menos 1, tienen la cobertura y la máscara del primero. */
 static inline int c1_iguales(const uint16_t *cov, const uint8_t *mask, int n) {
     int k = 1;
@@ -1337,7 +1410,8 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const
     if (o->rect_opaco) {
         for (int i = 0; i < n; i++) {
             const float *R = R0 + (size_t)(sel ? sel[i] : i) * 4u;
-            if (c1_rect_cubre(l->w, l->h, y, y + 1, lx0, lx1, R[0], R[1], R[2], R[3])) {
+            if (c1_rect_cubre(l->w, l->h, y, y + 1, lx0, lx1, R[0], R[1], R[2], R[3]) &&
+                (c1_llega(l, o, R[0], R[2]) || c1_todo_lleno(l, y, y + 1))) {
                 c1_pendiente(l, y, o);
                 return;
             }
@@ -1653,11 +1727,12 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     return cambio;
 }
 
-/* ¿Cubre alguno de los rectángulos opacos R de o por completo los píxeles [bx0, bx1) de las filas [lo, hi)? */
-static bool c1_rects_cubren(const bp_c1_lote *l, const c1_op *o, const float *R, int lo, int hi, int bx0, int bx1) {
+/* ¿Cubre alguno de los rectángulos opacos R de o por completo los píxeles [bx0, bx1) de las filas [lo, hi)? filas: ya tienen su recorte. */
+static bool c1_rects_cubren(const bp_c1_lote *l, const c1_op *o, const float *R, int lo, int hi, int bx0, int bx1, bool filas) {
     if (!o->rect_opaco) return false;
     for (int i = 0; i < o->nrect; i++) {
-        if (c1_rect_cubre(l->w, l->h, lo, hi, bx0, bx1, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3])) return true;
+        if (c1_rect_cubre(l->w, l->h, lo, hi, bx0, bx1, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3]) &&
+            (c1_llega(l, o, R[i * 4], R[i * 4 + 2]) || (filas && c1_todo_lleno(l, lo, hi)))) return true;
     }
     return false;
 }
@@ -1818,13 +1893,14 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         if (!toda && (o->vacio || o->y1 <= lo || o->y0 >= hi)) continue;
         const float *R = (const float *)(l->x.arena + o->o_rect);
         /* Un rectángulo que cubre las filas [lo, hi) enteras cubre su caja viva: no hace falta calcularla. */
-        toda = toda || (o->tipo == C1_RECTS && c1_rects_cubren(l, o, R, lo, hi, 0, l->w));
+        toda = toda || (o->tipo == C1_RECTS && c1_rects_cubren(l, o, R, lo, hi, 0, l->w, true));
         if (!toda && (o->tipo != C1_RECTS || o->rect_opaco)) {
             if (!caja) {
                 c1_caja(l, lo, hi, &bx0, &bx1);
                 caja = true;
             }
-            toda = o->tipo == C1_RECTS ? c1_rects_cubren(l, o, R, lo, hi, bx0, bx1) : c1_ruta_caja(l, t, o, lo, hi, bx0, bx1);
+            toda = o->tipo == C1_RECTS ? c1_rects_cubren(l, o, R, lo, hi, bx0, bx1, true)
+                                       : c1_ruta_caja(l, t, o, lo, hi, bx0, bx1) && (c1_ruta_llega(l, o, lo, hi) || c1_todo_lleno(l, lo, hi));
         }
         if (toda) {
             /* K0 sobrescribe con el mismo color todos los píxeles vivos de la franja: queda pendiente en la
@@ -1980,7 +2056,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     if (o->tipo == C1_RECTS) {
         const float *R = (const float *)(l->a->arena + o->o_rect);
         int y0 = l->h, y1 = 0;
-        if (c1_rects_cubren(l, o, R, 0, l->h, 0, l->w)) br->clase = C1_BR_PAGINA;
+        if (c1_rects_cubren(l, o, R, 0, l->h, 0, l->w, false)) br->clase = C1_BR_PAGINA;
         for (int i = 0; i < o->nrect; i++) {
             float x0 = R[i * 4], fy0 = R[i * 4 + 1], x1 = R[i * 4 + 2], fy1 = R[i * 4 + 3];
             if (!(x1 > 0.0f) || !(x0 < (float)l->w) || !(fy1 > 0.0f) || !(fy0 < (float)l->h)) continue;
@@ -2456,9 +2532,26 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja
     memcpy(l->caja, caja ? caja : toda, sizeof(l->caja));
     memcpy(l->pagina, pagina, sizeof(l->pagina));
     memcpy(l->entera, entera, sizeof(l->entera));
+    l->antes[0] = l->antes[1] = 0;
+    l->vx0 = l->vx1 = 0.0f;
     l->activo = true;
     if (++l->numero == 0) l->numero = 1;
     return true;
+}
+
+bool bp_c1_mascara_de(bp_c1_lote *l, const int de[2]) {
+    memcpy(l->antes, de, sizeof(l->antes));
+    return true;
+}
+
+void bp_c1_vivo(bp_c1_lote *l, double x0, double x1) {
+    l->vx0 = l->vx1 = 0.0f;
+    if (l->antes[0] >= l->antes[1]) return;
+    x0 = fmax(x0, l->antes[0]);
+    x1 = fmin(x1, l->antes[1]);
+    if (!(x0 < x1)) return;
+    l->vx0 = (float)fmin(x0, 0.0);
+    l->vx1 = x1 > l->w ? (float)x1 : 0.0f;
 }
 
 bool bp_c1_abierto(const bp_c1_lote *l, const void *dueno, const uint8_t *mask) {
@@ -2602,6 +2695,13 @@ bool bp_c1_meter_ruta(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_
     o->b = b;
     o->a = a;
     o->bm = bm;
+    if ((o->vx0 < 0.0f || o->vx1 > (float)l->w) && !(path->faltan_cajas && path->cajas_lado) && !path->resumida) {
+        double c[4];
+        c1_caja_puntos(path->pts, path->pt_len, ctm, c);
+        o->corta = !c1_llega(l, o, (float)c[0], (float)c[2]);
+        o->mira = !o->corta && path->pt_len <= C1_MIRA_PUNTOS;
+    }
+    if (!o->corta && !o->mira) o->vx0 = o->vx1 = 0.0f; /* al pasarla a otro lote ya no se sabría si está entera */
     if (!c1_copiar_ruta(l, o, path)) return false;
     l->nops++;
     l->seq = o->seq;

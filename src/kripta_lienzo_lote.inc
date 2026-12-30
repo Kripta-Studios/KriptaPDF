@@ -24,6 +24,7 @@ static bp_c1_lote *bp_ld_lote(bp_bg1_lienzo *ld, const bp_gstate *gs) {
     if (!it || !bp_ld_cabe(ld, bp_c1_guardado_bytes(-1, 0, 0) + (size_t)n * bp_c1_guardado_bytes(5, 1, 0))) return NULL;
     bp_c1_lote *l = bp_c1_guardar(ld->surf->w, ld->surf->h, bp_c1_tls->nt);
     if (!l) return NULL;
+    (void)bp_c1_mascara_de(l, r->base->antes);
     while (n > 0) {
         bp_ld_recorte *q = v[--n];
         if (bp_c1_meter_recorte(l, &q->ruta, q->ctm, q->even_odd)) continue;
@@ -54,6 +55,7 @@ static void bp_ld_sombra_quitada(bp_bg1_lienzo *ld) {
 
 /* El relleno de gs, al lote guardado l. */
 static bool bp_ld_meter_en(bp_c1_lote *l, const bp_gstate *gs, const bp_path *path, bool even_odd, const bp_rect_batch *rb) {
+    bp_c1_vivo_de(l, gs);
     if (path) return bp_c1_meter_ruta(l, path, gs->ctm, even_odd, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, gs->bm);
     float *R = bp_c1_rects_reservar(l, rb->len);
     for (int i = 0; R && i < rb->len; i++) bp_rect_batch_get(rb, i, &R[i * 4], &R[i * 4 + 1], &R[i * 4 + 2], &R[i * 4 + 3]);
@@ -76,6 +78,7 @@ static bool bp_ld_a_la_sombra(bp_bg1_lienzo *ld, const bp_gstate *gs, const int 
     ld->sombra_bytes += bytes;
     if (!ld->sombra) ld->sombra = bp_c1_guardar(ld->surf->w, ld->surf->h, bp_c1_tls->nt);
     if (!ld->sombra) return false;
+    (void)bp_c1_mascara_de(ld->sombra, ld->lote_de->base->antes);
     const int antes = bp_c1_guardado_n(ld->sombra);
     if (!bp_ld_meter_en(ld->sombra, gs, path, even_odd, rb)) return false;
     ld->suelta_sombra = suelto && bp_c1_guardado_n(ld->sombra) > antes;

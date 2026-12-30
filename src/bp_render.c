@@ -453,6 +453,7 @@ typedef struct bp_gstate {
     struct bp_ld_recorte *aplazado;
     bool aplazado_suyo;
     double clip_ruta[4]; /* donde dejan pintar los recortes rectangulares, y la celda de un mosaico, sin cortarlos a la superficie (bp_patron_una) */
+    int clip_antes[2]; /* clip_px a lo ancho, antes del último recorte; vacío: no se sabe */
     int clip_px[4];  /* los píxeles que dejan vivos los rectangulares, y los que toca el que no deja ninguno (bp_recorte_vivos) */
     bool clip_fino;  /* hay alguno de esos */
     bool clip_otro;  /* y alguno que no es rectangular, o la máscara viene de fuera: no se sabe */
@@ -5763,9 +5764,8 @@ static const bp_gstate *bp_raya_en_fino(const bp_gstate *gs, bp_path *path, bp_g
     return g;
 }
 
-/* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
-static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
-    if (pending_clip == 0) return;
+/* bp_apply_pending_clip con gs->clip_antes ya puesto: también para rehacer un recorte aplazado, que clip_px ya cuenta. */
+static void bp_aplicar_recorte(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
     double r[4];
     if (bp_patron_rectangulo(path, gs->ctm, r)) {
         bp_caja_comun(gs->clip_ruta, r);
@@ -5815,7 +5815,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
                 if (!cx->lote) cx->lote = bp_c1_lote_crear();
                 const int *caja = gs->clip_caja_de == gs->clip_mask ? gs->clip_caja : NULL;
                 if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, caja, bp_c1_pagina, bp_c1_entera, cx->surf, cx->nt) &&
-                    bp_c1_meter_recorte(cx->lote, path, gs->ctm, pending_clip == 2)) {
+                    bp_c1_mascara_de(cx->lote, gs->clip_antes) && bp_c1_meter_recorte(cx->lote, path, gs->ctm, pending_clip == 2)) {
                     if (gs->clip_grupo && gs->clip_grupo->fija && gs->clip_grupo->fija->e.estado != BP_FIJA_ROTA)
                         bp_c1_sobre_fija(cx->lote, &gs->clip_grupo->fija->e);
                     bp_rs_en_lote(gs, cx->lote);
@@ -5831,6 +5831,15 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
     if (bp_gstate_clip_para(gs, path, pending_clip == 2, w, h, num_threads)) {
         bp_recortar_mascara(gs, path, pending_clip == 2, w, h, num_threads);
     }
+}
+
+/* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
+static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
+    if (pending_clip == 0) return;
+    const bool sabe = !gs->clip_otro && !gs->clip_ajeno;
+    gs->clip_antes[0] = sabe ? gs->clip_px[0] : 0;
+    gs->clip_antes[1] = sabe ? gs->clip_px[2] : 0;
+    bp_aplicar_recorte(gs, path, pending_clip, w, h, num_threads);
 }
 
 /* Lo que necesita bp_paint_fill para rellenar el texto con un patrón: el intérprete que lo dibuja. */
@@ -7248,6 +7257,7 @@ static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double
         const double altos = recorrido != 1 && recorrido != -3 && ((k ^ (k >> 1)) & 1) != (recorrido < 0) ? 2.0 : 1.0;
         b[4] = (una ? 0.0 : b[4]) + (lejos ? INFINITY : altos * (y1 - y0));
         path->cajas_alto = (una ? 0.0 : path->cajas_alto) + 2.0 * (y1 - y0);
+        path->cajas_lado = (!una && path->cajas_lado) || (dy1 > 0.0 && dy0 < (double)surf->h);
         path->faltan_cajas++;
         bp_path_fuera(path, dx0, dy0, dx1, dy1);
         path->cajas_sin_ver = bp_huella(path->cajas_sin_ver ^ (uint64_t)path->sub_len ^ (uint64_t)(recorrido + 8) << 32, u, 4 * sizeof(*u));
@@ -7656,6 +7666,7 @@ static bool bp_c1_rects(const bp_rect_batch *rb, const bp_gstate *gs) {
         for (int i = 0; i < rb->len; i++) {
             bp_rect_batch_get(rb, i, &R[i * 4], &R[i * 4 + 1], &R[i * 4 + 2], &R[i * 4 + 3]);
         }
+        bp_c1_vivo_de(c1, gs);
         if (bp_c1_meter_rects(c1, rb->len, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha)) {
             return true;
         }
