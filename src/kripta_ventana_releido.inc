@@ -23,6 +23,10 @@ struct bp_releidos { /* bajo cache_mu */
     unsigned n_caras;
 };
 
+/* ¿Puede estar a medias lo que ha averiguado o pintado la página? Si le ha fallado una reserva, aunque fuera antes de empezar con esto, no
+ * se guarda: la que falla lo dice, pero las ventanas que lo tomaran después no. */
+static bool bp_releido_dudar(bp_doc *doc) { return bp_dec_dudar(doc) || bp_pagina_a_medias(); }
+
 static size_t bp_releido_tope(const bp_doc *doc) {
     return doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 64u < BP_RELEIDO_BYTES ? doc->mem_budget_bytes / 64u : BP_RELEIDO_BYTES;
 }
@@ -70,6 +74,10 @@ static struct bp_releidos *bp_releidos_de(bp_doc *doc) { /* con cache_mu */
 }
 
 void bp_releido_poner(bp_doc *doc, bp_releido *x) {
+    if (bp_releido_dudar(doc)) {
+        bp_releido_soltar(x);
+        return;
+    }
     bp_releido *fuera[BP_RELEIDO_N];
     const size_t tope = bp_releido_tope(doc);
     int k = 0;
@@ -149,7 +157,7 @@ bool bp_releido_mudo(bp_doc *doc, const bp_val *stm, size_t *n) {
 
 void bp_releido_es_mudo(bp_doc *doc, const bp_val *stm, size_t n) {
     bp_releido_id k;
-    if (!bp_releido_flujo(stm, &k)) return;
+    if (bp_releido_dudar(doc) || !bp_releido_flujo(stm, &k)) return;
     pthread_mutex_lock(&doc->cache_mu);
     struct bp_releidos *const l = bp_releidos_de(doc);
     if (l) {

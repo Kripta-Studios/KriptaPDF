@@ -226,7 +226,7 @@ if(PROJECT_IS_TOP_LEVEL)
             formularios_repetidos recorte_ventana recorte_bordes cajas_sentidos recorte_costado textura_cajas
             ventanas_letras ventanas_mosaicos ventanas_releidas orden_paralelo franja_filas tipo4_recta
             formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos mascara_caja imagen_girada
-            lote_fuera_vano texto_mascara mosaico_sin_memoria fondo_tramos caja_letras primera_descompresion
+            lote_fuera_vano texto_mascara mosaico_sin_memoria ventanas_sin_memoria fondo_tramos caja_letras primera_descompresion
             repeticiones_baratas imagen_aplastada sombreado_bordes type3_leido textura_lista jpx_repetido
             formularios_adelantados contenido_partido recorte_empates mosaico_lados trazo_con_mascara matrices_hilos)
         kripta_prueba(${nombre} FUENTE_PRIVADA)

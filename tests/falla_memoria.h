@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Para las pruebas de falta de memoria (Kripta Studios): con `activo`, la petición número `cual` de 64 bytes o más no se concede, y
+/* Para las pruebas de falta de memoria (Kripta Studios): con `activo`, la petición número `cual` de `menor` bytes o más no se concede, y
  * `cuenta` lleva las que van. Con glibc y macOS, y sin los analizadores, que traen sus propias reservas: si no, FALLA_MEMORIA es 0. */
 #ifndef FALLA_MEMORIA_H
 #define FALLA_MEMORIA_H
@@ -32,11 +32,13 @@ void *__libc_realloc(void *p, size_t n);
 #define OTRO(p, n) __libc_realloc(p, n)
 #endif
 
-static int activo, cuenta, cual;
+static int activo, cuenta, cual, seguidas; /* con seguidas, tampoco las que van detrás */
+static size_t menor = 64; /* las más chicas ni se cuentan */
 
 static bool falla(size_t n) {
-    if (!__atomic_load_n(&activo, __ATOMIC_RELAXED) || n < 64) return false;
-    if (__atomic_fetch_add(&cuenta, 1, __ATOMIC_RELAXED) != cual) return false;
+    if (!__atomic_load_n(&activo, __ATOMIC_RELAXED) || n < menor) return false;
+    const int k = __atomic_fetch_add(&cuenta, 1, __ATOMIC_RELAXED);
+    if (k != cual && !(seguidas && k > cual)) return false;
     errno = ENOMEM;
     return true;
 }
