@@ -5079,9 +5079,10 @@ static void bp_paint_fill_fino(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         memcpy(vivo, gs->clip_ruta, sizeof(vivo));
         if (gs->clip_solo) bp_caja_comun(vivo, gs->clip_suya);
         const double *f = path->fuera; /* lo que en la página entera tiene de más */
-        const bool mas = path->con_fuera, en_ventana = sabida && (mas || !path->resumida) &&
-            bp_vt_patron(surf, mas ? fmin(rx0, f[0]) : rx0, mas ? fmin(ry0, f[1]) : ry0, mas ? fmax(rx1, f[2]) : rx1, mas ? fmax(ry1, f[3]) : ry1,
-                         de_ejes ? vivo : NULL, &entera);
+        const bool mas = path->con_fuera;
+        const double suyos[4] = {mas ? fmin(rx0, f[0]) : rx0, mas ? fmin(ry0, f[1]) : ry0, mas ? fmax(rx1, f[2]) : rx1, mas ? fmax(ry1, f[3]) : ry1};
+        const bool en_ventana = sabida && (mas || !path->resumida) &&
+            bp_vt_patron(surf, suyos[0], suyos[1], suyos[2], suyos[3], de_ejes ? vivo : NULL, &entera);
         if (rx0 < 0.0) rx0 = 0.0;
         if (ry0 < 0.0) ry0 = 0.0;
         if (rx1 > surf->w) rx1 = (double)surf->w;
@@ -5140,6 +5141,14 @@ static void bp_paint_fill_fino(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
             suave = true;
         } else {
             bp_rast_clip_filas(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h, cj[1], cj[3], num_threads);
+            /* Sin su cobertura, el mosaico solo suaviza los lados de la caja del trayecto. En una ventana es la de la página: los de una
+             * figura que allí quedan dentro van enteros. */
+            if (bp_vt.w > 0 && (mas || !path->resumida)) {
+                rx0 = fmax(floor(rx0), suyos[0]);
+                ry0 = fmax(floor(ry0), suyos[1]);
+                rx1 = fmin(ceil(rx1), suyos[2]);
+                ry1 = fmin(ceil(ry1), suyos[3]);
+            }
         }
 
         bp_ld_mano mano;
@@ -7239,15 +7248,20 @@ static inline void bp_path_sin_cajas(bp_path *path) {
     path->caja_cierra = false;
     path->con_fuera = false;
 }
-/* La caja [dx0, dx1] x [dy0, dy1], en píxeles, no se ve en surf ni con su margen: no se añade al trazado. Si en la superficie entera
- * (bp_c1_entera) sí se añadiría, se apunta: allí tiene un subtrayecto más (bp_c1_admite). u es la caja como la escribe el contenido, con
+/* ¿Se ve la caja, con su margen, en la superficie entera? */
+static inline bool bp_caja_en_entera(double x0, double y0, double x1, double y1, double pad) {
+    const double *e = bp_c1_entera;
+    return e[0] < e[2] && e[1] < e[3] && x1 >= e[0] - pad && x0 <= e[2] + pad && y1 >= e[1] - pad && y0 <= e[3] + pad;
+}
+/* La caja [dx0, dx1] x [dy0, dy1], en píxeles, no se ve en surf ni con su margen: no se añade al trazado; detrás, bp_caja_fuera. Si en la
+ * superficie entera (bp_c1_entera) sí se añadiría, se apunta: allí tiene un subtrayecto más (bp_c1_admite). u es la caja como la escribe el contenido, con
  * ese recorrido: la matriz se compara aparte, y con margen (bp_rs_misma_matriz). */
 static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double dx0, double dy0, double dx1, double dy1, double pad,
                                    const double u[4], int recorrido) {
     if (!(dx1 < -pad || dx0 > (double)surf->w + pad || dy1 < -pad || dy0 > (double)surf->h + pad)) return false;
     path->falta = true;
     const double *e = bp_c1_entera;
-    if (e[0] < e[2] && e[1] < e[3] && dx1 >= e[0] - pad && dx0 <= e[2] + pad && dy1 >= e[1] - pad && dy0 <= e[3] + pad) {
+    if (bp_caja_en_entera(dx0, dy0, dx1, dy1, pad)) {
         const bool menuda = dx1 - dx0 <= 2.0 && dy1 - dy0 <= 2.0;
         path->caja_cierra = !path->faltan_cajas && path->pt_len == 0 &&
                             (menuda ? dx1 > e[0] && dx0 < e[2] && dy1 > e[1] && dy0 < e[3] : bp_c1_en_la_orilla(dx0, dy0, dx1, dy1));
@@ -7265,7 +7279,6 @@ static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double
         path->cajas_alto = (una ? 0.0 : path->cajas_alto) + 2.0 * (y1 - y0);
         path->cajas_lado = (!una && path->cajas_lado) || (dy1 > 0.0 && dy0 < (double)surf->h);
         path->faltan_cajas++;
-        bp_path_fuera(path, dx0, dy0, dx1, dy1);
         path->cajas_sin_ver = bp_huella(path->cajas_sin_ver ^ (uint64_t)path->sub_len ^ (uint64_t)(recorrido + 8) << 32, u, 4 * sizeof(*u));
     }
     return true;
@@ -7273,12 +7286,16 @@ static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double
 /* Una caja que no se ve en la ventana, a más de pad píxeles, y que iría al lote: si con la página entera sí se ve, cuenta para el
  * redondeo de las siguientes. */
 static inline void bp_caja_fuera(bp_rect_batch *rb, bp_path *path, double x0, double y0, double x1, double y1, double pad, int recorrido) {
-    if (!rb->ventana || path->pt_len > 0) return;
+    const bool cuenta = bp_caja_en_entera(x0, y0, x1, y1, pad);
     const double px = rb->vt[0], py = rb->vt[1];
-    if (x1 < px - pad || x0 > px + rb->vt[2] + pad || y1 < py - pad || y0 > py + rb->vt[3] + pad) return;
+    if (!rb->ventana || path->pt_len > 0 || x1 < px - pad || x0 > px + rb->vt[2] + pad || y1 < py - pad || y0 > py + rb->vt[3] + pad) {
+        if (cuenta) bp_path_fuera(path, x0, y0, x1, y1);
+        return;
+    }
     float c[4] = {(float)x0, (float)y0, (float)x1, (float)y1};
     bp_caja_primera(rb, path);
     bp_rect_batch_ventana(rb, recorrido, c);
+    if (cuenta) bp_path_fuera(path, c[0], c[1], c[2], c[3]); /* con el redondeo de la página, que es el de las que se ven */
     bp_caja_contar(path, bp_caja_en_pagina(rb, c[1], c[3]));
 }
 /* Una caja que empieza en (x, y) no se ve (o el lote no la guarda por lo alta o baja que queda): no se añade ni al lote ni a la ruta, pero deja ahí el punto actual. */
