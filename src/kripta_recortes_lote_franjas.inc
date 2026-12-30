@@ -1082,68 +1082,144 @@ static __attribute__((noinline)) bool c1_todo_lleno(const bp_c1_lote *l, int lo,
 #define C1_MIRA_PUNTOS 256
 static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p);
 
-/* Las aristas de una ruta que cortan las filas [lo, hi), en su orden: de un relleno de muchos puntos, casi ninguna. n < 0, sin buscar. */
+/* Lo que hay que saber de las aristas de una ruta para c1_ruta_llega en las filas [lo, hi). De un relleno de muchos puntos, casi ninguna las
+ * corta, y las que quedan enteras a un lado de lo que hay que cubrir no hace falta ordenarlas. n < 0, sin buscar. */
+#define C1_MIRA_JUNTOS 1e-4 /* cortes tan cerca del primero son el mismo */
+#define C1_MIRA_MARGEN 0.1  /* más que C1_MIRA_PUNTOS cortes seguidos, cada uno junto al anterior */
 typedef struct c1_cortan {
     int lo, hi, n;
+    int vueltas;   /* las que dan las que cortan todas las filas a la izquierda, que no están en v */
+    bool lejos;    /* ninguna entra en lo que hay que cubrir: el contorno no pasa de un lado al otro y da las mismas vueltas en todas las filas */
+    bool en_orden; /* orden es el de los cortes de la última subfila que se miró */
+    int64_t pasos; /* aristas miradas y cortes movidos: el trabajo hecho (tests/lote_orden.c) */
+    uint8_t orden[C1_MIRA_PUNTOS];
+    double a, b;   /* hay que cubrir [a, b] */
     double v[C1_MIRA_PUNTOS][4]; /* x, y de un extremo y del otro */
 } c1_cortan;
+_Static_assert(C1_MIRA_PUNTOS <= 256, "c1_cortan.orden");
 
-static void c1_cortan_buscar(const bp_c1_lote *l, const c1_op *o, c1_cortan *A) {
+static void c1_cortan_buscar(const bp_c1_lote *l, const c1_tanda *t, const c1_op *o, c1_cortan *A) {
     bp_path p;
-    c1_ruta_de(&l->x, o, &p);
+    c1_ruta_de(t, o, &p);
     const double lo = A->lo, hi = A->hi;
+    /* lo que hay que cubrir: lo de fuera y el píxel de la ventana que lo toca; de los de dentro responde quien llama */
+    A->a = o->vx0 < 0.0f ? (double)o->vx0 : l->w - 0.5;
+    A->b = o->vx1 > (float)l->w ? (double)o->vx1 : 0.5;
     double y[C1_MIRA_PUNTOS];
     for (int i = 0; i < p.pt_len; i++) y[i] = BP_AFIN(o->ctm.b, p.pts[i].x, o->ctm.d, p.pts[i].y, o->ctm.f);
-    A->n = 0;
+    A->n = A->vueltas = 0;
+    A->en_orden = false;
+    A->lejos = true;
+    A->pasos += p.pt_len;
     for (int s = 0; s < p.sub_len; s++) {
         const int ini = p.subs[s].start, m = BP_SUB_COUNT(&p.subs[s]);
         for (int i = 0; i < m; i++) {
             const int j = ini + i, k = ini + (i + 1 < m ? i + 1 : 0);
             if ((y[j] <= lo && y[k] <= lo) || (y[j] >= hi && y[k] >= hi)) continue;
+            const double xj = BP_AFIN(o->ctm.a, p.pts[j].x, o->ctm.c, p.pts[j].y, o->ctm.e);
+            const double xk = BP_AFIN(o->ctm.a, p.pts[k].x, o->ctm.c, p.pts[k].y, o->ctm.e);
+            /* el corte cae entre los dos extremos, salvo el redondeo */
+            const double mar = C1_MIRA_MARGEN + fmin(0x1p-50 * (fabs(xj) + fabs(xk)), 1e290);
+            if (fmin(xj, xk) >= A->b + mar) continue;
+            const bool izquierda = fmax(xj, xk) < A->a - mar;
+            if (izquierda && fmin(y[j], y[k]) <= lo && fmax(y[j], y[k]) >= hi) {
+                A->vueltas += y[j] <= lo ? 1 : -1;
+                continue;
+            }
+            A->lejos = A->lejos && izquierda;
+            A->orden[A->n] = (uint8_t)A->n;
             double *v = A->v[A->n++];
-            v[0] = BP_AFIN(o->ctm.a, p.pts[j].x, o->ctm.c, p.pts[j].y, o->ctm.e);
+            v[0] = xj;
             v[1] = y[j];
-            v[2] = BP_AFIN(o->ctm.a, p.pts[k].x, o->ctm.c, p.pts[k].y, o->ctm.e);
+            v[2] = xk;
             v[3] = y[k];
         }
     }
+}
+
+typedef struct c1_corte { double x; int d; int i; } c1_corte; /* i: de qué arista de c1_cortan */
+
+/* Por x. Seguidos, los cortes de dos subfilas vienen casi en el mismo orden, y basta la última pasada: en toda la franja, dos aristas se
+ * cruzan una vez. */
+static int64_t c1_ordenar_cortes(c1_corte *c, int n, bool casi) {
+    static const int salto[] = {57, 23, 10, 4, 1};
+    int64_t movidos = 0;
+    for (int s = casi ? 4 : 0; s < 5; s++) {
+        const int g = salto[s];
+        for (int i = g; i < n; i++) {
+            const c1_corte t = c[i];
+            int j = i;
+            for (; j >= g && c[j - g].x > t.x; j -= g, movidos++) c[j] = c[j - g];
+            c[j] = t;
+        }
+    }
+    return movidos;
+}
+
+/* ¿Está dentro del relleno lo que tiene estas vueltas? */
+static inline bool c1_mira_dentro(bool eo, int vueltas) { return eo ? (vueltas & 1) != 0 : vueltas != 0; }
+
+/* ¿Cubre el relleno [A->a, A->b] a la altura yc? */
+static bool c1_mira_cubre(c1_cortan *A, bool eo, double yc) {
+    const double a = A->a, b = A->b, e = C1_MIRA_JUNTOS;
+    c1_corte c[C1_MIRA_PUNTOS];
+    uint8_t resto[C1_MIRA_PUNTOS];
+    int n = 0, nr = 0, vueltas = A->vueltas;
+    for (int k = 0; k < A->n; k++) {
+        const int i = A->orden[k];
+        const double *u = A->v[i], *v = u + 2;
+        if ((u[1] <= yc) != (v[1] <= yc)) {
+            const double x = u[0] + (v[0] - u[0]) * ((yc - u[1]) / (v[1] - u[1]));
+            const int d = u[1] <= yc ? 1 : -1;
+            if (x < a - C1_MIRA_MARGEN) {
+                vueltas += d;
+            } else if (!(x >= b + C1_MIRA_MARGEN)) {
+                c[n++] = (c1_corte){x, d, i};
+                continue;
+            }
+        }
+        resto[nr++] = (uint8_t)i;
+    }
+    A->pasos += A->n + c1_ordenar_cortes(c, n, A->en_orden);
+    for (int i = 0; i < n; i++) A->orden[i] = (uint8_t)c[i].i;
+    memcpy(A->orden + n, resto, (size_t)nr);
+    A->en_orden = true;
+    /* Los de antes del primer hueco, todos a la izquierda de a: solo cuentan sus vueltas. Desde él se juntan igual que con todos delante. */
+    int i = 0;
+    for (double x = a - C1_MIRA_MARGEN; i < n && c[i].x <= x + e; i++) {
+        x = c[i].x;
+        vueltas += c[i].d;
+    }
+    while (i < n && c[i].x < b - e) {
+        const double x = c[i].x;
+        if (x > a + e && !c1_mira_dentro(eo, vueltas)) return false;
+        do vueltas += c[i++].d; while (i < n && c[i].x <= x + e);
+    }
+    return c1_mira_dentro(eo, vueltas);
 }
 
 /* Como c1_llega, del relleno de ruta o (con mira) en las filas [lo, hi), de las de A: en cada subfila, con lo que tiene fuera de la ventana.
  * Quien llama ya sabe que en la ventana la cubre: basta con que llegue en su centro o cerca de un extremo, que K0 redondea los altos a su
  * favor. */
 static __attribute__((noinline)) bool c1_ruta_llega(const bp_c1_lote *l, const c1_op *o, int lo, int hi, c1_cortan *A) {
-    if (A->n < 0) c1_cortan_buscar(l, o, A);
-    /* lo que hay que cubrir: lo de fuera y el píxel de la ventana que lo toca; de los de dentro responde quien llama */
-    const double a = o->vx0 < 0.0f ? (double)o->vx0 : l->w - 0.5, b = o->vx1 > (float)l->w ? (double)o->vx1 : 0.5, e = 1e-4;
-    for (int f = 4 * lo, en = 0; f < 4 * hi;) {
-        const double yc = 0.25 * f + (en == 0 ? 0.125 : en == 1 ? 0.249 : 0.001);
-        struct { double x; int d; } c[C1_MIRA_PUNTOS];
-        int n = 0;
-        for (int i = 0; i < A->n; i++) {
-            const double *u = A->v[i], *v = u + 2;
-            if ((u[1] <= yc) == (v[1] <= yc)) continue;
-            const double x = u[0] + (v[0] - u[0]) * ((yc - u[1]) / (v[1] - u[1]));
-            int j = n++;
-            for (; j > 0 && c[j - 1].x > x; j--) c[j] = c[j - 1];
-            c[j].x = x;
-            c[j].d = u[1] <= yc ? 1 : -1;
-        }
-        bool cubre = false;
-        double desde = 0.0;
-        for (int i = 0, vueltas = 0; i < n && !cubre;) {
-            const double x = c[i].x;
-            const bool antes = o->eo ? (vueltas & 1) != 0 : vueltas != 0;
-            for (; i < n && c[i].x <= x + e; i++) vueltas += c[i].d;
-            const bool ahora = o->eo ? (vueltas & 1) != 0 : vueltas != 0;
-            if (!antes && ahora) desde = x;
-            else if (antes && !ahora) cubre = desde <= a + e && x >= b - e;
-        }
-        if (!cubre && en == 2) return false;
-        en = cubre ? 0 : en + 1;
-        f += cubre;
+    if (A->n < 0) c1_cortan_buscar(l, &l->x, o, A);
+    if (A->lejos) return c1_mira_cubre(A, o->eo, A->lo + 0.125);
+    for (int f = 4 * lo; f < 4 * hi; f++) {
+        const double y = 0.25 * f;
+        if (!c1_mira_cubre(A, o->eo, y + 0.125) && !c1_mira_cubre(A, o->eo, y + 0.249) && !c1_mira_cubre(A, o->eo, y + 0.001)) return false;
     }
     return true;
+}
+
+/* Un relleno de muchos puntos (fase A): si se puede, decide de una vez para todas sus filas; si no, se mira por franjas. */
+#define C1_MIRA_MUCHOS 24
+static __attribute__((noinline)) void c1_mira_entera(const bp_c1_lote *l, const c1_tanda *t, c1_op *o, c1_cortan *A) {
+    A->lo = o->y0;
+    A->hi = o->y1;
+    c1_cortan_buscar(l, t, o, A);
+    if (!A->lejos) return;
+    o->mira = false;
+    o->corta = !c1_mira_cubre(A, o->eo, A->lo + 0.125);
 }
 
 /* El relleno de ruta o cubre lo que se ve vivo de las filas [lo, hi): ¿las tapa? Primero lo barato: mirar la ruta cuesta más. */
@@ -1543,6 +1619,7 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     A.lo = ya;
     A.hi = yb;
     A.n = -1;
+    A.pasos = 0;
     for (int y = ya; y < yb; y++) {
         while (next_e < ne && edges[next_e].ymin < (double)(y + 1)) {
             act[act_len++] = next_e;
@@ -1934,6 +2011,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
                 A.lo = lo;
                 A.hi = hi;
                 A.n = -1;
+                A.pasos = 0;
                 toda = c1_ruta_tapa(l, o, lo, hi, &A);
             }
         }
@@ -2147,6 +2225,11 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     o->ne = ne;
     o->y0 = y0;
     o->y1 = y1;
+    if (o->mira && o->npts >= C1_MIRA_MUCHOS) {
+        c1_cortan A;
+        A.pasos = 0;
+        c1_mira_entera(l, l->a, o, &A);
+    }
 }
 BP_X86_VERSION(void, c1_tarea_aristas, (bp_c1_lote *l, int part, int k), (l, part, k))
 static void c1_aristas(bp_c1_lote *l, int part, int k) { BP_X86_FN(c1_tarea_aristas)(l, part, k); }
