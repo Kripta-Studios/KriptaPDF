@@ -2214,9 +2214,15 @@ static void stbi__grow_buffer_unsafe(stbi__jpeg *j)
       // KriptaPDF: preserve zero lookahead but never use it to justify a missing EOI.
       if (j->nomore || (j->s->img_buffer >= j->s->img_buffer_end && !j->s->read_from_callbacks)) {
          b = 0;
+         j->nomore = 1; // KriptaPDF: the end of the data ends the scan as a marker does
          if (j->pad_bits <= 32) j->pad_bits += 8;
       } else {
+         int quedaba = j->s->read_from_callbacks;
          b = stbi__get8(j->s);
+         if (quedaba && !j->s->read_from_callbacks) { // that 0 is the end of the data, not a byte of them
+            j->nomore = 1;
+            j->pad_bits += 8;
+         }
       }
       if (b == 0xff) {
          int c = stbi__get8(j->s);
@@ -2405,7 +2411,10 @@ static void stbi__rap_salir(stbi__jpeg *j)
 
 static int stbi__jpeg_decode_block_lento(stbi__jpeg *j, short data[64], stbi__huffman *hdc, stbi__huffman *hac, stbi__int16 *fac, int b, stbi__uint16 *dequant, int k);
 
-// decode one 64-entry block; 0 on error, 2 if only the DC coefficient can be other than zero
+// KriptaPDF: after a marker or the end of the data, are all the bits left padding? No block fits in none
+#define STBI__AGOTADO(j)  ((j)->nomore && (j)->code_bits <= (j)->pad_bits)
+
+// decode one 64-entry block; 0 on error, 2 if only the DC coefficient can be other than zero, -1 if there were no data left for it
 static int stbi__jpeg_decode_block(stbi__jpeg *j, short data[64], stbi__huffman *hdc, stbi__huffman *hac, stbi__int16 *fac, int b, stbi__uint16 *dequant)
 {
    const stbi__uint32 *rap;
@@ -2500,6 +2509,7 @@ static int stbi__jpeg_decode_block_lento(stbi__jpeg *j, short data[64], stbi__hu
    if (k > 0) goto ac;
 
    if (j->code_bits < 16) stbi__grow_buffer_unsafe(j);
+   if (STBI__AGOTADO(j)) return -1;
    t = stbi__jpeg_huff_decode(j, hdc);
    if (t < 0 || t > 15) return stbi__err("bad huffman code","Corrupt JPEG");
 
@@ -3249,6 +3259,27 @@ static void stbi__jpeg_reset(stbi__jpeg *j)
    // since we don't even allow 1<<30 pixels
 }
 
+static stbi_uc stbi__skip_jpeg_junk_at_end(stbi__jpeg *j);
+
+// KriptaPDF: MCU *i, *j of a scan of w x h has no data, or data that cannot be read: what is left of its restart interval is left as
+// it was, as libjpeg does. Go to the last MCU of the interval, with the marker that ends it; 0 if there is no other interval.
+static int stbi__saltar(stbi__jpeg *z, int *i, int *j, int w, int h)
+{
+   stbi__uint64 q = (stbi__uint64) *j * w + *i + (z->todo - 1);
+   stbi__rap_salir(z);
+   if (!z->nomore) z->marker = stbi__skip_jpeg_junk_at_end(z);
+   z->nomore = 1;
+   z->code_bits = z->pad_bits = 0;
+   z->code_buffer = 0;
+   z->eob_run = 0;
+   z->short_scan = 1;
+   if (!z->restart_interval || !STBI__RESTART(z->marker) || q + 1 >= (stbi__uint64) w * h) return 0;
+   *j = (int) (q / w);
+   *i = (int) (q % w);
+   z->todo = 1;
+   return 1;
+}
+
 static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
 {
    stbi__jpeg_reset(z);
@@ -3267,8 +3298,9 @@ static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
             for (i=0; i < w; ++i) {
                int ha = z->img_comp[n].ha;
                int q = stbi__jpeg_decode_block(z, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq]);
-               if (!q) return 0;
-               if (q == 2 && STBI__PLANO(data[0])) stbi__idct_plano(z->img_comp[n].data+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data[0]);
+               if (q <= 0) {
+                  if (!stbi__saltar(z, &i, &j, w, h)) return 1;
+               } else if (q == 2 && STBI__PLANO(data[0])) stbi__idct_plano(z->img_comp[n].data+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data[0]);
                else z->idct_block_kernel(z->img_comp[n].data+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data);
                // every data block is an MCU, so countdown the restart interval
                if (--z->todo <= 0) {
@@ -3290,23 +3322,25 @@ static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
          STBI__SIMD_ALIGN(short, data[64]);
          for (j=0; j < z->img_mcu_y; ++j) {
             for (i=0; i < z->img_mcu_x; ++i) {
+               int bien = 1;
                // scan an interleaved mcu... process scan_n components in order
-               for (k=0; k < z->scan_n; ++k) {
+               for (k=0; bien && k < z->scan_n; ++k) {
                   int n = z->order[k];
                   // scan out an mcu's worth of this component; that's just determined
                   // by the basic H and V specified for the component
-                  for (y=0; y < z->img_comp[n].v; ++y) {
+                  for (y=0; bien && y < z->img_comp[n].v; ++y) {
                      for (x=0; x < z->img_comp[n].h; ++x) {
                         int x2 = (i*z->img_comp[n].h + x)*8;
                         int y2 = (j*z->img_comp[n].v + y)*8;
                         int ha = z->img_comp[n].ha;
                         int q = stbi__jpeg_decode_block(z, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq]);
-                        if (!q) return 0;
+                        if (q <= 0) { bien = 0; break; }
                         if (q == 2 && STBI__PLANO(data[0])) stbi__idct_plano(z->img_comp[n].data+z->img_comp[n].w2*y2+x2, z->img_comp[n].w2, data[0]);
                         else z->idct_block_kernel(z->img_comp[n].data+z->img_comp[n].w2*y2+x2, z->img_comp[n].w2, data);
                      }
                   }
                }
+               if (!bien && !stbi__saltar(z, &i, &j, z->img_mcu_x, z->img_mcu_y)) return 1;
                // after all interleaved components, that's an interleaved MCU,
                // so now count down the restart interval
                if (--z->todo <= 0) {
@@ -3361,8 +3395,9 @@ static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
                      int ha = z->img_comp[n].ha;
                      ok = stbi__jpeg_decode_block_prog_ac(z, data, &z->huff_ac[ha], z->fast_ac[ha]);
                   }
-                  if (!ok && !z->nomore) return 0;
-                  if (!ok || (tail && z->pad_bits > z->code_bits)) {
+                  if (!ok && !z->nomore) {
+                     if (!stbi__saltar(z, &i, &j, w, h)) return 1;
+                  } else if (!ok || (tail && z->pad_bits > z->code_bits)) {
                      // KriptaPDF: the bits before the marker were not a whole block. The interval
                      // is truncated: a block that only had those bits keeps what it had, and so
                      // do the blocks after it.
@@ -3387,22 +3422,25 @@ static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
             for (i=0; i < z->img_mcu_x; ++i) {
                // KriptaPDF: a DC refinement scan (G.1.2.1) that has run out of data only reads zeros,
                // and a zero leaves the coefficient as it was
+               int bien;
                if (z->succ_high != 0 && z->spec_end == 0 && z->nomore && z->code_buffer == 0 && !z->restart_interval) return 1;
+               if (z->code_bits < 16) stbi__grow_buffer_unsafe(z);
+               bien = !STBI__AGOTADO(z);
                // scan an interleaved mcu... process scan_n components in order
-               for (k=0; k < z->scan_n; ++k) {
+               for (k=0; bien && k < z->scan_n; ++k) {
                   int n = z->order[k];
                   // scan out an mcu's worth of this component; that's just determined
                   // by the basic H and V specified for the component
-                  for (y=0; y < z->img_comp[n].v; ++y) {
+                  for (y=0; bien && y < z->img_comp[n].v; ++y) {
                      for (x=0; x < z->img_comp[n].h; ++x) {
                         int x2 = (i*z->img_comp[n].h + x);
                         int y2 = (j*z->img_comp[n].v + y);
                         short *data = z->img_comp[n].coeff + 64 * (x2 + y2 * z->img_comp[n].coeff_w);
-                        if (!stbi__jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n))
-                           return 0;
+                        if (!stbi__jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n)) { bien = 0; break; }
                      }
                   }
                }
+               if (!bien && !stbi__saltar(z, &i, &j, z->img_mcu_x, z->img_mcu_y)) return 1;
                // after all interleaved components, that's an interleaved MCU,
                // so now count down the restart interval
                if (--z->todo <= 0) {
@@ -3823,7 +3861,7 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
 {
    int m;
    int got_data = 0;
-   int scans = 0, veces = 0;
+   int scans = 0, veces = 0, leidos = 0;
    for (m = 0; m < 4; m++) {
       j->img_comp[m].raw_data = NULL;
       j->img_comp[m].raw_coeff = NULL;
@@ -3831,10 +3869,11 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
    j->restart_interval = 0;
    if (!stbi__decode_jpeg_header(j, STBI__SCAN_load)) return 0;
    m = stbi__get_marker(j);
+   // KriptaPDF: once a scan has been read, whatever cannot be read after it ends the image, which is what there is so far
    while (!stbi__EOI(m)) {
       if (stbi__SOS(m)) {
          got_data = 1;
-         if (!stbi__process_scan_header(j)) return 0;
+         if (!stbi__process_scan_header(j)) { if (leidos) break; return 0; }
          // KriptaPDF: no encoder needs hundreds of scans, and in a large image each one can cost a pass over
          // all its blocks: from there on, the image is what the previous ones left
          if (j->progressive && ++scans > STBI__MAX_SCANS && (stbi__uint64) j->s->img_x * j->s->img_y * scans > STBI__MAX_SCAN_PIXELS) break;
@@ -3842,6 +3881,7 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
          // its blocks even without data: ten times each component is already more than any real file
          if (!j->progressive && (veces += j->scan_n) > 10 * j->s->img_n) break;
          if (!stbi__parse_entropy_coded_data(j)) return 0;
+         leidos = 1;
          if (j->marker == STBI__MARKER_none ) {
             j->marker = stbi__skip_jpeg_junk_at_end(j);
             // KriptaPDF: a complete sequential scan needs no more coefficients. If the
@@ -3859,11 +3899,10 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
       } else if (stbi__DNL(m)) {
          int Ld = stbi__get16be(j->s);
          stbi__uint32 NL = stbi__get16be(j->s);
-         if (Ld != 4) return stbi__err("bad DNL len", "Corrupt JPEG");
-         if (NL != j->s->img_y) return stbi__err("bad DNL height", "Corrupt JPEG");
+         if (Ld != 4 || NL != j->s->img_y) { if (leidos) break; return stbi__err("bad DNL", "Corrupt JPEG"); }
          m = stbi__get_marker(j);
       } else {
-         if (!stbi__process_marker(j, m)) return 0;
+         if (!stbi__process_marker(j, m)) { if (leidos) break; return 0; }
          m = stbi__get_marker(j);
       }
    }

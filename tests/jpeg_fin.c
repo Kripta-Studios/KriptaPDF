@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* DCTDecode (ISO 32000-1, 7.4.8). JPEG secuencial de uno o dos MCU de 8 × 8, gris medio.
- * Sin el marcador final EOI solo se recupera una pasada completa. */
+ * Sin el marcador final EOI vale igual, y lo que falte de la pasada es también gris medio (jpeg_danado.c). */
 #include "prueba.h"
 
 enum { LADO = 32 };
 
-static void caso(const char *nombre, int ancho, bool reinicio, const char *fin, bool completo) {
+static void caso(const char *nombre, int ancho, bool reinicio, const char *fin) {
     /* Cada una de las dos tablas de Huffman da el símbolo cero con un solo bit a cero:
      * diferencia DC nula y fin de bloque. Los tres componentes de un MCU ocupan seis bits. */
     texto jpg = {0};
@@ -36,7 +36,7 @@ static void caso(const char *nombre, int ancho, bool reinicio, const char *fin, 
     bp_doc *d = pdf_abrir(&p);
     uint8_t px[LADO * LADO * 4];
     dibujar_igual(d, 0, LADO, px);
-    const int v = completo ? 128 : 255;
+    const int v = 128;
     for (size_t i = 0; i < sizeof(px); i += 4) {
         if (px[i] == v && px[i + 1] == v && px[i + 2] == v) continue;
         COMPROBAR(false, "%s: píxel %zu = (%u, %u, %u), esperado gris %d", nombre, i / 4, px[i], px[i + 1], px[i + 2], v);
@@ -48,11 +48,11 @@ static void caso(const char *nombre, int ancho, bool reinicio, const char *fin, 
 }
 
 int main(void) {
-    caso("con EOI", 8, false, "03ffd9", true);
-    caso("sin EOI", 8, false, "03", true);
-    caso("dos MCU y RST", 16, true, "03ffd003", true);
-    caso("datos tras el último MCU", 16, true, "03ffd003010203040506", true);
-    caso("faltan bits del segundo MCU", 16, false, "00", false);
-    caso("falta un intervalo", 16, true, "03", false);
+    caso("con EOI", 8, false, "03ffd9");
+    caso("sin EOI", 8, false, "03");
+    caso("dos MCU y RST", 16, true, "03ffd003");
+    caso("datos tras el último MCU", 16, true, "03ffd003010203040506");
+    caso("faltan bits del segundo MCU", 16, false, "00");
+    caso("falta un intervalo", 16, true, "03");
     return resultado("jpeg_fin");
 }
