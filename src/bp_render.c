@@ -452,10 +452,11 @@ typedef struct bp_gstate {
      * NULL. suyo: se ha hecho en este nivel de la pila. */
     struct bp_ld_recorte *aplazado;
     bool aplazado_suyo;
-    double clip_ruta[4]; /* donde dejan pintar los recortes rectangulares, sin cortarlos a la superficie (bp_patron_una) */
+    double clip_ruta[4]; /* donde dejan pintar los recortes rectangulares, y la celda de un mosaico, sin cortarlos a la superficie (bp_patron_una) */
     int clip_px[4];  /* los píxeles que dejan vivos los rectangulares, y los que toca el que no deja ninguno (bp_recorte_vivos) */
     bool clip_fino;  /* hay alguno de esos */
     bool clip_otro;  /* y alguno que no es rectangular, o la máscara viene de fuera: no se sabe */
+    bool clip_ajeno; /* clip_ruta no los dice todos: hay alguno que no es un rectángulo en los ejes */
 
     /* Text state */
     char font_name[KF_NOMBRE_MAX + 1];
@@ -5062,18 +5063,20 @@ static void bp_paint_fill_fino(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         if (rect) bp_caja_comun(de_ruta, gs->clip_ruta);
         bp_path_bbox_dev(path, gs->ctm, &rx0, &ry0, &rx1, &ry1);
         bp_pat_pagina entera;
-        /* Aunque se ahorre la máscara, el patrón sigue siendo el de un relleno con recorte. */
+        /* Con un recorte (interior: el patrón sigue siendo el de un relleno con él, aunque se ahorre la máscara), la caja de una figura en los
+         * ejes es solo lo que deja vivo, y en una ventana se sabe si todos son rectángulos. La de las demás figuras no depende de él. */
+        const bool de_ejes = bp_rs_de_ejes(path, gs->ctm), sabida = !de_ejes || !gs->clip_ajeno || (!interior && !gs->clip_mask);
         const double *f = path->fuera; /* lo que en la página entera tiene de más */
-        const bool mas = path->con_fuera, en_ventana = !interior && !gs->clip_mask && (mas || !path->resumida) &&
+        const bool mas = path->con_fuera, en_ventana = sabida && (mas || !path->resumida) &&
             bp_vt_patron(surf, mas ? fmin(rx0, f[0]) : rx0, mas ? fmin(ry0, f[1]) : ry0, mas ? fmax(rx1, f[2]) : rx1, mas ? fmax(ry1, f[3]) : ry1,
-                         &entera);
+                         de_ejes ? gs->clip_ruta : NULL, &entera);
         if (rx0 < 0.0) rx0 = 0.0;
         if (ry0 < 0.0) ry0 = 0.0;
         if (rx1 > surf->w) rx1 = (double)surf->w;
         if (ry1 > surf->h) ry1 = (double)surf->h;
         if (rx0 >= rx1 || ry0 >= ry1) return;
         /* Con un borde inclinado, el relleno lleva su cobertura y necesita la máscara entera. */
-        const bool en_caja = gs->clip_mask && bp_rs_de_ejes(path, gs->ctm);
+        const bool en_caja = gs->clip_mask && de_ejes;
         bool suave = false;
         if (en_caja) { /* fuera de su caja no se pinta nada */
             int cj[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
@@ -5758,7 +5761,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
         bp_caja_comun(gs->clip_ruta, r);
         bp_recorte_vivos(gs, r);
     } else {
-        gs->clip_otro = true;
+        gs->clip_otro = gs->clip_ajeno = true;
     }
     if (bp_ld_pendiente()) {
         if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs);
@@ -7965,7 +7968,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
     bp_ko_semilla = NULL;
     const bp_mc_estado mc_prev = bp_mc_entrar(); /* contenido marcado del intérprete que llama (bp_oc_marca) */
     /* la máscara que hereda es la vacía de una capa oculta; sin ella pinta en su propia superficie, que se guarda y puede verse después */
-    if (mc_prev.oc_mc != 0 && gs_stack[0].clip_mask) gs_stack[0].clip_otro = true;
+    if (mc_prev.oc_mc != 0 && gs_stack[0].clip_mask) gs_stack[0].clip_otro = gs_stack[0].clip_ajeno = true;
 #if defined(KRIPTA_C1)
     /* C1: el lote es de lo que pinta en la página; los demás intérpretes anidados no lo ven. */
     bp_c1_ctx c1x;

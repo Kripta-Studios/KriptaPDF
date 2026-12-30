@@ -221,13 +221,20 @@ static int bp_vt_llena(const double caja[4], bp_mat ctm, const int e[4]) {
     return bp_form_llena_lienzo(caja, ctm, e[2], e[3], region, &tw, &th);
 }
 
-/* En p, lo que ocuparía en la página entera un relleno con patrón de caja (x0, y0, x1, y1) en surf. false: surf es la página, o es tan
- * grande que en ella no se dibujaría así. */
-static bool bp_vt_patron(const bp_surface *surf, double x0, double y0, double x1, double y1, bp_pat_pagina *p) {
+/* En p, lo que ocuparía en la página entera un relleno con patrón de caja (x0, y0, x1, y1) en surf, dentro del recorte rectangular r si no
+ * es NULL. false: surf es la página, o es tan grande que en ella no se dibujaría así. */
+#define BP_VT_VIVO (1.0 / 510.0) /* px: lo que un recorte tiene que cubrir de un píxel para dejarlo vivo en una máscara de 8 bits */
+static bool bp_vt_patron(const bp_surface *surf, double x0, double y0, double x1, double y1, const double *r, bp_pat_pagina *p) {
     int e[4];
     if (!bp_vt_entera(surf, e) || e[2] > BP_VT_LADO || e[3] > BP_VT_LADO) return false;
     *p = (bp_pat_pagina){fmax(x0, e[0]), fmax(y0, e[1]), fmin(x1, (double)e[0] + e[2]), fmin(y1, (double)e[1] + e[3]), e[0], e[1],
                          e[2], e[3]};
+    if (r) {
+        p->x0 = fmax(p->x0, floor(r[0] + BP_VT_VIVO));
+        p->y0 = fmax(p->y0, floor(r[1] + BP_VT_VIVO));
+        p->x1 = fmin(p->x1, ceil(r[2] - BP_VT_VIVO));
+        p->y1 = fmin(p->y1, ceil(r[3] - BP_VT_VIVO));
+    }
     return p->x0 < p->x1 && p->y0 < p->y1;
 }
 

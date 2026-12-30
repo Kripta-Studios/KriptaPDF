@@ -263,6 +263,7 @@ static bool bp_form_en_sitio(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
     memcpy(g.clip_px, gs->clip_px, sizeof(g.clip_px));
     g.clip_fino = gs->clip_fino;
     g.clip_otro = gs->clip_otro;
+    g.clip_ajeno = gs->clip_ajeno;
     g.clip_caja_de = gs->clip_caja_de;
     if (orilla) {
         bp_sitio_lienzo(surf, depth, -1);

@@ -216,6 +216,8 @@ static bool bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda
             memcpy(gs.fill_rgb, c->color, sizeof(gs.fill_rgb));
             memcpy(gs.stroke_rgb, c->color, sizeof(gs.stroke_rgb));
             gs.sin_color = c->incoloro;
+            if (ejes) memcpy(gs.clip_ruta, b, sizeof(gs.clip_ruta));
+            gs.clip_ajeno = !ejes;
             uint8_t *mascara = NULL;
             const double tol = 1e-6;
             if (!(ejes && b[0] <= tol && b[1] <= tol && b[2] >= s->w - tol && b[3] >= s->h - tol)) {
@@ -1133,7 +1135,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
                     memset(mascara, 255, (size_t)s.w * (size_t)s.h);
                     bp_rast_clip_path(&borde, mc, false, mascara, s.w, s.h, num_threads);
                     gs.clip_mask = mascara;
-                    gs.clip_otro = true;
+                    gs.clip_otro = gs.clip_ajeno = true;
                 }
             } else {
                 const double ex = cw / bw, ey = ch / bh;
