@@ -1482,6 +1482,15 @@ typedef struct bp_path {
     double cajas_borde[5]; /* si faltan, en píxeles y dentro de la página entera: lo que las abarca y la suma de sus altos (bp_rs_encajar) */
     double cajas_alto; /* y la suma de sus dos lados altos, dentro de las filas de la página entera (ku_lineas) */
     double curvas_alto; /* lo que suben y bajan las curvas de más, o de menos, que sus vértices, en las mismas filas (ku_lineas) */
+    /* En una ventana, las curvas a las que les faltan vértices. Si path va a recortar (bp_path_en_pagina), los que tendrían en la página
+     * entera: cuántos más, y si hay alguna (con_pagina), en píxeles, lo que abarcan y lo que suben y bajan de más, dentro de sus filas
+     * (bp_rs_encajar). */
+    struct bp_resumida *resumidas; /* con más de BP_RESUMIDAS_MAX no lleva cobertura: no se apuntan más */
+    struct bp_vista *resumidas_vista; /* la de todas */
+    int resumidas_len, resumidas_cap;
+    int pagina_puntos;
+    double pagina_borde[5];
+    bool con_pagina;
     bool con_curvas;   /* tiene alguna del contenido que no es recta */
     bool caro;         /* en la página entera lo es, se vea lo que se vea (bp_paint_fill): va por KR (bp_path_caro) */
     bool caja_cierra;  /* solo falta una, y en la página entera la pinta K0, que cierra el lote de recortes: menuda, o en el borde */
@@ -1516,7 +1525,19 @@ typedef struct bp_vista {
     bool entera;  /* aun así, con todos sus vértices (guiones) */
     bool medir;   /* apunta en bp_path.fuera los vértices de las curvas que se resumen */
     double fila0, fila1; /* las de la página entera, en píxeles de la superficie (bp_path.curvas_alto); iguales si no hace falta */
+    double pagina[4]; /* en una ventana, la página entera, en píxeles de la superficie; si no, vacía */
 } bp_vista;
+/* Una curva de una ruta a la que le faltan vértices porque no se ven: sus puntos de control, sus tramos, y dónde están en pts el punto del
+ * que sale y los que le quedan. */
+#define BP_RESUMIDAS_MAX 65536
+typedef struct bp_resumida {
+    double q[8];
+    int n, desde, quedan;
+} bp_resumida;
+/* Cuenta en pagina_puntos y pagina_borde lo que tendrían en la página entera las curvas resumidas de p. Si no hace falta justo, de las que
+ * caben en ella no evalúa los vértices: los puntos salen igual, lo que suben y bajan puede errar en lo que devuelve, la caja es solo lo que
+ * abarcan seguro, y en caja, lo que como mucho. Lo que sale vale hasta la próxima curva. */
+double bp_path_en_pagina(bp_path *p, bool justo, double caja[4]);
 /* Puntos de control de una ruta del contenido que es solo `m` y hasta BP_CURVAS_MAX Bézier seguidas: P0 y tres por
  * curva, en unidades de usuario. El intérprete no las aplana hasta que alguien necesita los vértices: un recorte que
  * C1 hace con la curva no los necesita. Con la ruta por aplanar, pts tiene solo P0; cur_x y cur_y, los de la ruta

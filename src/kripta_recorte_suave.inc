@@ -33,6 +33,7 @@
  * luego se componen (bp_rs_componer). */
 
 #define BP_RS_ENTRADAS 16   /* recortes anidados que se apuntan */
+_Static_assert(BP_RESUMIDAS_MAX >= 65536, "bp_path_en_pagina");
 #define BP_RS_PUNTOS 65536  /* con más, la máscara */
 #define BP_RS_LADOS 64      /* con más, no se mira si comparte un lado con una imagen */
 #define BP_RS_BORDES 4096   /* y con más filas de borde que éstas y un borde cada 16 píxeles de la caja: costaría más que pintar */
@@ -162,7 +163,7 @@ static bool bp_rs_de_ejes(const bp_path *path, bp_mat m);
 static bool bp_rs_mismo(const bp_path *a, const bp_mat *ma, bool ea, const bp_path *b, const bp_mat *mb, bool eb);
 static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]);
 static void bp_rs_patron_acabar(void);
-static bool bp_rs_patron_en(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, const bp_surface *surf, int caja[4]);
+static bool bp_rs_patron_en(bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, const bp_surface *surf, int caja[4]);
 static bool bp_rs_de_recorte(const bp_path *path, bp_mat ctm, bool even_odd);
 static bool bp_rs_c1_vale(bp_rs_entrada *e);
 static bool bp_rs_misma_regla(const bp_path *path, bp_mat ctm);

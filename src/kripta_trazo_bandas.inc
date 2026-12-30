@@ -149,6 +149,9 @@ bp_trazo_cedido *bp_trazo_ceder(bp_path *path, bp_mat ctm, double line_width, in
     stroke_puntos_de(&t->pt, ctm, line_width, lw_px, line_cap, line_join, a);
     t->path = *path;
     t->path.curvas = NULL;
+    t->path.resumidas = NULL; /* se las queda path */
+    t->path.resumidas_vista = NULL;
+    t->path.resumidas_len = t->path.resumidas_cap = 0;
     t->b.t = (stroke_path_task){&t->path, NULL, 0, ctm, half_w, lw_px < 1.0 && surf->muestras > 1.0f, line_cap, line_join, miter_limit,
                                 surf, clip_mask, r, g, b, eff_a, BP_BM_NORMAL, 0, surf->h, &t->pt, NULL, 0};
     t->b.m = bandas;

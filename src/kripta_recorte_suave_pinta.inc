@@ -132,10 +132,11 @@ __attribute__((noinline)) static bool bp_rs_imagen_comparte(const bp_gstate *gs)
     return false;
 }
 
-/* La caja de path, en caja; false si no lleva cobertura: demasiados puntos o bordes, o puntos demasiado lejos. En una ventana los bordes
- * se cuentan en la página entera, contra su área: en una estrecha no pueden ser demasiados unos que en la página no lo son. */
+/* La caja de path, en caja; false si no lleva cobertura: demasiados puntos o bordes, o puntos demasiado lejos. En una ventana los puntos
+ * y los bordes se cuentan en la página entera, contra su área: en una estrecha no pueden ser demasiados unos que en la página no lo son, ni
+ * al revés. De una curva que no se ve entera, los vértices que tendría allí. */
 static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]) {
-    if (path->pt_len <= 0 || path->pt_len > BP_RS_PUNTOS || path->sub_len <= 0) return false;
+    if (path->pt_len <= 0 || path->pt_len + path->pagina_puntos > BP_RS_PUNTOS || path->sub_len <= 0) return false;
     const double w = ancho, h = alto, *e = bp_c1_entera, suya[4] = {0.0, 0.0, w, h};
     if (!(e[0] < e[2] && e[1] < e[3])) e = suya;
     double x0 = w, x1 = 0.0, y0 = h, y1 = 0.0;
@@ -143,6 +144,15 @@ static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, in
     if (path->faltan_cajas > 0) { /* con las que no se ven */
         memcpy(g, path->cajas_borde, sizeof(g));
         bordes = path->cajas_borde[4];
+    }
+    if (path->con_pagina) {
+        const double *c = path->pagina_borde;
+        for (int k = 0; k < 2; k++) {
+            if (!(c[k] >= -BP_RS_LEJOS && c[k + 2] <= BP_RS_LEJOS)) return false;
+            g[k] = fmin(g[k], fmin(fmax(c[k], e[k]), e[k + 2]));
+            g[k + 2] = fmax(g[k + 2], fmin(fmax(c[k + 2], e[k]), e[k + 2]));
+        }
+        bordes += c[4];
     }
     for (int i = 0; i < path->sub_len; i++) {
         const bp_subpath *u = &path->subs[i];
@@ -175,6 +185,23 @@ static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, in
     return bordes <= BP_RS_BORDES + 0.0625 * (g[2] - g[0]) * (g[3] - g[1]);
 }
 
+/* path va a recortar: deja contado lo que tendrían sus curvas en la página entera. Con lo que sale rápido, si basta: si bp_rs_encajar dice
+ * lo mismo con lo más que puede medir y con lo menos. */
+static void bp_rs_en_pagina(bp_path *path, bp_mat m, int ancho, int alto) {
+    if (path->resumidas_len == 0) return;
+    int caja[4];
+    double grande[4], *t = path->pagina_borde;
+    const double margen = bp_path_en_pagina(path, false, grande);
+    if (margen > 0.0) {
+        t[4] += margen;
+        const bool mas = bp_rs_encajar(path, m, ancho, alto, caja);
+        t[4] -= 2.0 * margen;
+        memcpy(t, grande, sizeof(grande));
+        if (mas != bp_rs_encajar(path, m, ancho, alto, caja)) bp_path_en_pagina(path, true, grande);
+    }
+    path->resumidas_len = 0;
+}
+
 /* Copia de path en e, con la memoria que ya tenga. */
 static bool bp_rs_copiar(bp_rs_entrada *e, const bp_path *path) {
     bp_path *r = &e->ruta;
@@ -196,6 +223,9 @@ static bool bp_rs_copiar(bp_rs_entrada *e, const bp_path *path) {
     r->sub_len = path->sub_len;
     r->resumida = path->resumida;
     r->callados = path->callados;
+    r->pagina_puntos = path->pagina_puntos;
+    r->con_pagina = path->con_pagina;
+    memcpy(r->pagina_borde, path->pagina_borde, sizeof(r->pagina_borde));
     r->ondula = path->ondula;
     r->curva_fuera = path->curva_fuera;
     r->faltan_cajas = path->faltan_cajas;
@@ -264,6 +294,7 @@ static bool bp_rs_apuntar(const bp_gstate *gs, bp_path *path, bool even_odd, int
     const int nivel = bp_rs_nivel(m, gs);
     if (nivel < 0) return true;
     bp_path_asentar(path);
+    bp_rs_en_pagina(path, gs->ctm, w, h);
     const bool suya = w == m->surf->w && h == m->surf->h;
     even_odd = even_odd && !bp_rs_misma_regla(path, gs->ctm);
     if (suya && m->omitidos > 0 && bp_ld_omitido(path, &gs->ctm, even_odd)) return false;
@@ -283,7 +314,7 @@ static bool bp_rs_apuntar(const bp_gstate *gs, bp_path *path, bool even_odd, int
         memset(e, 0, sizeof(*e));
         m->usadas++;
     }
-    if (path->pt_len + 4LL * path->faltan_cajas > BP_RS_PUNTOS || !bp_rs_copiar(e, path)) { /* como en la página entera */
+    if (path->pt_len + path->pagina_puntos + 4LL * path->faltan_cajas > BP_RS_PUNTOS || !bp_rs_copiar(e, path)) { /* como en la página entera */
         bp_rs_ultima(gs);
         bp_rs_romper(gs);
         return true;
@@ -974,11 +1005,12 @@ static void bp_rs_cerrar_desde(bp_rs_marco *m, int nivel) {
 
 /* Un relleno con patrón: su trayecto recorta el patrón, y va igual. mask es la del estado, solo vale en caja y se queda con lo que
  * cubre algo; false si tiene que ir con la máscara. Al acabar de pintarlo, bp_rs_patron_acabar. */
-static bool bp_rs_patron_en(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, const bp_surface *surf, int caja[4]) {
+static bool bp_rs_patron_en(bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, const bp_surface *surf, int caja[4]) {
     bp_rs_marco *m = bp_rs_tls;
     if (!m || m->surf != surf || m->en_patron || !surf->rgba || bp_fj_sin_pixeles(surf, false)) return false;
     bp_rs_entrada *e = &m->patron;
     e->suelto = false;
+    bp_rs_en_pagina(path, ctm, surf->w, surf->h);
     if (bp_rs_de_ejes(path, ctm) || !bp_rs_encajar(path, ctm, surf->w, surf->h, e->caja)) return false;
     bp_rs_saldar(m);
     e->ctm = ctm;

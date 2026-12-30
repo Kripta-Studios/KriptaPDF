@@ -102,6 +102,9 @@ void bp_path_reset(bp_path *p) {
     p->curva_fuera = false;
     p->ondula = false;
     p->curvas_alto = 0.0;
+    p->resumidas_len = 0;
+    p->pagina_puntos = 0;
+    p->con_pagina = false;
     p->con_curvas = false;
     p->caro = false;
     p->faltan_cajas = 0;
@@ -126,6 +129,8 @@ void bp_path_free(bp_path *p) {
     free(p->pts);
 #endif
     free(p->subs);
+    free(p->resumidas);
+    free(p->resumidas_vista);
     memset(p, 0, sizeof(*p));
 }
 
@@ -357,6 +362,182 @@ static void cubica_vista_fin(cubica_vista *g, bp_pt *d, int *m, double dx, doubl
     if (g->pend && !cubica_vista_sumar(g, dx, dy)) d[(*m)++] = (bp_pt){g->lx, g->ly};
 }
 
+/* ¿Va la curva siempre hacia el mismo lado en [ta, tb], en los dos ejes del dispositivo? Entonces sus vértices abarcan, y suben y bajan, lo
+ * mismo que el primero y el último. */
+static bool cubica_bloque_recto(const bp_mat *m, const double cx[4], const double cy[4], double ta, double tb) {
+    for (int e = 0; e < 2; e++) {
+        const double a = e ? m->b : m->a, b = e ? m->d : m->c;
+        const double d[4] = {a * cx[1] + b * cy[1], 2.0 * (a * cx[2] + b * cy[2]), 3.0 * (a * cx[3] + b * cy[3]), 0.0};
+        double lo, hi;
+        cubica_bernstein(d, ta, tb, &lo, &hi);
+        if (!(lo >= 0.0 || hi <= 0.0)) return false;
+    }
+    return true;
+}
+
+/* Lo que suben y bajan unos vértices seguidos entre las filas f0 y f1, y su caja, en píxeles. */
+typedef struct cubica_cuenta {
+    const bp_mat *m;
+    double f0, f1, caja[4], alto, antes;
+    int n;
+} cubica_cuenta;
+static void cubica_contar(cubica_cuenta *c, double x, double y) {
+    double dx, dy;
+    bp_mat_apply(*c->m, x, y, &dx, &dy);
+    const double alto = bp_clampd(dy, c->f0, c->f1);
+    const bool una = c->n++ == 0;
+    c->caja[0] = una ? dx : fmin(c->caja[0], dx);
+    c->caja[1] = una ? dy : fmin(c->caja[1], dy);
+    c->caja[2] = una ? dx : fmax(c->caja[2], dx);
+    c->caja[3] = una ? dy : fmax(c->caja[3], dy);
+    c->alto += una ? 0.0 : fabs(alto - c->antes);
+    c->antes = alto;
+}
+
+/* Los polinomios de los vértices de la cúbica q, con k = h²/2, o 0 si no se mueven (path_cubica). */
+static inline void cubica_polinomios(const double q[8], double k, double cx[4], double cy[4]) {
+    for (int e = 0; e < 2; e++) {
+        const double p0 = q[e], p1 = q[2 + e], p2 = q[4 + e], p3 = q[6 + e], a = (p0 + p2) - 2.0 * p1, b = (p1 + p3) - 2.0 * p2;
+        double *c = e ? cy : cx;
+        c[0] = p0 - k * a;
+        c[1] = 3.0 * (p1 - p0) - k * (b - a);
+        c[2] = 3.0 * a;
+        c[3] = (p3 - p0) + 3.0 * (p1 - p2);
+    }
+}
+
+/* La curva r tal como la deja path_cubica en la página entera, contada. Allí le faltan solo los vértices de fuera de la página: se eligen
+ * igual, con su caja. */
+static void cubica_en_pagina(cubica_cuenta *c, const bp_resumida *r, const bp_vista *vista) {
+    const double *q = r->q, margen = -vista->x0;
+    const int n = r->n;
+    const double h = 1.0 / n;
+    double cx[4], cy[4];
+    cubica_polinomios(q, n >= 4 ? 0.5 * h * h : 0.0, cx, cy);
+    cubica_cota kx = cubica_cota_de(q[0], q[2], q[4], q[6]), ky = cubica_cota_de(q[1], q[3], q[5], q[7]);
+    bp_vista v = *vista;
+    v.x0 = v.pagina[0] - margen;
+    v.y0 = v.pagina[1] - margen;
+    v.x1 = v.pagina[2] + margen;
+    v.y1 = v.pagina[3] + margen;
+    const bool ver = !cubica_en_vista(&v, v.borde, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]) &&
+                     (v.borde == 0.0 || !cubica_en_vista(&v, 0.0, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]));
+    cubica_vista g = {&v, {0.0, 0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 0.0, q[0], q[1], false, NULL};
+    bp_pt d[2];
+    double dx, dy;
+    bp_mat_apply(v.ctm, q[0], q[1], &dx, &dy);
+    cubica_vista_caja(g.r, dx, dy);
+    cubica_contar(c, q[0], q[1]);
+    for (int i = 1; i < n; i++) {
+        const int j = i + CUBICA_BLOQUE - 1;
+        const bool callan = ver && j < n && cubica_vista_bloque(&g, cx, cy, &kx, &ky, i * h, j * h, h);
+        if (callan) i = j;
+        double x = cubica_acotar(&kx, cx[0] + i * h * (cx[1] + i * h * (cx[2] + i * h * cx[3])));
+        double y = cubica_acotar(&ky, cy[0] + i * h * (cy[1] + i * h * (cy[2] + i * h * cy[3])));
+        if (callan) {
+            g.lx = g.ux = x;
+            g.ly = g.uy = y;
+            bp_mat_apply(v.ctm, x, y, &g.ldx, &g.ldy);
+            g.pend = true;
+        } else if (ver) {
+            int m = 0;
+            cubica_vista_paso(&g, d, &m, x, y);
+            for (int k = 0; k < m; k++) cubica_contar(c, d[k].x, d[k].y);
+        } else {
+            cubica_contar(c, x, y);
+            if (j < n && cubica_bloque_recto(&v.ctm, cx, cy, i * h, j * h)) { /* basta con su último vértice */
+                c->n += j - i - 1;
+                i = j;
+                x = cubica_acotar(&kx, cx[0] + i * h * (cx[1] + i * h * (cx[2] + i * h * cx[3])));
+                y = cubica_acotar(&ky, cy[0] + i * h * (cy[1] + i * h * (cy[2] + i * h * cy[3])));
+                cubica_contar(c, x, y);
+            }
+        }
+    }
+    if (ver) {
+        int m = 0;
+        bp_mat_apply(v.ctm, q[6], q[7], &dx, &dy);
+        cubica_vista_fin(&g, d, &m, dx, dy);
+        if (m) cubica_contar(c, d[0].x, d[0].y);
+    }
+    cubica_contar(c, q[6], q[7]);
+}
+
+double bp_path_en_pagina(bp_path *p, bool justo, double caja[4]) {
+    double *t = p->pagina_borde, margen = 0.0;
+    p->con_pagina = p->resumidas_len > 0;
+    p->pagina_puntos = p->resumidas_len > BP_RESUMIDAS_MAX ? BP_RESUMIDAS_MAX : 0;
+    for (int k = 0; k < 5; k++) t[k] = 0.0;
+    for (int k = 0; k < 4; k++) caja[k] = 0.0;
+    if (p->pagina_puntos || !p->con_pagina) return 0.0;
+    bp_vista v = *p->resumidas_vista;
+    v.fila0 = v.pagina[1];
+    v.fila1 = v.pagina[3];
+    bp_vista dentro = v;
+    dentro.x0 = v.pagina[0];
+    dentro.y0 = v.pagina[1];
+    dentro.x1 = v.pagina[2];
+    dentro.y1 = v.pagina[3];
+    for (int i = 0; i < p->resumidas_len; i++) {
+        const bp_resumida *r = &p->resumidas[i];
+        const double *q = r->q;
+        cubica_cuenta suya = {.m = &v.ctm, .f0 = v.fila0, .f1 = v.fila1}, esta = suya;
+        double grande[4];
+        if (!justo && cubica_en_vista(&dentro, 0.0, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7])) {
+            double y[4], x;
+            for (int k = 0; k < 4; k++) {
+                bp_mat_apply(v.ctm, q[2 * k], q[2 * k + 1], &x, &y[k]);
+                grande[0] = k ? fmin(grande[0], x) : x;
+                grande[1] = k ? fmin(grande[1], y[k]) : y[k];
+                grande[2] = k ? fmax(grande[2], x) : x;
+                grande[3] = k ? fmax(grande[3], y[k]) : y[k];
+            }
+            cubica_contar(&suya, q[0], q[1]);
+            cubica_contar(&suya, q[6], q[7]);
+            suya.alto = cubica_alto(&v, y);
+            suya.n = r->n + 1;
+            margen += 2.0; /* los vértices se apartan de la curva menos que la tolerancia, y da la vuelta dos veces como mucho */
+        } else {
+            cubica_en_pagina(&suya, r, &v);
+            memcpy(grande, suya.caja, sizeof(grande));
+        }
+        for (int k = 0; k <= r->quedan; k++) cubica_contar(&esta, p->pts[r->desde + k].x, p->pts[r->desde + k].y);
+        for (int k = 0; k < 2; k++) {
+            t[k] = i ? fmin(t[k], suya.caja[k]) : suya.caja[k];
+            t[k + 2] = i ? fmax(t[k + 2], suya.caja[k + 2]) : suya.caja[k + 2];
+            caja[k] = i ? fmin(caja[k], grande[k]) : grande[k];
+            caja[k + 2] = i ? fmax(caja[k + 2], grande[k + 2]) : grande[k + 2];
+        }
+        t[4] += suya.alto - esta.alto;
+        p->pagina_puntos += suya.n - esta.n;
+    }
+    return margen;
+}
+
+/* Apunta en p la cúbica q de n tramos, a la que le quedan `quedan` puntos detrás del último. */
+static void cubica_apuntar(bp_path *p, const double q[8], int n, int quedan, const bp_vista *vista) {
+    if (p->resumidas_len > BP_RESUMIDAS_MAX) return;
+    if (!p->resumidas_vista) p->resumidas_vista = (bp_vista *)malloc(sizeof(bp_vista));
+    if (p->resumidas_len == p->resumidas_cap) {
+        const int cap = p->resumidas_cap ? 2 * p->resumidas_cap : 16;
+        bp_resumida *r = (bp_resumida *)realloc(p->resumidas, (size_t)cap * sizeof(*r));
+        if (r) {
+            p->resumidas = r;
+            p->resumidas_cap = cap;
+        }
+    }
+    if (!p->resumidas_vista || p->resumidas_len == p->resumidas_cap) {
+        bp_reserva_falto();
+        return;
+    }
+    if (p->resumidas_len == 0) *p->resumidas_vista = *vista;
+    bp_resumida *r = &p->resumidas[p->resumidas_len++];
+    memcpy(r->q, q, sizeof(r->q));
+    r->n = n;
+    r->desde = p->pt_len - 1;
+    r->quedan = quedan;
+}
+
 /* Cúbica de Bézier del punto actual P0 a P3 en n tramos de igual paso en t.
  *
  * Número de tramos. Cota de Wang: la poligonal de los puntos B(i/n) dista de la curva a lo sumo 3·2/8 · M / n², con
@@ -502,6 +683,10 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
             antes = y;
         }
         p->curvas_alto += alto;
+    }
+    if (ver && m < n - 1 && vista->pagina[0] < vista->pagina[2]) {
+        const double de[8] = {x0, y0, x1, y1, x2, y2, x3, y3};
+        cubica_apuntar(p, de, n, m + 1, vista);
     }
     p->pt_len += m + 1;
     if (sella) p->sello_pts = p->pt_len;

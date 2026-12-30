@@ -6245,7 +6245,9 @@ static double bp_curva_parametros(const bp_gstate *gs, const bp_surface *surf, i
     if (*con_vista) {
         const double trazo = 0.5 * fabs(gs->line_width) * bp_mat_norma(gs->ctm) * fmax(gs->miter_limit, 1.5), m = 2.0 + trazo;
         *v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m, trazo, gs->dash_len > 0,
-                        bp_vt.w > 0 && gs->fill_cs == BP_CS_PATTERN, depth ? 0.0 : bp_c1_entera[1], depth ? 0.0 : bp_c1_entera[3]};
+                        bp_vt.w > 0 && gs->fill_cs == BP_CS_PATTERN, depth ? 0.0 : bp_c1_entera[1], depth ? 0.0 : bp_c1_entera[3], {0.0, 0.0, 0.0, 0.0}};
+        const double *e = bp_c1_entera;
+        if (e[0] < 0.0 || e[1] < 0.0 || e[2] > surf->w || e[3] > surf->h) memcpy(v->pagina, e, sizeof(v->pagina));
     }
     return bp_aplanado(gs->ctm, px);
 }
