@@ -204,6 +204,14 @@ static inline bp_mat bp_vt_mul(bp_mat m, bp_mat ctm, bool cadena) {
     return r;
 }
 
+/* La matriz tras un `cm` y la de la línea tras un `Td`. El contenido de una página lo ejecutan varios intérpretes, según su tamaño y los
+ * hilos que haya, y el dibujo no puede depender de cuál: la cuenta está solo aquí y sin integrar, porque con -ffast-math cada copia podría
+ * redondear de otra manera, y un solo bit basta para cambiar un píxel que está en un empate. */
+static __attribute__((noinline)) bp_mat bp_cm(bp_mat m, bp_mat ctm) { return bp_vt_mul(m, ctm, true); }
+static __attribute__((noinline)) bp_mat bp_td(double tx, double ty, bp_mat tlm) {
+    return bp_vt_producto((bp_mat){1.0, 0.0, 0.0, 1.0, tx, ty}, tlm, true);
+}
+
 /* Si surf es una ventana de la página y se sabe cuál es allí la matriz ctm, la cambia por ella y deja en (*x, *y) el píxel de la página
  * que es el primero de surf. */
 bool bp_vt_pagina(const bp_surface *surf, bp_mat *ctm, int *x, int *y) {

@@ -224,11 +224,11 @@ if(PROJECT_IS_TOP_LEVEL)
             jbig2_filas jpx_nucleos cifrado_flujos imagen_guardada ventanas_imagenes jbig2_globales imagen_adelantada
             papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso cuenta_heredada
             formularios_repetidos recorte_ventana recorte_bordes cajas_sentidos recorte_costado textura_cajas
-            ventanas_letras ventanas_mosaicos ventanas_releidas orden_paralelo franja_filas tipo4_recta formularios_pintado formularios_guardados
-            lienzo_cajas formularios_envueltos mascara_caja imagen_girada lote_fuera_vano texto_mascara
-            mosaico_sin_memoria fondo_tramos caja_letras primera_descompresion repeticiones_baratas imagen_aplastada
-            sombreado_bordes type3_leido textura_lista jpx_repetido formularios_adelantados contenido_partido
-            recorte_empates mosaico_lados trazo_con_mascara)
+            ventanas_letras ventanas_mosaicos ventanas_releidas orden_paralelo franja_filas tipo4_recta
+            formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos mascara_caja imagen_girada
+            lote_fuera_vano texto_mascara mosaico_sin_memoria fondo_tramos caja_letras primera_descompresion
+            repeticiones_baratas imagen_aplastada sombreado_bordes type3_leido textura_lista jpx_repetido
+            formularios_adelantados contenido_partido recorte_empates mosaico_lados trazo_con_mascara matrices_hilos)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
@@ -244,6 +244,7 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(kripta_objstm_desmedido PRIVATE ZLIB::ZLIB)
     find_package(Threads REQUIRED)
     target_link_libraries(kripta_contenido_solapado PRIVATE ZLIB::ZLIB Threads::Threads)
+    target_link_libraries(kripta_matrices_hilos PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_avisos_contenido PRIVATE ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
     target_link_libraries(kripta_contenido_partido PRIVATE ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
     target_link_libraries(kripta_inflado PRIVATE ZLIB::ZLIB)

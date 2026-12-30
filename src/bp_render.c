@@ -8845,7 +8845,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
                     bp_op_num(ops, n_ops, n_ops - 2, 0.0),
                     bp_op_num(ops, n_ops, n_ops - 1, 0.0)
                 };
-                gs->ctm = bp_vt_mul(m, gs->ctm, true);
+                gs->ctm = bp_cm(m, gs->ctm);
             }
             break;
         case BP_OP1('w'): {
@@ -8951,10 +8951,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP2('T', 'd'):
             if (n_ops >= 2) {
-                bp_mat t = {1.0, 0.0, 0.0, 1.0,
-                            bp_op_num(ops, n_ops, n_ops - 2, 0.0),
-                            bp_op_num(ops, n_ops, n_ops - 1, 0.0)};
-                gs->tlm = bp_mat_mul(t, gs->tlm);
+                gs->tlm = bp_td(bp_op_num(ops, n_ops, n_ops - 2, 0.0), bp_op_num(ops, n_ops, n_ops - 1, 0.0), gs->tlm);
                 gs->tm = gs->tlm;
             }
             break;
@@ -10147,7 +10144,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 bp_op_num(ops, n_ops, n_ops - 4, 0.0), bp_op_num(ops, n_ops, n_ops - 3, 1.0),
                 bp_op_num(ops, n_ops, n_ops - 2, 0.0), bp_op_num(ops, n_ops, n_ops - 1, 0.0)
             };
-            gs->ctm = bp_vt_mul(m, gs->ctm, true);
+            gs->ctm = bp_cm(m, gs->ctm);
         }
         return;
     case BP_OP1('w'): {
@@ -10192,10 +10189,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         return;
     case BP_OP2('T', 'd'):
         if (n_ops >= 2) {
-            bp_mat t = {1.0, 0.0, 0.0, 1.0,
-                        bp_op_num(ops, n_ops, n_ops - 2, 0.0),
-                        bp_op_num(ops, n_ops, n_ops - 1, 0.0)};
-            gs->tlm = bp_mat_mul(t, gs->tlm);
+            gs->tlm = bp_td(bp_op_num(ops, n_ops, n_ops - 2, 0.0), bp_op_num(ops, n_ops, n_ops - 1, 0.0), gs->tlm);
             gs->tm = gs->tlm;
         }
         return;
@@ -11452,7 +11446,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP2('c', 'm'):
             if (na >= 6) {
                 bp_mat m = {a[na - 6], a[na - 5], a[na - 4], a[na - 3], a[na - 2], a[na - 1]};
-                gs->ctm = bp_vt_mul(m, gs->ctm, false);
+                gs->ctm = bp_cm(m, gs->ctm);
             }
             break;
         case BP_OP1('w'):
@@ -11550,8 +11544,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             break;
         case BP_OP2('T', 'd'):
             if (na >= 2) {
-                bp_mat t = {1.0, 0.0, 0.0, 1.0, a[na - 2], a[na - 1]};
-                gs->tlm = bp_mat_mul(t, gs->tlm);
+                gs->tlm = bp_td(a[na - 2], a[na - 1], gs->tlm);
                 gs->tm = gs->tlm;
             }
             break;

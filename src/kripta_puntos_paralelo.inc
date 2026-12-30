@@ -432,7 +432,7 @@ static size_t bp_pbin_racha(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci, 
             m = pila[--nivel];
         } else if (nivel > 0 && cmd->op_code == BP_OP2('c', 'm') && cmd->kind == BP_PBIN_NUMS && cmd->n_args >= 6) {
             v += cmd->n_args - 6;
-            m = bp_mat_mul((bp_mat){v[0], v[1], v[2], v[3], v[4], v[5]}, m);
+            m = bp_cm((bp_mat){v[0], v[1], v[2], v[3], v[4], v[5]}, m);
         } else {
             break;
         }
