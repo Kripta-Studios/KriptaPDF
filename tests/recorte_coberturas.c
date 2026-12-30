@@ -64,7 +64,11 @@ static int probar(c1_tmp *t, int modo, int huecos, float alfa, bp_blend_mode mez
             if (a > 0) composite_straight_px(&ref[x * 4], o.r, o.g, o.b, o.a * c * a, o.bm);
         }
         const int antes = tramos;
-        c1_fila_ruta(&l, t, &o, 0, t->E, n, 0, W - 1);
+        c1_cortan corta;
+        corta.lo = 0;
+        corta.hi = 1;
+        corta.n = -1;
+        c1_fila_ruta(&l, t, &o, 0, t->E, n, 0, W - 1, &corta);
         /* Aunque .9999f baste para tapar un píxel interior, los bordes siguen mezclándose. */
         if (mezcla != BP_BM_NORMAL || alfa != 1.0f) indebidos += tramos - antes;
         if (memcmp(ref, d, sizeof d) != 0 || f.uni || b.uni) return 1;

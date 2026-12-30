@@ -1081,34 +1081,53 @@ static __attribute__((noinline)) bool c1_todo_lleno(const bp_c1_lote *l, int lo,
 
 #define C1_MIRA_PUNTOS 256
 static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p);
-/* Como c1_llega, del relleno de ruta o en las filas [lo, hi): en cada subfila, con lo que tiene fuera de la ventana. Quien
- * llama ya sabe que en la ventana la cubre: basta con que llegue en su centro o cerca de un extremo, que K0 redondea los altos a su favor. */
-static __attribute__((noinline)) bool c1_ruta_llega(const bp_c1_lote *l, const c1_op *o, int lo, int hi) {
-    if (!o->mira) return !o->corta;
+
+/* Las aristas de una ruta que cortan las filas [lo, hi), en su orden: de un relleno de muchos puntos, casi ninguna. n < 0, sin buscar. */
+typedef struct c1_cortan {
+    int lo, hi, n;
+    double v[C1_MIRA_PUNTOS][4]; /* x, y de un extremo y del otro */
+} c1_cortan;
+
+static void c1_cortan_buscar(const bp_c1_lote *l, const c1_op *o, c1_cortan *A) {
     bp_path p;
     c1_ruta_de(&l->x, o, &p);
+    const double lo = A->lo, hi = A->hi;
+    double y[C1_MIRA_PUNTOS];
+    for (int i = 0; i < p.pt_len; i++) y[i] = BP_AFIN(o->ctm.b, p.pts[i].x, o->ctm.d, p.pts[i].y, o->ctm.f);
+    A->n = 0;
+    for (int s = 0; s < p.sub_len; s++) {
+        const int ini = p.subs[s].start, m = BP_SUB_COUNT(&p.subs[s]);
+        for (int i = 0; i < m; i++) {
+            const int j = ini + i, k = ini + (i + 1 < m ? i + 1 : 0);
+            if ((y[j] <= lo && y[k] <= lo) || (y[j] >= hi && y[k] >= hi)) continue;
+            double *v = A->v[A->n++];
+            v[0] = BP_AFIN(o->ctm.a, p.pts[j].x, o->ctm.c, p.pts[j].y, o->ctm.e);
+            v[1] = y[j];
+            v[2] = BP_AFIN(o->ctm.a, p.pts[k].x, o->ctm.c, p.pts[k].y, o->ctm.e);
+            v[3] = y[k];
+        }
+    }
+}
+
+/* Como c1_llega, del relleno de ruta o (con mira) en las filas [lo, hi), de las de A: en cada subfila, con lo que tiene fuera de la ventana.
+ * Quien llama ya sabe que en la ventana la cubre: basta con que llegue en su centro o cerca de un extremo, que K0 redondea los altos a su
+ * favor. */
+static __attribute__((noinline)) bool c1_ruta_llega(const bp_c1_lote *l, const c1_op *o, int lo, int hi, c1_cortan *A) {
+    if (A->n < 0) c1_cortan_buscar(l, o, A);
     /* lo que hay que cubrir: lo de fuera y el píxel de la ventana que lo toca; de los de dentro responde quien llama */
     const double a = o->vx0 < 0.0f ? (double)o->vx0 : l->w - 0.5, b = o->vx1 > (float)l->w ? (double)o->vx1 : 0.5, e = 1e-4;
-    double q[C1_MIRA_PUNTOS][2];
-    for (int i = 0; i < p.pt_len; i++) {
-        q[i][0] = BP_AFIN(o->ctm.a, p.pts[i].x, o->ctm.c, p.pts[i].y, o->ctm.e);
-        q[i][1] = BP_AFIN(o->ctm.b, p.pts[i].x, o->ctm.d, p.pts[i].y, o->ctm.f);
-    }
     for (int f = 4 * lo, en = 0; f < 4 * hi;) {
         const double yc = 0.25 * f + (en == 0 ? 0.125 : en == 1 ? 0.249 : 0.001);
         struct { double x; int d; } c[C1_MIRA_PUNTOS];
         int n = 0;
-        for (int s = 0; s < p.sub_len; s++) {
-            const int ini = p.subs[s].start, m = BP_SUB_COUNT(&p.subs[s]);
-            for (int i = 0; i < m; i++) {
-                const double *u = q[ini + i], *v = q[ini + (i + 1 < m ? i + 1 : 0)];
-                if ((u[1] <= yc) == (v[1] <= yc)) continue;
-                const double x = u[0] + (v[0] - u[0]) * ((yc - u[1]) / (v[1] - u[1]));
-                int j = n++;
-                for (; j > 0 && c[j - 1].x > x; j--) c[j] = c[j - 1];
-                c[j].x = x;
-                c[j].d = u[1] <= yc ? 1 : -1;
-            }
+        for (int i = 0; i < A->n; i++) {
+            const double *u = A->v[i], *v = u + 2;
+            if ((u[1] <= yc) == (v[1] <= yc)) continue;
+            const double x = u[0] + (v[0] - u[0]) * ((yc - u[1]) / (v[1] - u[1]));
+            int j = n++;
+            for (; j > 0 && c[j - 1].x > x; j--) c[j] = c[j - 1];
+            c[j].x = x;
+            c[j].d = u[1] <= yc ? 1 : -1;
         }
         bool cubre = false;
         double desde = 0.0;
@@ -1125,6 +1144,11 @@ static __attribute__((noinline)) bool c1_ruta_llega(const bp_c1_lote *l, const c
         f += cubre;
     }
     return true;
+}
+
+/* El relleno de ruta o cubre lo que se ve vivo de las filas [lo, hi): ¿las tapa? Primero lo barato: mirar la ruta cuesta más. */
+static inline bool c1_ruta_tapa(const bp_c1_lote *l, const c1_op *o, int lo, int hi, c1_cortan *A) {
+    return (!o->mira && !o->corta) || c1_todo_lleno(l, lo, hi) || (o->mira && c1_ruta_llega(l, o, lo, hi, A));
 }
 
 /* Fila no uniforme a la que un relleno opaco cubre toda la parte viva: se compone ya, con alfa igual al
@@ -1230,9 +1254,9 @@ static bool c1_pintar_tramos(bp_c1_lote *l, const c1_tmp *t, const c1_op *o, int
 }
 
 /* Relleno de ruta: si K0 sobrescribe toda la parte viva de la fila, queda pendiente; si no, se
- * materializa y se compone la fila con el código de scanline_fill_worker (modo relleno). */
+ * materializa y se compone la fila con el código de scanline_fill_worker (modo relleno). A: las aristas de la franja. */
 static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const c1_ent *E, int n,
-                         int mn, int mx) {
+                         int mn, int mx, c1_cortan *A) {
     if (n == 0) return;
     int lx0 = l->F[y].lx0, lx1 = l->F[y].lx1;
     if (!t->q_ok) {
@@ -1250,7 +1274,7 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
     }
     bool sobre = false;
     for (int i = 0; i < t->nq; i++) {
-        if (t->Q[i].s <= lx0 && lx1 <= t->Q[i].e) { sobre = c1_ruta_llega(l, o, y, y + 1) || c1_todo_lleno(l, y, y + 1); break; }
+        if (t->Q[i].s <= lx0 && lx1 <= t->Q[i].e) { sobre = c1_ruta_tapa(l, o, y, y + 1, A); break; }
     }
     if (sobre) {
         c1_pendiente(l, y, o);
@@ -1515,6 +1539,10 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     int c_n = 0, c_mn = 0, c_mx = 0;
     const int *c_lw = NULL;
     t->q_ok = false;
+    c1_cortan A; /* 8 KB en la pila, que no se tocan si nadie pregunta */
+    A.lo = ya;
+    A.hi = yb;
+    A.n = -1;
     for (int y = ya; y < yb; y++) {
         while (next_e < ne && edges[next_e].ymin < (double)(y + 1)) {
             act[act_len++] = next_e;
@@ -1547,7 +1575,7 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
                     c_mx = mx;
                     c_lw = lw_row;
                 }
-                c1_fila_ruta(l, t, o, y, t->E, n, mn, mx);
+                c1_fila_ruta(l, t, o, y, t->E, n, mn, mx, &A);
             }
         } else {
             cache = false;
@@ -1899,8 +1927,15 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
                 c1_caja(l, lo, hi, &bx0, &bx1);
                 caja = true;
             }
-            toda = o->tipo == C1_RECTS ? c1_rects_cubren(l, o, R, lo, hi, bx0, bx1, true)
-                                       : c1_ruta_caja(l, t, o, lo, hi, bx0, bx1) && (c1_ruta_llega(l, o, lo, hi) || c1_todo_lleno(l, lo, hi));
+            if (o->tipo == C1_RECTS) {
+                toda = c1_rects_cubren(l, o, R, lo, hi, bx0, bx1, true);
+            } else if (c1_ruta_caja(l, t, o, lo, hi, bx0, bx1)) {
+                c1_cortan A;
+                A.lo = lo;
+                A.hi = hi;
+                A.n = -1;
+                toda = c1_ruta_tapa(l, o, lo, hi, &A);
+            }
         }
         if (toda) {
             /* K0 sobrescribe con el mismo color todos los píxeles vivos de la franja: queda pendiente en la
