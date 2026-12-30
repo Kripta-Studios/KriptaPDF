@@ -166,7 +166,7 @@
 #define KRIPTA_C1_FILAS 16
 #define KRIPTA_KP2_CEB 1
 #define KRIPTA_FIJO_FRANJAS 1
-/* Mallas tipo 5 (malla): descompresión por tickets (K31) solapada con el rasterizado (K36), cuadriláteros en
+/* Mallas tipo 5: descompresión por tickets (K31) solapada con el rasterizado (K36), cuadriláteros en
  * punto fijo (G2_FIJO) fusionados (G2_FUSION) y oclusión (G4_OCLU) */
 #define KRIPTA_K31 1
 #define KRIPTA_K36 1
@@ -190,7 +190,7 @@
 #define KRIPTA_KR_MIN_ACT 8192
 #define KRIPTA_KR_LS 8
 #define KRIPTA_Q1_TEXBIL 1
-/* Funciones PostScript tipo 4 (fractal, oráculo, firmamento, enigma): compilador y ejecución por lotes (F1,
+/* Funciones PostScript tipo 4 (miran la forma del programa, no el documento): compilador y ejecución por lotes (F1,
  * F2_BLOQUE), núcleos E1 y cadena perezosa (KP_CADENA, en carriles de 16 bits cuando el módulo cabe en 15),
  * memoria del AST (OF1_PS, Q1_PSMEM), sombreado tipo 1 repartido (OF1_SH1P), JIT (R2_JIT,
  * R2_P1) y núcleo en flujo (KP2_FIRM) */
