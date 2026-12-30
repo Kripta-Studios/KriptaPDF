@@ -5345,6 +5345,7 @@ static bool bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp
         g.clip_owned = false;
         g.clip_caja_de = NULL;
         g.clip_grupo = NULL;
+        g.clip_ajeno = true; /* caja es lo que cae en la superficie, y no lo que ocuparía en la página */
         bp_patron_de_mascara = true;
         bp_paint_fill(doc, arena, rc, fc, resources, &g, &caja, false, base_ctm, surf, num_threads, depth);
         bp_patron_de_mascara = false;
