@@ -225,6 +225,7 @@ static bool bp_rs_cajas_gordas(const bp_path *path, bp_mat m) {
     const int todas = path->sub_len + path->faltan_cajas;
     bp_rs_rect pocas[16], *r = todas <= 16 ? pocas : (bp_rs_rect *)malloc((size_t)todas * sizeof(*r));
     bool si = r != NULL;
+    if (!si) bp_pintura_dudosa();
     for (int i = path->sub_len; si && i < todas; i++) {
         double *c = r[i].c;
         for (int k = 0; k < 4; k++) c[k] = bp_rs_partes(path->sin_ver[i - path->sub_len][k]);
