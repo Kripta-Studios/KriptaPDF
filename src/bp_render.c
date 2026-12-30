@@ -6994,6 +6994,7 @@ typedef struct bp_rect_batch {
     bool mixto;        /* hay cajas de los dos sentidos: con la regla no nula, su unión no es el relleno */
     bool ventana;      /* se pinta una ventana: van en f32, con el redondeo que tendrían en la página entera, vt (bp_vt_entera) */
     bool vt_exactas;   /* en ella ya irían sin redondear */
+    int vt_sentido;    /* en ella, el de la primera del trayecto que guardaría la página entera, se vea o no; 0 si no ha habido ninguna */
     int tirada;        /* la última no cabe en el lote de la ventana: bp_caja_en_pagina, hasta que la cuenta bp_caja_al_lote */
     int vt[4];
 } bp_rect_batch;
@@ -7003,12 +7004,27 @@ static inline void bp_rect_batch_iniciar(bp_rect_batch *rb, const bp_surface *su
     rb->ventana = rb->use_f32 = bp_vt_entera(surf, rb->vt);
 }
 
+/* En una ventana, va a contarse una caja que la página entera guardaría, en ese sentido: si el lote es mixto allí, aquí también, aunque
+ * las de uno de los dos no se vean. */
+static inline void bp_caja_sentido(bp_rect_batch *rb, int recorrido) {
+    const int s = recorrido < 0 ? -1 : 1;
+    if (rb->vt_sentido == 0) rb->vt_sentido = s;
+    rb->mixto = rb->mixto || s != rb->vt_sentido;
+}
+/* Antes de contar una: si es la primera del trayecto, lo de antes no cuenta. */
+static inline void bp_caja_primera(bp_rect_batch *rb, const bp_path *path) {
+    if (!rb->ventana || rb->len + path->cajas_fuera > 0) return;
+    rb->vt_sentido = 0;
+    rb->mixto = false;
+}
+
 /* La caja, en píxeles de la ventana, tal como se guarda con la página entera: una que se sale mucho va sin redondear, y desde ella
  * todas (bp_rect_batch_push). El recorte de una columna de píxeles depende de ese redondeo. */
-static void bp_rect_batch_ventana(bp_rect_batch *rb, float c[4]) {
+static void bp_rect_batch_ventana(bp_rect_batch *rb, int recorrido, float c[4]) {
     const float dx = (float)rb->vt[0], dy = (float)rb->vt[1];
     const float p[4] = {c[0] - dx, c[1] - dy, c[2] - dx, c[3] - dy};
     if (p[3] < -64.0f || p[1] > (float)rb->vt[3] + 64.0f) return;
+    bp_caja_sentido(rb, recorrido);
     if (p[0] < -63.0f || p[1] < -63.0f || p[2] > 4030.0f || p[3] > 4030.0f) rb->vt_exactas = true;
     if (rb->vt_exactas) return;
     for (int i = 0; i < 4; i++) c[i] = floorf(p[i] * BP_RB_SCALE + 0.5f) * BP_RB_INV_SCALE + ((i & 1) ? dy : dx);
@@ -7084,7 +7100,7 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
     }
     if (rb->ventana) {
         float c[4] = {x0, y0, x1, y1};
-        bp_rect_batch_ventana(rb, c);
+        bp_rect_batch_ventana(rb, recorrido, c);
         x0 = c[0];
         y0 = c[1];
         x1 = c[2];
@@ -7118,7 +7134,7 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
         }
         rb->cap = ncap;
     }
-    rb->mixto = rb->len > 0 && (rb->mixto || (recorrido < 0) != (rb->recorridos[0] < 0));
+    if (!rb->ventana) rb->mixto = rb->len > 0 && (rb->mixto || (recorrido < 0) != (rb->recorridos[0] < 0));
     rb->recorridos[rb->len] = (int8_t)recorrido;
     if (rb->use_f32) {
         rb->rects[rb->len++] = (bp_dev_rect){x0, y0, x1, y1};
@@ -7240,12 +7256,13 @@ static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double
 }
 /* Una caja que no se ve en la ventana, a más de pad píxeles, y que iría al lote: si con la página entera sí se ve, cuenta para el
  * redondeo de las siguientes. */
-static inline void bp_caja_fuera(bp_rect_batch *rb, bp_path *path, double x0, double y0, double x1, double y1, double pad) {
+static inline void bp_caja_fuera(bp_rect_batch *rb, bp_path *path, double x0, double y0, double x1, double y1, double pad, int recorrido) {
     if (!rb->ventana || path->pt_len > 0) return;
     const double px = rb->vt[0], py = rb->vt[1];
     if (x1 < px - pad || x0 > px + rb->vt[2] + pad || y1 < py - pad || y0 > py + rb->vt[3] + pad) return;
     float c[4] = {(float)x0, (float)y0, (float)x1, (float)y1};
-    bp_rect_batch_ventana(rb, c);
+    bp_caja_primera(rb, path);
+    bp_rect_batch_ventana(rb, recorrido, c);
     bp_caja_contar(path, bp_caja_en_pagina(rb, c[1], c[3]));
 }
 /* Una caja que empieza en (x, y) no se ve (o el lote no la guarda por lo alta o baja que queda): no se añade ni al lote ni a la ruta, pero deja ahí el punto actual. */
@@ -7289,10 +7306,11 @@ static bool bp_oculta_antes_op(bp_path *path, bp_rect_batch *rb, int stag_n, uin
 }
 
 /* Una caja del lote, antes de meterla: la primera, entera, y de todas, el punto (px, py) en el que empieza. */
-static inline void bp_rect_batch_exacta(bp_rect_batch *rb, double x, double y, double w, double h, double px, double py) {
+static inline void bp_rect_batch_exacta(bp_rect_batch *rb, const bp_path *path, double x, double y, double w, double h, double px, double py) {
     rb->fin_x = px;
     rb->fin_y = py;
     if (rb->len > 0) return;
+    bp_caja_primera(rb, path);
     rb->exacta[0] = x;
     rb->exacta[1] = y;
     rb->exacta[2] = w;
@@ -8482,12 +8500,12 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
                     if (pad < 8.0) pad = 8.0;
                     const double u[4] = {w < 0.0 ? x + w : x, h < 0.0 ? y + h : y, w < 0.0 ? x : x + w, h < 0.0 ? y : y + h};
                     if (bp_caja_sin_ver(&path, surf, dx0, dy0, dx1, dy1, pad, u, bp_recorrido_re(gs, w, h))) {
-                        bp_caja_fuera(&rbatch, &path, dx0, dy0, dx1, dy1, pad);
+                        bp_caja_fuera(&rbatch, &path, dx0, dy0, dx1, dy1, pad, bp_recorrido_re(gs, w, h));
                         bp_caja_oculta(&path, &rbatch, x, y);
                         break;
                     }
                     if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm)) {
-                        bp_rect_batch_exacta(&rbatch, x, y, w, h, x, y);
+                        bp_rect_batch_exacta(&rbatch, &path, x, y, w, h, x, y);
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                         bp_caja_al_lote(&path, &rbatch, x, y);
@@ -8540,12 +8558,12 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
                     double pad = gs->line_width * bp_mat_scale(gs->ctm) * 2.0 + 4.0;
                     if (pad < 8.0) pad = 8.0;
                     if (bp_caja_sin_ver(&path, surf, dx0, dy0, dx1, dy1, pad, (const double[4]){ux0, uy0, ux1, uy1}, recorrido)) {
-                        bp_caja_fuera(&rbatch, &path, dx0, dy0, dx1, dy1, pad);
+                        bp_caja_fuera(&rbatch, &path, dx0, dy0, dx1, dy1, pad, recorrido);
                         bp_caja_oculta(&path, &rbatch, px, py);
                         break;
                     }
                     if (bp_rect_batch_admite(&rbatch, &gs->ctm)) {
-                        bp_rect_batch_exacta(&rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0, px, py);
+                        bp_rect_batch_exacta(&rbatch, &path, ux0, uy0, ux1 - ux0, uy1 - uy0, px, py);
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            recorrido,
                                            bp_cuatro_iguales(stag_x, stag_y) ? (const double[2]){ux0, uy0} : NULL);
@@ -9750,12 +9768,12 @@ static inline void bp_pbin_caja(bp_pbin_ctx *ctx, const bp_gstate *gs, double ux
     double pad = gs->line_width * bp_mat_scale(gs->ctm) * 2.0 + 4.0;
     if (pad < 8.0) pad = 8.0;
     if (bp_caja_sin_ver(&ctx->path, ctx->surf, dx0, dy0, dx1, dy1, pad, (const double[4]){ux0, uy0, ux1, uy1}, recorrido)) {
-        bp_caja_fuera(&ctx->rbatch, &ctx->path, dx0, dy0, dx1, dy1, pad);
+        bp_caja_fuera(&ctx->rbatch, &ctx->path, dx0, dy0, dx1, dy1, pad, recorrido);
         bp_caja_oculta(&ctx->path, &ctx->rbatch, px, py);
         return;
     }
     if (admitida || bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-        bp_rect_batch_exacta(&ctx->rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0, px, py);
+        bp_rect_batch_exacta(&ctx->rbatch, &ctx->path, ux0, uy0, ux1 - ux0, uy1 - uy0, px, py);
         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, recorrido,
                            degenerada ? (const double[2]){ux0, uy0} : NULL);
         bp_caja_al_lote(&ctx->path, &ctx->rbatch, px, py);
@@ -9956,12 +9974,12 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 if (pad < 8.0) pad = 8.0;
                 const double u[4] = {w < 0.0 ? x + w : x, h < 0.0 ? y + h : y, w < 0.0 ? x : x + w, h < 0.0 ? y : y + h};
                 if (bp_caja_sin_ver(&ctx->path, ctx->surf, dx0, dy0, dx1, dy1, pad, u, bp_recorrido_re(gs, w, h))) {
-                    bp_caja_fuera(&ctx->rbatch, &ctx->path, dx0, dy0, dx1, dy1, pad);
+                    bp_caja_fuera(&ctx->rbatch, &ctx->path, dx0, dy0, dx1, dy1, pad, bp_recorrido_re(gs, w, h));
                     bp_caja_oculta(&ctx->path, &ctx->rbatch, x, y);
                     return;
                 }
                 if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                    bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h, x, y);
+                    bp_rect_batch_exacta(&ctx->rbatch, &ctx->path, x, y, w, h, x, y);
                     bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                        bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                     bp_caja_al_lote(&ctx->path, &ctx->rbatch, x, y);
@@ -11265,12 +11283,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     if (pad < 8.0) pad = 8.0;
                     const double u[4] = {w < 0.0 ? x + w : x, h < 0.0 ? y + h : y, w < 0.0 ? x : x + w, h < 0.0 ? y : y + h};
                     if (bp_caja_sin_ver(&ctx->path, ctx->surf, dx0, dy0, dx1, dy1, pad, u, bp_recorrido_re(gs, w, h))) {
-                        bp_caja_fuera(&ctx->rbatch, &ctx->path, dx0, dy0, dx1, dy1, pad);
+                        bp_caja_fuera(&ctx->rbatch, &ctx->path, dx0, dy0, dx1, dy1, pad, bp_recorrido_re(gs, w, h));
                         bp_caja_oculta(&ctx->path, &ctx->rbatch, x, y);
                         break;
                     }
                     if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                        bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h, x, y);
+                        bp_rect_batch_exacta(&ctx->rbatch, &ctx->path, x, y, w, h, x, y);
                         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                         bp_caja_al_lote(&ctx->path, &ctx->rbatch, x, y);
