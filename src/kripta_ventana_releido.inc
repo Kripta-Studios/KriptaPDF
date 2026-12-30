@@ -4,17 +4,23 @@
  * Una página que se ve por ventanas se interpreta entera en cada una: se infla otra vez su contenido y se vuelven a mirar los formularios
  * que quedan fuera (bp_vt_mirar). Aquí quedan, en el documento, los últimos contenidos inflados, y de qué formularios se sabe ya que no
  * llevan dentro otros, ni imágenes en línea, ni sombreados. Solo con un filtro, Flate, escrito en el propio flujo y sin parámetros: de
- * esos se sabe lo que cobran a la página (bp_dec_repetir), y se cobra igual. La página entera ni lo usa ni lo llena. */
+ * esos se sabe lo que cobran a la página (bp_dec_repetir), y se cobra igual. La página entera ni lo usa ni lo llena.
+ *
+ * También las mallas de los sombreados que se pintan solas en una superficie vacía, como las de una máscara, que es entera en cada
+ * ventana (bp_malla_de_otra): desde la segunda vez que sale una que cuesta más que copiarla. */
 
 #define BP_RELEIDO_BYTES ((size_t)8 << 20) /* entre todos, y no más de 1/64 de la memoria */
 #define BP_RELEIDO_N 64
 #define BP_RELEIDO_MUDOS 512
+#define BP_RELEIDO_CARAS 16
 
 struct bp_releidos { /* bajo cache_mu */
     bp_releido *e[BP_RELEIDO_N];
     uint64_t uso[BP_RELEIDO_N], reloj;
     size_t bytes;
     struct { bp_releido_id id; size_t n; } mudos[BP_RELEIDO_MUDOS]; /* n: lo que dan */
+    bp_releido_id caras[BP_RELEIDO_CARAS]; /* las últimas mallas que han costado */
+    unsigned n_caras;
 };
 
 static size_t bp_releido_tope(const bp_doc *doc) {
@@ -151,6 +157,16 @@ void bp_releido_es_mudo(bp_doc *doc, const bp_val *stm, size_t n) {
         l->mudos[(unsigned)k.num % BP_RELEIDO_MUDOS].n = n;
     }
     pthread_mutex_unlock(&doc->cache_mu);
+}
+
+bool bp_releido_cara(bp_doc *doc, const bp_releido_id *k, bool apuntar) {
+    pthread_mutex_lock(&doc->cache_mu);
+    struct bp_releidos *const l = apuntar ? bp_releidos_de(doc) : doc->releidos;
+    bool esta = false;
+    for (int i = 0; l && i < BP_RELEIDO_CARAS && !esta; i++) esta = memcmp(&l->caras[i], k, sizeof(*k)) == 0;
+    if (l && apuntar && !esta) l->caras[l->n_caras++ % BP_RELEIDO_CARAS] = *k;
+    pthread_mutex_unlock(&doc->cache_mu);
+    return esta;
 }
 
 void bp_releido_vaciar(bp_doc *doc) {

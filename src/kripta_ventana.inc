@@ -14,6 +14,7 @@ typedef struct bp_vt_medidas {
 static _Thread_local bp_vt_medidas bp_vt;
 static bool bp_vt_hay(void) { return bp_vt.w > 0; }
 static _Thread_local bool bp_vt_movida; /* se pinta una ventana, también al dibujar una textura o una celda */
+bool bp_vt_en_ventana(void) { return bp_vt_movida; }
 static _Thread_local size_t bp_vt_mirado; /* bytes de contenido, en esta página (bp_vt_mirar) */
 #define BP_VT_TROZOS 32
 #define BP_VT_LADO 32768 /* la página más grande con que se compara, en píxeles de lado */

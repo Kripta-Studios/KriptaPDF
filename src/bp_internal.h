@@ -1154,10 +1154,14 @@ void kripta_jbig2_glob_soltar(struct kripta_jbig2_glob *g);
 void bp_jb2_vaciar(bp_doc *doc);
 
 /* Lo ya hecho para otra ventana (kripta_ventana_releido.inc). */
-enum { BP_RELEIDO_FLUJO = 1 }; /* lo que da un flujo */
+enum { BP_RELEIDO_FLUJO = 1, BP_RELEIDO_MALLA }; /* lo que da un flujo; una malla pintada */
 typedef struct bp_releido_id {
     int que, num;
-    size_t off, len;
+    size_t off, len; /* en una malla, len es lo que da */
+    bp_mat m;        /* lo demás, solo en una malla: dónde y cómo se pinta */
+    int w, h, caja[4];
+    float muestras;
+    int recorta;
 } bp_releido_id;
 typedef struct bp_releido {
     int usan; /* el documento y quien lo está leyendo; con __atomic */
@@ -1174,6 +1178,7 @@ uint8_t *bp_releido_tomar(bp_doc *doc, const bp_val *stm, size_t *n); /* como bp
 void bp_releido_guardar(bp_doc *doc, const bp_val *stm, const uint8_t *d, size_t n); /* lo que ha dado bp_decode_stream, entero */
 bool bp_releido_mudo(bp_doc *doc, const bp_val *stm, size_t *n); /* ¿se sabe que no lleva Do, BI ni sh? En *n, lo que da */
 void bp_releido_es_mudo(bp_doc *doc, const bp_val *stm, size_t n);
+bool bp_releido_cara(bp_doc *doc, const bp_releido_id *k, bool apuntar); /* ¿está entre las mallas que han costado? */
 void bp_releido_vaciar(bp_doc *doc);
 /* Las reservas que le han fallado a este hilo y a la página: si cambia, lo hecho entre medias puede estar incompleto y no se guarda. */
 static inline unsigned bp_releido_faltas(void) { return bp_faltas + bp_reserva_faltas(); }
@@ -1345,6 +1350,7 @@ bool bp_imagen_a_trozos(bp_doc *doc, bp_arena *arena, const bp_val *img_stm);
 /* kripta_ventana.inc: la matriz con que la página entera pinta lo que en su ventana surf va con ctm, y dónde empieza surf en ella. */
 bool bp_vt_pagina(const bp_surface *surf, bp_mat *ctm, int *x, int *y);
 void bp_vt_medidas_de(const bp_surface *surf, bool ventana, int e[2]);
+bool bp_vt_en_ventana(void); /* ¿pinta este hilo una ventana, o algo para ella? */
 
 /* bp_render_image_xobject_fill en dos partes: la imagen leída y preparada, y sus filas, que se pueden pintar en cualquier orden y desde
  * varios hilos, cada uno con bp_imagen_plan_memoria float de trabajo. NULL con *cabe si no pinta nada; sin él, si no se puede, y si se

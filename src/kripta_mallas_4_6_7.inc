@@ -634,6 +634,92 @@ static void bp_malla_lote_pintar(bp_malla_lote *l) {
     l->n = 0;
 }
 
+/* Una malla que ya se ha pintado igual para otra ventana (kripta_ventana_releido.inc). Con la caja de la superficie a cero, y sin otra que
+ * la pise, lo que queda depende solo de la malla, la matriz, la superficie y el recorte: se guardan esos píxeles, con el recorte
+ * detrás para compararlo. En lo gastado por la página, es como haberla pintado. */
+typedef struct bp_malla_guarda {
+    bp_releido_id id;
+    bp_releido *x;    /* donde se va a guardar */
+    bool vale, cara; /* se puede guardar; ya ha salido una vez */
+    unsigned faltas;
+} bp_malla_guarda;
+
+static size_t bp_malla_fila(const bp_malla_ctx *m) { return (size_t)(m->caja[2] - m->caja[0]) * 4u * sizeof(float); }
+
+static bool bp_malla_vacia(const bp_malla_ctx *m) {
+    const size_t n = bp_malla_fila(m);
+    static const uint8_t cero[16];
+    for (int y = m->caja[1]; y < m->caja[3]; y++) {
+        const uint8_t *f = (const uint8_t *)(m->surf->rgba + ((size_t)y * (size_t)m->surf->w + (size_t)m->caja[0]) * 4u);
+        if (memcmp(f, cero, sizeof(cero)) != 0 || memcmp(f, f + sizeof(cero), n - sizeof(cero)) != 0) return false;
+    }
+    return true;
+}
+
+/* De la fila y de la caja, dónde van en x sus píxeles y su recorte. */
+static uint8_t *bp_malla_px(const bp_malla_ctx *m, bp_releido *x, int y) {
+    return x->d + sizeof(uint64_t) + (size_t)(y - m->caja[1]) * bp_malla_fila(m);
+}
+static uint8_t *bp_malla_recorte(const bp_malla_ctx *m, bp_releido *x, int y) {
+    return bp_malla_px(m, x, m->caja[3]) + (size_t)(y - m->caja[1]) * (size_t)(m->caja[2] - m->caja[0]);
+}
+
+/* st, que da len bytes, con ctm en lo que dice m: si está, la pinta. Si no, deja en g lo que hace falta para guardarla después. */
+static bool bp_malla_de_otra(const bp_val *st, size_t len, bp_mat ctm, bp_malla_ctx *m, bp_malla_guarda *g) {
+    memset(g, 0, sizeof(*g));
+    const bp_surface *s = m->surf;
+    const int ancho = m->caja[2] - m->caja[0];
+    /* con opacidad o fusión va aparte, y si no hay memoria para eso, aquí con ellas */
+    if (!bp_vt_en_ventana() || m->aparte || m->alpha != 1.0f || m->bm != BP_BM_NORMAL || s->premul || s->rgba8_direct || ancho <= 0 ||
+        m->caja[1] >= m->caja[3] || !bp_releido_id_de(st, BP_RELEIDO_MALLA, &g->id)) return false;
+    g->id.len = len;
+    g->id.m = ctm;
+    g->id.w = s->w;
+    g->id.h = s->h;
+    memcpy(g->id.caja, m->caja, sizeof(g->id.caja));
+    g->id.muestras = s->muestras;
+    g->id.recorta = m->clip != NULL;
+    g->faltas = bp_releido_faltas();
+    bp_releido *x = bp_releido_buscar(m->doc, &g->id);
+    if (x) {
+        bool es = true;
+        for (int y = m->caja[1]; m->clip && y < m->caja[3] && es; y++)
+            es = memcmp(bp_malla_recorte(m, x, y), m->clip + (size_t)y * (size_t)s->w + (size_t)m->caja[0], (size_t)ancho) == 0;
+        es = es && bp_malla_vacia(m);
+        for (int y = m->caja[1]; es && y < m->caja[3]; y++)
+            memcpy(s->rgba + ((size_t)y * (size_t)s->w + (size_t)m->caja[0]) * 4u, bp_malla_px(m, x, y), bp_malla_fila(m));
+        if (es) memcpy(&m->pix, x->d, sizeof(m->pix));
+        bp_releido_soltar(x);
+        return es;
+    }
+    g->vale = true;
+    g->cara = bp_releido_cara(m->doc, &g->id, false);
+    if (!g->cara || !bp_malla_vacia(m)) return false;
+    const size_t alto = (size_t)(m->caja[3] - m->caja[1]);
+    g->x = bp_releido_nuevo(m->doc, &g->id, sizeof(uint64_t) + alto * (bp_malla_fila(m) + (m->clip ? (size_t)ancho : 0u)));
+    return false;
+}
+
+/* m ya está pintada. */
+static void bp_malla_a_otra(const bp_malla_ctx *m, bp_malla_guarda *g) {
+    const uint64_t area = (uint64_t)(m->caja[2] - m->caja[0]) * (uint64_t)(m->caja[3] - m->caja[1]);
+    if (!g->vale || m->lleno || g->faltas != bp_releido_faltas()) {
+        bp_releido_soltar(g->x);
+    } else if (g->x) {
+        const bp_surface *s = m->surf;
+        memcpy(g->x->d, &m->pix, sizeof(m->pix));
+        for (int y = m->caja[1]; y < m->caja[3]; y++) {
+            const size_t i = (size_t)y * (size_t)s->w + (size_t)m->caja[0];
+            memcpy(bp_malla_px(m, g->x, y), s->rgba + i * 4u, bp_malla_fila(m));
+            if (m->clip) memcpy(bp_malla_recorte(m, g->x, y), m->clip + i, (size_t)(m->caja[2] - m->caja[0]));
+        }
+        bp_releido_poner(m->doc, g->x);
+    } else if (!g->cara && m->tri + m->vistos >= area / 2u) {
+        (void)bp_releido_cara(m->doc, &g->id, true);
+    }
+    g->x = NULL;
+}
+
 /* Dibuja un sombreado de malla tipo 4, 5 (con lo dicho arriba), 6 o 7. Devuelve 0 si lo dibujó (aunque sea en parte) y
  * -1 si no. */
 int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm,
@@ -740,6 +826,11 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
             m.pisado[0] = surf->w;
             m.pisado[1] = surf->h;
         }
+    }
+    bp_malla_guarda guarda = {.vale = false};
+    if (tipo != 5 && bp_malla_de_otra(st, len, ctm, &m, &guarda)) {
+        m.cuenta = false;
+        goto fin;
     }
 
 /* Lee un punto (a coordenadas del dispositivo) y un color. */
@@ -904,6 +995,7 @@ fin:
             if (q[3] > 0.0f && al > 0.0f) bp_composite_pixel(surf, i, q[0], q[1], q[2], al, bm);
         }
     }
+    if (tipo != 5) bp_malla_a_otra(&m, &guarda);
     bp_cupo.trabajo += (int64_t)(len + m.pix);
     if (tipo != 5 && m.lleno) bp_pintura_dudosa();
     free(ts.rgba);
