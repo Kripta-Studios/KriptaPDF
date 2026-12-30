@@ -457,6 +457,8 @@ typedef struct bp_gstate {
     bool clip_fino;  /* hay alguno de esos */
     bool clip_otro;  /* y alguno que no es rectangular, o la máscara viene de fuera: no se sabe */
     bool clip_ajeno; /* clip_ruta no los dice todos: hay alguno que no es un rectángulo en los ejes */
+    bool clip_solo;  /* en una ventana: es solo uno, y clip_suya es su caja, sin cortarla a la superficie */
+    double clip_suya[4];
 
     /* Text state */
     char font_name[KF_NOMBRE_MAX + 1];
@@ -5065,12 +5067,15 @@ static void bp_paint_fill_fino(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         bp_path_bbox_dev(path, gs->ctm, &rx0, &ry0, &rx1, &ry1);
         bp_pat_pagina entera;
         /* Con un recorte (interior: el patrón sigue siendo el de un relleno con él, aunque se ahorre la máscara), la caja de una figura en los
-         * ejes es solo lo que deja vivo, y en una ventana se sabe si todos son rectángulos. La de las demás figuras no depende de él. */
-        const bool de_ejes = bp_rs_de_ejes(path, gs->ctm), sabida = !de_ejes || !gs->clip_ajeno || (!interior && !gs->clip_mask);
+         * ejes es solo lo que deja vivo, y en una ventana se sabe si todos son rectángulos, o todos menos uno. La de las demás figuras no depende de él. */
+        const bool de_ejes = bp_rs_de_ejes(path, gs->ctm), sabida = !de_ejes || !gs->clip_ajeno || gs->clip_solo || (!interior && !gs->clip_mask);
+        double vivo[4];
+        memcpy(vivo, gs->clip_ruta, sizeof(vivo));
+        if (gs->clip_solo) bp_caja_comun(vivo, gs->clip_suya);
         const double *f = path->fuera; /* lo que en la página entera tiene de más */
         const bool mas = path->con_fuera, en_ventana = sabida && (mas || !path->resumida) &&
             bp_vt_patron(surf, mas ? fmin(rx0, f[0]) : rx0, mas ? fmin(ry0, f[1]) : ry0, mas ? fmax(rx1, f[2]) : rx1, mas ? fmax(ry1, f[3]) : ry1,
-                         de_ejes ? gs->clip_ruta : NULL, &entera);
+                         de_ejes ? vivo : NULL, &entera);
         if (rx0 < 0.0) rx0 = 0.0;
         if (ry0 < 0.0) ry0 = 0.0;
         if (rx1 > surf->w) rx1 = (double)surf->w;
@@ -5345,6 +5350,7 @@ static bool bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp
         g.clip_owned = false;
         g.clip_caja_de = NULL;
         g.clip_grupo = NULL;
+        g.clip_solo = false;
         g.clip_ajeno = true; /* caja es lo que cae en la superficie, y no lo que ocuparía en la página */
         bp_patron_de_mascara = true;
         bp_paint_fill(doc, arena, rc, fc, resources, &g, &caja, false, base_ctm, surf, num_threads, depth);
@@ -5763,6 +5769,9 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
         bp_caja_comun(gs->clip_ruta, r);
         bp_recorte_vivos(gs, r);
     } else {
+        /* La caja de lo que deja vivo, que en la página se mira en la máscara: con dos, la de lo que tienen en común no se sabe. */
+        gs->clip_solo = bp_vt.w > 0 && !gs->clip_ajeno && !path->resumida && !path->faltan_cajas && !path->por_aplanar;
+        if (gs->clip_solo) bp_path_bbox_dev(path, gs->ctm, &gs->clip_suya[0], &gs->clip_suya[1], &gs->clip_suya[2], &gs->clip_suya[3]);
         gs->clip_otro = gs->clip_ajeno = true;
     }
     if (bp_ld_pendiente()) {
@@ -7970,7 +7979,10 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
     bp_ko_semilla = NULL;
     const bp_mc_estado mc_prev = bp_mc_entrar(); /* contenido marcado del intérprete que llama (bp_oc_marca) */
     /* la máscara que hereda es la vacía de una capa oculta; sin ella pinta en su propia superficie, que se guarda y puede verse después */
-    if (mc_prev.oc_mc != 0 && gs_stack[0].clip_mask) gs_stack[0].clip_otro = gs_stack[0].clip_ajeno = true;
+    if (mc_prev.oc_mc != 0 && gs_stack[0].clip_mask) {
+        gs_stack[0].clip_otro = gs_stack[0].clip_ajeno = true;
+        gs_stack[0].clip_solo = false;
+    }
 #if defined(KRIPTA_C1)
     /* C1: el lote es de lo que pinta en la página; los demás intérpretes anidados no lo ven. */
     bp_c1_ctx c1x;

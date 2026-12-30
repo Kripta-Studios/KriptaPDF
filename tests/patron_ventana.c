@@ -6,7 +6,8 @@
  *   - una celda mayor que la página, que solo se pinta en parte y lleva dentro otras con muchas figuras;
  *   - otra menor que la página, que se repite en ella, y mayor que la ventana;
  *   - una celda recortada a su /BBox, con cientos de rellenos del mismo patrón uno sobre otro: si cada uno cubre algo más o algo menos el
- *     borde de una figura, al juntarse se nota mucho. */
+ *     borde de una figura, al juntarse se nota mucho;
+ *   - un rectángulo del que un recorte que no lo es solo deja vivo un rombo: su caja en la página es la del rombo. */
 #include "prueba.h"
 
 enum { LADO = 200, DESDE = 5 };
@@ -79,7 +80,7 @@ static void comparar(bp_doc *d, int i, int lado, int n) {
 }
 
 int main(void) {
-    enum { GRANDES = 16, ENCIMA = 6, PAGINAS = 1 + GRANDES + ENCIMA };
+    enum { GRANDES = 16, ENCIMA = 6, PAGINAS = 2 + GRANDES + ENCIMA };
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, DESDE);
     const char *const huecos[3] = {H "11 25 m 19 9 l 8 9 l f " H "5 16 m 16 31 l 19 25 l f .4 0 0 rg 17 2 10 19 re f",
@@ -111,6 +112,15 @@ int main(void) {
         free(medio.b);
         free(hoja.b);
     }
+    const int rombo = 3 + DESDE * (PAGINAS - 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /Pattern << /P %d 0 R >> >> >>", LADO, LADO,
+               rombo + 1, rombo + 2);
+    pdf_contenido(&p, "28.65 100 m 100 28.65 l 171.35 100 l 100 171.35 l h W n " TODA);
+    const char *const trazo = H "8.628 8.799 m 2.737 4.929 l 6.668 2.386 l 8.788 2.874 l h f", *const caja = ".12 .94 .2 rg .2 1.8 1.9 1.5 re f";
+    pdf_flujo(&p, trazo, strlen(trazo), CELDA " /BBox [0 0 10.2 10.2] /XStep 10.2 /YStep 10.2 /Matrix [1.2452 -.1986 .1665 1.044 5.72 -4.08]"
+              " /Resources << /Pattern << /H %d 0 R >> >>", rombo + 3);
+    pdf_flujo(&p, caja, strlen(caja), CELDA " /BBox [0 0 6 6] /XStep 4.8 /YStep 6 /Matrix [1.1031 0 0 1.3683 -.43 7.28] /Resources << >>");
+    pdf_objeto(&p, "null");
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
     for (int i = 0; i < PAGINAS; i++) {
