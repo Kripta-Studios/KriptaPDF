@@ -3,12 +3,13 @@
  * uno sea mucho mayor que el otro y se parta en más trozos. Una malla que tapa la página, de columnas y filas de 2 a 150 píxeles, con cada
  * parche entero en el flujo y empezando por cualquier esquina y sentido. El fondo es verde y los parches no llevan verde: todo píxel con
  * verde es un hueco. Coons y tensor, opaca y translúcida, a cuatro tamaños, con 1, 2, 4 y 8 hilos y por ventanas. La última página lleva
- * tantos parches pequeños muy ondulados que no caben todos los triángulos que piden sus bordes: se pinta entera igual. Sale con 0 si todo va bien. */
+ * tantos parches pequeños muy ondulados que no caben todos los triángulos que piden sus bordes: se pinta entera igual. Y otra, casi todo ese cupo
+ * fuera de ella y luego cientos de parches uno sobre otro en una franja: tampoco falta ninguno con varios hilos. Sale con 0 si todo va bien. */
 #include <math.h>
 
 #include "prueba.h"
 
-enum { LADO = 300, PAGINAS = 24, MAX = 40, GRANDE = 611 };
+enum { LADO = 300, PAGINAS = 24, MAX = 40, GRANDE = 611, ENORME = 1500 };
 
 static uint32_t semilla = 30122026u;
 
@@ -104,18 +105,43 @@ static void ondulada(texto *t) {
     }
 }
 
+/* El rectángulo de x0, y0 a x1, y1; o, si ondas, uno muy fino en diagonal cuyos lados largos van y vuelven. De un solo color. */
+static void liso(texto *t, double x0, double y0, double x1, double y1, bool ondas, const uint8_t col[3]) {
+    const double v[4][2] = {{x0, y0}, {x0, y1}, {x1, y1}, {x1, y0}}, d[4][2] = {{x0, y0}, {x1, y1}, {x1 + 0.2, y1 - 0.2}, {x0 + 0.2, y0 - 0.2}};
+    uint8_t b[1 + 12 * 4 + 4 * 3], *p = b;
+    *p++ = 0;
+    for (int l = 0; l < 4; l++)
+        for (int k = 0; k < 3; k++) {
+            const double *a = ondas ? d[l] : v[l], *c = ondas ? d[(l + 1) % 4] : v[(l + 1) % 4];
+            const double w = ondas && l % 2 == 0 ? k % 2 : k / 3.0;
+            p = dos_bytes(dos_bytes(p, a[0] + (c[0] - a[0]) * w), a[1] + (c[1] - a[1]) * w);
+        }
+    for (int k = 0; k < 4; k++, p += 3) memcpy(p, col, 3);
+    anadir(t, b, (size_t)(p - b));
+}
+
+/* A ENORME y con 2 hilos: 16.100 parches de 1.040 triángulos de más, que no se ven, hasta llenar dos lotes; y 400 que pintan 250 filas, las
+ * de la última franja: 150 millones de píxeles, el último azul. */
+static void amontonada(texto *t) {
+    static const uint8_t rojo[3] = {255, 0, 0}, azul[3] = {0, 0, 255};
+    for (int k = 0; k < 16384; k++) liso(t, -90, -90, k < 16100 ? -58 : -88, k < 16100 ? -58 : -88, k < 16100, rojo);
+    liso(t, 0, 296, 4, 300, false, rojo);
+    for (int k = 1; k <= 400; k++) liso(t, 0, 0, 300, 50, false, k < 400 ? rojo : azul);
+}
+
 int main(void) {
     pdf doc = {0};
-    pdf_arbol(&doc, PAGINAS + 1, 3, 3);
-    for (int p = 0; p <= PAGINAS; p++) {
+    pdf_arbol(&doc, PAGINAS + 2, 3, 3);
+    for (int p = 0; p < PAGINAS + 2; p++) {
         pdf_objeto(&doc, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents %d 0 R /Resources << /ExtGState << /E << /ca 0.5 >> >>"
                    " /Shading << /S %d 0 R >> >> >>", 4 + 3 * p, 5 + 3 * p);
         pdf_contenido(&doc, p % 4 < 2 ? "0 1 0 rg -5 -5 310 310 re f /S sh" : "0 1 0 rg -5 -5 310 310 re f /E gs /S sh");
         texto f = {0};
         if (p < PAGINAS) malla(&f, p % 2);
-        else ondulada(&f);
+        else if (p == PAGINAS) ondulada(&f);
+        else amontonada(&f);
         pdf_flujo(&doc, f.b, f.n, "/ShadingType %d /ColorSpace /DeviceRGB /BitsPerCoordinate 16 /BitsPerComponent 8 /BitsPerFlag 8"
-                  " /Decode [-100 412 -100 412 0 1 0 1 0 1]", p % 2 ? 7 : 6);
+                  " /Decode [-100 412 -100 412 0 1 0 1 0 1]", p < PAGINAS && p % 2 ? 7 : 6);
         free(f.b);
     }
     pdf_acabar(&doc);
@@ -144,6 +170,14 @@ int main(void) {
     dibujar(d, PAGINAS, LADO, LADO, 8, px);
     COMPROBAR(memcmp(uno, px, (size_t)LADO * LADO * 4u) == 0, "parches ondulados: con 8 hilos sale otra cosa que con uno");
     comprobar_ventanas(d, PAGINAS, LADO, 100);
+    static uint8_t a[ENORME * ENORME * 4], b[ENORME * ENORME * 4];
+    dibujar(d, PAGINAS + 1, ENORME, ENORME, 1, a);
+    const uint8_t *abajo = a + 4 * ((size_t)(ENORME - 20) * ENORME + ENORME / 2);
+    COMPROBAR(abajo[0] == 0 && abajo[1] == 0 && abajo[2] == 255, "parches amontonados: encima no queda el último");
+    for (int h = 2; h <= 8; h *= 2) {
+        dibujar(d, PAGINAS + 1, ENORME, ENORME, h, b);
+        COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "parches amontonados: con %d hilos sale otra cosa que con uno", h);
+    }
     bp_close(d);
     pdf_liberar(&doc);
     return resultado("mallas_costuras");

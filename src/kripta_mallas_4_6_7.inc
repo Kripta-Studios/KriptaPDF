@@ -480,7 +480,8 @@ static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tenso
 /* Parches por lotes y franjas (Kripta Studios, 2026-12-29). Se leen BP_MALLA_LOTE parches y se pintan entre varios hilos: cada
  * uno pinta, en el orden del flujo, lo que cae en sus filas, así que en cada píxel se pisan en el mismo orden que con un hilo.
  * Las cuentas de cada franja son las de sus filas y suman las de la caja entera. Los topes cortan en un triángulo que depende
- * de todo lo anterior: un lote que podría llegar a alguno, según lo que como mucho recorre cada parche, va con un hilo. Un parche
+ * de todo lo anterior: un lote que podría llegar a alguno, según lo que como mucho recorre cada parche, va con un hilo; el de vistos, sin
+ * lo que suben los finos, que cada franja no cuenta. Un parche
  * se prepara entero en cada franja que toca, así que con muchos altos tampoco compensa (bp_malla_lote_compensa). */
 #define BP_MALLA_LOTE       8192
 #define BP_MALLA_LOTE_COMPS 4       /* con más componentes, uno a uno */
@@ -614,7 +615,7 @@ static void bp_malla_lote_pintar(bp_malla_lote *l) {
             if (o->caja[2 + e] > z.caja[2 + e]) z.caja[2 + e] = o->caja[2 + e];
         }
     }
-    if (m->tri + z.tri > BP_MALLA_MAX_TRI || m->finos + z.finos > BP_MALLA_MAX_FINOS || m->vistos + z.pix > bp_malla_max_vistos(m) ||
+    if (m->tri + z.tri > BP_MALLA_MAX_TRI || m->finos + z.finos > BP_MALLA_MAX_FINOS || m->vistos + z.pix > BP_MALLA_MAX_VISTOS ||
         (z.tri + z.finos) * 40u + z.pix < BP_MALLA_LOTE_MIN ||
         !bp_malla_lote_compensa(l, z.caja[1], z.caja[3], z.area)) {
         for (int k = 0; k < l->n && !m->lleno; k++) bp_malla_lote_uno(m, l, k);
