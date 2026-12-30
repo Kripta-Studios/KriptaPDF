@@ -7064,7 +7064,8 @@ static void bp_rect_batch_ventana(bp_rect_batch *rb, const double d[4], int reco
     rb->vt_huella = bp_caja_huella(rb->vt_huella, p, recorrido);
     if (p[0] < -63.0f || p[1] < -63.0f || p[2] > 4030.0f || p[3] > 4030.0f) rb->vt_exactas = true;
     if (rb->vt_exactas) return;
-    for (int i = 0; i < 4; i++) c[i] = floorf(p[i] * BP_RB_SCALE + 0.5f) * BP_RB_INV_SCALE + ((i & 1) ? dy : dx);
+    /* con BP_RB_BIAS, como bp_rect_batch_push: sin él, en un casi empate el float se va al otro dieciseisavo */
+    for (int i = 0; i < 4; i++) c[i] = floorf((p[i] + BP_RB_BIAS) * BP_RB_SCALE + 0.5f) * BP_RB_INV_SCALE - BP_RB_BIAS + ((i & 1) ? dy : dx);
 }
 
 /* Los rectángulos del lote si ninguno es degenerado; 0 si hay alguno, porque entonces el trazo va a K0. */

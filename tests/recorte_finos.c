@@ -145,8 +145,33 @@ static void aparte(void) {
     free(t.b);
 }
 
+/* Muchas cajas con lados casi en medio de dos dieciseisavos de píxel, y alguna fina entre ellas: el lote las guarda redondeadas, y una
+ * ventana tiene que llevarlas al mismo lado que la página. */
+static void casi_empates(void) {
+    static const char *const fin[] = {"W n 0 0 200 200 re f", "W* n 0 0 200 200 re f", "f"};
+    for (size_t k = 0; k < sizeof fin / sizeof *fin; k++) {
+        texto t = {0};
+        for (int i = 0; i < 24 * 24; i++) {
+            const double x = 5 + 7.8288 * (i % 24), y = 5 + 7.8288 * (i / 24), l = 5.8288;
+            if (i % 11 == 7) poner(&t, "%.4f %.4f %.4f %.4f re ", x, y, 0.15 + 0.013 * (i % 13), l);
+            else poner(&t, "%.4f %.4f %.4f %.4f re ", i % 3 ? x : x + l, y, i % 3 ? l : -l, l);
+        }
+        poner(&t, "%s", fin[k]);
+        pdf p = {0};
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << >> >>");
+        pdf_contenido(&p, t.b);
+        pdf_acabar(&p);
+        for (int lado = 240; lado <= 1200; lado += 240) en_partes(&p, lado, 2, fin[k]);
+        en_partes(&p, 963, 3, fin[k]);
+        pdf_liberar(&p);
+        free(t.b);
+    }
+}
+
 int main(void) {
     aparte();
+    casi_empates();
     static const char *const dentro[] = {
         "W n 0 0 400 400 re f", "W n /S sh", "W n /F Do", "W n q 400 0 0 400 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 00> EI Q", "W n 500 w 0 200 m 400 200 l S",
         "/Pattern cs /P scn f", "/Pattern cs /S scn f",
