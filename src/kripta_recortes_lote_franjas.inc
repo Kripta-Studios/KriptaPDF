@@ -1098,6 +1098,10 @@ typedef struct c1_cortan {
 } c1_cortan;
 _Static_assert(C1_MIRA_PUNTOS <= 256, "c1_cortan.orden");
 
+/* La x del corte de la arista v, de las de c1_cortan, a la altura y. Fuera de línea, para que sea la misma cuenta al clasificar y al cortar:
+ * redondeada y todo, solo crece o solo baja con y, por grandes que sean las coordenadas. */
+static __attribute__((noinline)) double c1_corte_x(const double *v, double y) { return v[0] + (v[2] - v[0]) * ((y - v[1]) / (v[3] - v[1])); }
+
 static void c1_cortan_buscar(const bp_c1_lote *l, const c1_tanda *t, const c1_op *o, c1_cortan *A) {
     bp_path p;
     c1_ruta_de(t, o, &p);
@@ -1116,23 +1120,27 @@ static void c1_cortan_buscar(const bp_c1_lote *l, const c1_tanda *t, const c1_op
         for (int i = 0; i < m; i++) {
             const int j = ini + i, k = ini + (i + 1 < m ? i + 1 : 0);
             if ((y[j] <= lo && y[k] <= lo) || (y[j] >= hi && y[k] >= hi)) continue;
-            const double xj = BP_AFIN(o->ctm.a, p.pts[j].x, o->ctm.c, p.pts[j].y, o->ctm.e);
-            const double xk = BP_AFIN(o->ctm.a, p.pts[k].x, o->ctm.c, p.pts[k].y, o->ctm.e);
-            /* el corte cae entre los dos extremos, salvo el redondeo */
-            const double mar = C1_MIRA_MARGEN + fmin(0x1p-50 * (fabs(xj) + fabs(xk)), 1e290);
-            if (fmin(xj, xk) >= A->b + mar) continue;
-            const bool izquierda = fmax(xj, xk) < A->a - mar;
+            double *v = A->v[A->n];
+            v[0] = BP_AFIN(o->ctm.a, p.pts[j].x, o->ctm.c, p.pts[j].y, o->ctm.e);
+            v[1] = y[j];
+            v[2] = BP_AFIN(o->ctm.a, p.pts[k].x, o->ctm.c, p.pts[k].y, o->ctm.e);
+            v[3] = y[k];
+            /* El corte cae entre donde la arista entra en las filas y donde sale: sus extremos pueden estar lejísimos, uno a cada lado, y
+             * ella pasar de largo. Si es horizontal o no cabe en un double, entre los extremos. */
+            double x0 = c1_corte_x(v, fmin(fmax(v[1], lo), hi)), x1 = c1_corte_x(v, fmin(fmax(v[3], lo), hi));
+            if (isnan(x0) || isnan(x1)) {
+                x0 = v[0];
+                x1 = v[2];
+            }
+            if (fmin(x0, x1) >= A->b + C1_MIRA_MARGEN) continue;
+            const bool izquierda = fmax(x0, x1) < A->a - C1_MIRA_MARGEN;
             if (izquierda && fmin(y[j], y[k]) <= lo && fmax(y[j], y[k]) >= hi) {
                 A->vueltas += y[j] <= lo ? 1 : -1;
                 continue;
             }
             A->lejos = A->lejos && izquierda;
             A->orden[A->n] = (uint8_t)A->n;
-            double *v = A->v[A->n++];
-            v[0] = xj;
-            v[1] = y[j];
-            v[2] = xk;
-            v[3] = y[k];
+            A->n++;
         }
     }
 }
@@ -1169,7 +1177,7 @@ static bool c1_mira_cubre(c1_cortan *A, bool eo, double yc) {
         const int i = A->orden[k];
         const double *u = A->v[i], *v = u + 2;
         if ((u[1] <= yc) != (v[1] <= yc)) {
-            const double x = u[0] + (v[0] - u[0]) * ((yc - u[1]) / (v[1] - u[1]));
+            const double x = c1_corte_x(u, yc);
             const int d = u[1] <= yc ? 1 : -1;
             if (x < a - C1_MIRA_MARGEN) {
                 vueltas += d;

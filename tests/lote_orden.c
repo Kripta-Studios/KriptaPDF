@@ -130,6 +130,15 @@ static void iguales(caso *k) {
                 p->y = caja ? (i < 2 ? -5.0 : ALTO + 5.0) : entre(0, 3) ? lo + FILAS * (1.5 * azar() - 0.25) : entre(0, 1) ? -1e3 : 1e4;
             }
         }
+        /* Aristas larguísimas, con un extremo a cada lado, que pasan por cualquier sitio de las filas o cerca de ellas */
+        for (int s = 0, n = 0; s < subs && v % 4 == 2; n += puntos[s++]) {
+            for (int i = 0; i + 1 < puntos[s] && puntos[s] != 4; i += 2) {
+                const double x = entre(0, 1) ? (entre(0, 1) ? a : b) + 0.3 * (azar() - 0.5) : 2000.0 * (azar() - 0.5), y = lo + FILAS * (3.0 * azar() - 1.0);
+                const double dx = 1e9 * (azar() - 0.5), dy = 1e9 * (azar() - 0.5);
+                k->arena.pts[n + i] = (bp_pt){x - dx, y - dy};
+                k->arena.pts[n + i + 1] = (bp_pt){x + dx, y + dy};
+            }
+        }
         preparar(k, puntos, subs, v % 5 == 0, vx0, vx1);
         c1_cortan A;
         A.lo = lo;
@@ -222,6 +231,20 @@ int main(void) {
             COMPROBAR(n == ALTO, "%s, a la izquierda: tapa %d filas", nombre[orden], n);
         }
         COMPROBAR(p <= 6 * PUNTAS * 4, "%s, fuera: %lld pasos", nombre[orden], (long long)p);
+        /* Inclinadas y larguísimas: cada una empieza a un lado y acaba al otro, pero pasa lejos de la página. Tampoco hay que ordenarlas. */
+        static const double largas[3] = {1e6, 1e9, 1e12};
+        for (int i = 0; i < 6; i++) {
+            const double g = largas[i / 2], lado = i & 1 ? -1.0 : 1.0; /* por la derecha y por la izquierda */
+            p = 0;
+            peine(&k, 0.0, -0.5 * g, 0.5 * g, orden, 2, 0.0f, 875.0f);
+            for (bp_pt *q = k.arena.pts + 8; q < k.arena.pts + k.o.npts; q++) { /* las 8 primeras puntas son las dos cajas */
+                const bool arriba = q->y < 0.0;
+                *q = (bp_pt){q->x + lado * (arriba ? 3.0 * g : -g), arriba ? -g : g};
+            }
+            n = tapadas(&k, &p);
+            COMPROBAR(n == ALTO, "%s, larguísimas: tapa %d filas", nombre[orden], n);
+            COMPROBAR(p <= 6 * PUNTAS, "%s, larguísimas: %lld pasos", nombre[orden], (long long)p);
+        }
         /* Una arista entra por arriba en lo que hay que cubrir: ya no se sabe de una vez, pero sí por franjas. */
         p = 0;
         peine(&k, -50.0, 900.0, 950.0, orden, 0, 0.0f, 875.0f);
