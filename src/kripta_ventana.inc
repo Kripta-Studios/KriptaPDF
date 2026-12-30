@@ -161,11 +161,25 @@ static const bp_mat *bp_vt_buscar(const bp_mat *m) {
     return NULL;
 }
 
+/* e + a + c, por ese orden: GCC en x86-64, con -ffast-math, lo cambia según dónde integre la cuenta. */
+static inline double bp_vt_suma3(double e, double a, double c) {
+    double s = e + a;
+    BP_FIJARF(s);
+    return s + c;
+}
+
 /* bp_mat_mul. GCC funde en arm64 cada producto con su suma, y al colocar el origen no siempre los junta en el mismo orden: el último bit
  * cambia de un sitio a otro, y la ventana tiene que llevar el de la página. Aquí va dicho: con cadena, uno detrás de otro sobre el
- * origen de ctm; sin ella, primero entre los dos. */
+ * origen de ctm; sin ella, primero entre los dos. En x86-64, con cadena, el origen y los productos se suman también en ese orden. */
 static inline bp_mat bp_vt_producto(bp_mat m, bp_mat ctm, bool cadena) {
-    if (BP_SUMA4_ORDEN != 3) return bp_mat_mul(m, ctm); /* 3: GCC en arm64 */
+    if (BP_SUMA4_ORDEN != 3) { /* 3: GCC en arm64; 2: GCC en x86-64 */
+        bp_mat s = bp_mat_mul(m, ctm);
+        if (BP_SUMA4_ORDEN == 2 && cadena) {
+            s.e = bp_vt_suma3(ctm.e, m.e * ctm.a, m.f * ctm.c);
+            s.f = bp_vt_suma3(ctm.f, m.e * ctm.b, m.f * ctm.d);
+        }
+        return s;
+    }
     bp_mat r;
     r.a = __builtin_fma(m.a, ctm.a, m.b * ctm.c);
     r.b = __builtin_fma(m.a, ctm.b, m.b * ctm.d);
