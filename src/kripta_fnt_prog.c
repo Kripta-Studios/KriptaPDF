@@ -878,6 +878,8 @@ static bool tt_puntos_simple(const kfp_buf *g, int nc, int npts, uint8_t **pfl, 
     size_t p = 10 + (size_t)nc * 2u;
     p += 2u + r16(g, p);
     if (p > g->n) return false;
+    for (int c = 1; c < nc; c++) /* finales de contorno que no crecen: glifo roto, no se pinta a medias */
+        if (r16(g, 10 + 2u * (size_t)c) <= r16(g, 8 + 2u * (size_t)c)) return false;
     uint8_t *fl = *pfl = (uint8_t *)malloc((size_t)npts);
     int32_t *xy = *pxy = (int32_t *)malloc((size_t)npts * 2u * sizeof(int32_t));
     if (!fl || !xy) {
@@ -891,7 +893,8 @@ static bool tt_puntos_simple(const kfp_buf *g, int nc, int npts, uint8_t **pfl, 
         if (v & 8) {
             if (p >= g->n) return false;
             int rep = g->d[p++];
-            while (rep-- > 0 && i + 1 < npts) fl[++i] = v;
+            if (rep > npts - 1 - i) return false; /* más marcas que puntos: glifo roto */
+            while (rep-- > 0) fl[++i] = v;
         }
     }
     for (int eje = 0; eje < 2; eje++) { /* x: byte (2) e igual o positivo (16); y: 4 y 32 */
