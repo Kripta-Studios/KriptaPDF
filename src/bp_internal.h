@@ -1641,7 +1641,7 @@ static inline uint64_t bp_huella(uint64_t f, const void *p, size_t n) {
  * misma, y la misma matriz, cubren lo mismo de la superficie. */
 static inline uint64_t bp_path_sello(const bp_path *p) {
     const int n = p->pt_len - p->sello_pts;
-    uint64_t f = bp_huella(p->sello ^ (uint64_t)n, p->pts + p->sello_pts, (size_t)n * sizeof(bp_pt));
+    uint64_t f = bp_huella(p->sello ^ (uint64_t)n, n > 0 ? p->pts + p->sello_pts : NULL, (size_t)n * sizeof(bp_pt)); /* sin puntos puede ser NULL */
     for (int k = p->sello_subs > 0 ? p->sello_subs - 1 : 0; k < p->sub_len; k++) { /* desde el que estaba abierto */
         const uint64_t s[1] = {(uint64_t)(k < p->sello_subs ? 0 : p->subs[k].start - p->sello_pts + 1) << 1 | BP_SUB_CLOSED(&p->subs[k])};
         f = bp_huella(f, s, sizeof(s));
