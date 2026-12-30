@@ -7,7 +7,10 @@
 #include "prueba.h"
 
 enum { LADO = 640 }; /* ocho píxeles por punto: el coste es por muestra */
-#define CPU_MAX SEGUN_SANEADOR(2.0, 10.0, 15.0)
+#define CPU_MAX SEGUN_SANEADOR(2.0, 10.0, 40.0) /* sale en 1, y con TSan y un hilo en 15; repitiendo cada camino, cinco veces más */
+/* TSan apunta cada lectura en una memoria que comparten los hilos, y con ocho leyendo los mismos datos eso cuesta varias veces la
+ * página: ahí el tope es el de un hilo, y con más se miran el dibujo y las carreras. Sin él, el tope vale con cualquier número de hilos. */
+#define CPU_CON_HILOS SEGUN_SANEADOR(1, 1, 0)
 
 /* mengua: lo que pierde cada copia por la izquierda y por arriba; las de debajo asoman, y el cuadro está en todas.
  * paso: el de las celdas, de 80 de lado; con 40 se pisan, y hay cuatro cuadros. */
@@ -44,6 +47,7 @@ static void probar(int niveles, int copias, int mengua, int paso) {
         dibujar(d, 0, LADO, LADO, h, px);
         const double cpu = (double)(clock() - t) / CLOCKS_PER_SEC;
         COMPROBAR(memcmp(ref, px, sizeof(px)) == 0, "niveles %d, copias %d, mengua %d, paso %d, hilos %d: cambió el cuadro", niveles, copias, mengua, paso, h);
+        if (h > 1 && !CPU_CON_HILOS) continue;
         COMPROBAR(cpu < CPU_MAX, "niveles %d, copias %d, mengua %d, paso %d, hilos %d: %.2f s de CPU", niveles, copias, mengua, paso, h, cpu);
         if (cpu >= CPU_MAX) break;
     }
