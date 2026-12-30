@@ -25,6 +25,8 @@ static const struct {
     {"el tercero de tres", "q .3 0 0 .3 3 3 cm /G Do Q q .3 0 0 .3 203 3 cm /G Do Q q .9 0 0 .9 15.4 30.3 cm /G Do Q"},
     /* desde la tercera copia que queda fuera no se mira qué tiene: decide lo mismo que las otras (bp_vt_quieto) */
     {"seis iguales, y otro mas grande", "q .3 0 0 .3 3 3 cm /G Do Q q .3 0 0 .3 203 3 cm /G Do Q q .3 0 0 .3 3 103 cm /G Do Q q .3 0 0 .3 203 103 cm /G Do Q q .3 0 0 .3 3 203 cm /G Do Q q .3 0 0 .3 203 203 cm /G Do Q q .9 0 0 .9 15.4 30.3 cm /G Do Q"},
+    /* un grupo knockout mayor que una textura va directo si es opaco: con un patrón puesto, no, y la tercera copia no es como las otras */
+    {"dos knockout grandes con patron, otro sin el y otro mas pequeno", "/Pattern cs /W scn q 1.75 0 0 1.75 285 285 cm /KO Do Q q 1.75 0 0 1.75 288 285 cm /KO Do Q 0 g q 1.75 0 0 1.75 286 288 cm /KO Do Q q .8 0 0 .8 15.4 30.3 cm /KO Do Q"},
     {"copias iguales fuera, y luego imagenes giradas, en su recorte", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n q .2 0 0 .2 5 5 cm /T Do Q q .2 0 0 .2 6 5 cm /T Do Q q .2 0 0 .2 7 5 cm /T Do Q q .2 0 0 .2 8 5 cm /T Do Q q .2 0 0 .2 5 5 cm /I Do Q q .2 0 0 .2 6 5 cm /I Do Q .2 .3 .8 rg -9 -9 400 400 re f Q"},
     {"uno que ya salio dentro de otro", "q 1 0 0 1 -205 -203 cm /D Do Q q .97 0 0 .97 20.2 22.1 cm /G Do Q"},
     {"del tamano de la pagina", "/P Do"},
@@ -136,8 +138,8 @@ static bp_doc *documento(pdf *p, const char *pagina, int memoria) {
     pdf_objeto(p, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [15 0 R] /D << /OFF [15 0 R] >> >> >>");
     pdf_objeto(p, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
     pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /T 6 0 R /G 7 0 R /I 8 0 R"
-                  " /D 9 0 R /J 10 0 R /P 11 0 R /M 12 0 R /L 14 0 R /K 17 0 R /C 18 0 R /Q %d 0 R /X %d 0 R /Y %d 0 R /Z %d 0 R /H %d 0 R /O %d 0 R /E %d 0 R /N %d 0 R /B %d 0 R /F %d 0 R /U3 %d 0 R >> /ExtGState << /A << /ca .5 >> /S << /SMask << /Type /Mask /S /Luminosity /G 13 0 R >> >>"
-                  " /V << /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >> /R << /SMask << /Type /Mask /S /Alpha /G %d 0 R >> >> >> /Pattern << /W %d 0 R /U %d 0 R >> >> >>", 19 + CADENA, 20 + CADENA, 21 + CADENA, 22 + CADENA, 25 + CADENA, 26 + CADENA, 27 + CADENA, 28 + CADENA, 30 + CADENA, 31 + CADENA, 33 + CADENA, 18 + CADENA, 23 + CADENA, 24 + CADENA);
+                  " /D 9 0 R /J 10 0 R /P 11 0 R /M 12 0 R /L 14 0 R /K 17 0 R /C 18 0 R /Q %d 0 R /X %d 0 R /Y %d 0 R /Z %d 0 R /H %d 0 R /O %d 0 R /E %d 0 R /N %d 0 R /B %d 0 R /F %d 0 R /U3 %d 0 R /KO %d 0 R >> /ExtGState << /A << /ca .5 >> /S << /SMask << /Type /Mask /S /Luminosity /G 13 0 R >> >>"
+                  " /V << /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >> /R << /SMask << /Type /Mask /S /Alpha /G %d 0 R >> >> >> /Pattern << /W %d 0 R /U %d 0 R >> >> >>", 19 + CADENA, 20 + CADENA, 21 + CADENA, 22 + CADENA, 25 + CADENA, 26 + CADENA, 27 + CADENA, 28 + CADENA, 30 + CADENA, 31 + CADENA, 33 + CADENA, 36 + CADENA, 18 + CADENA, 23 + CADENA, 24 + CADENA);
     pdf_contenido(p, pagina);
     pdf_objeto(p, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
     flujo(p, texto_f, sizeof texto_f - 1, FORMA("0 0 120 120", "", ""));
@@ -183,6 +185,7 @@ static bp_doc *documento(pdf *p, const char *pagina, int memoria) {
     flujo(p, ".2 .6 .9 rg 5.2 6.3 m 290 30 l 150 285 l f", 42, FORMA("0 0 300 300", "/Group << /S /Transparency >>", FUNDE));
     static const char curva[] = ".9 .3 .2 rg 150 10 m 290 10 290 290 150 290 c 10 290 10 10 150 10 c f 0 g 10 w 0 0 m 300 300 l S";
     flujo(p, curva, sizeof curva - 1, FORMA("0 0 300 300", "", FUNDE));
+    flujo(p, quita, sizeof quita - 1, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /K true >> /Resources << >>");
     pdf_acabar(p);
     bp_doc *d = pdf_abrir(p);
     if (memoria) d->mem_budget_bytes = (size_t)memoria << 20;

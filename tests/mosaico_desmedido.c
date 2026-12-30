@@ -27,6 +27,10 @@ int main(void) {
         /* 1,1 x 12,5 no cabe exacto en un double: el resto está calculado con 128 bits */
         {MOSAICO "/BBox [0 0 12.5 10] /XStep 12.5 /YStep 10 /Matrix [1.1 0 0 1.1 412500000000003 0]", CELDA}, /* 13 */
         {MOSAICO "/BBox [0 0 12.5 10] /XStep 12.5 /YStep 10 /Matrix [1.1 0 0 1.1 2.9666933092612453 0]", CELDA}, /* 14 */
+        /* Celdas de una millonésima de punto de ancho, con figuras que las cruzan: de cada una solo se ve su media */
+        {MOSAICO "/BBox [0 0 0.000001 1000] /XStep 0.000001 /YStep 1000", "0 .4 0 rg 0 0 m 1 0 l 1 500 l 0 500 l f"}, /* 15 */
+        {MOSAICO "/BBox [0 0 0.000001 1000] /XStep 0.000001 /YStep 1000",
+         "0 .4 0 rg 0 0 m 1 0 l 1 500 l 0 500 l f 0 0 .8 rg 0 500 m 1 500 l 1 750 l 0 750 l f"},                      /* 16 */
     };
     static const par pares[] = {
         {"/BBox larguísima", "/Pattern cs /P4 scn 0 0 100 100 re f", "/Pattern cs /P3 scn 0 0 100 100 re f", 300, 1},
@@ -38,8 +42,10 @@ int main(void) {
         {"red lejísimos", "/Pattern cs /P11 scn 0 0 60 60 re f", "0 1 0 rg 0 0 60 60 re f", 300, 1},
         {"red girada lejísimos", "/Pattern cs /P12 scn 0 0 60 60 re f", "0 1 0 rg 0 0 60 60 re f", 300, 1},
         {"ancla a 30 billones de celdas", "/Pattern cs /P13 scn 0 0 100 100 re f", "/Pattern cs /P14 scn 0 0 100 100 re f", 300, 1},
+        {"solo la media", "0 g 0 0 9 9 re f /Pattern cs /P15 scn 15 7 80 80 re f", "0 g 0 0 9 9 re f .5 .7 .5 rg 15 7 80 80 re f", 300, 1},
+        {"solo la media, de dos colores", "/Pattern cs /P16 scn 5 7 80 80 re f", ".25 .45 .45 rg 5 7 80 80 re f", 300, 1},
     };
-    const char *recursos = "/Pattern << /P3 3 0 R /P4 4 0 R /P5 5 0 R /P6 6 0 R /P7 7 0 R /P8 8 0 R /P9 9 0 R /P10 10 0 R /P11 11 0 R /P12 12 0 R /P13 13 0 R /P14 14 0 R >>";
+    const char *recursos = "/Pattern << /P3 3 0 R /P4 4 0 R /P5 5 0 R /P6 6 0 R /P7 7 0 R /P8 8 0 R /P9 9 0 R /P10 10 0 R /P11 11 0 R /P12 12 0 R /P13 13 0 R /P14 14 0 R /P15 15 0 R /P16 16 0 R >>";
     for (int i = 0; i < (int)(sizeof(pares) / sizeof(pares[0])); i++) {
         const clock_t t0 = clock();
         pares_correr("mosaico_desmedido", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), &pares[i], 1);

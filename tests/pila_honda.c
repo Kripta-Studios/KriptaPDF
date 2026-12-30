@@ -36,6 +36,7 @@ int main(void) {
         {"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", DIBUJO},
         {"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", HONDO("q ") DIBUJO HONDO("Q ") DESPUES},
         {"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "q " DIBUJO "Q " DESPUES},
+        {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 5 5] /XStep 5 /YStep 5 /Resources << >>", "1 0 0 rg 0 0 3 3 re f"},
     };
     char *largo[2] = {pares_largo("0 0 0 0 re f 0 0 m n ", ANTES "q " DIBUJO "Q " DESPUES),
                       pares_largo("0 0 0 0 re f 0 0 m n ", ANTES HONDO("q ") DIBUJO HONDO("Q ") DESPUES)};
@@ -72,6 +73,20 @@ int main(void) {
                      hondo("0 .5 0 rg @ " TODO "@ " ROMBO "0 0 60 60 re f # 50 50 50 50 re f # " FIN)};
     /* Más estados distintos de los que se guardan: los Q de los que sobran no los devuelven, pero cada uno cierra su q. */
     char *distintos = hondo("0 .5 0 rg ~ ~ 1 0 0 rg # # 5 60 30 30 re f");
+    /* Entre dos q seguidos no cambia nada; con una sola orden en medio, sea la que sea, el segundo guarda otro estado. */
+#define MARCA "20 30 40 25 re f 10 70 m 60 80 l S "
+    static const char *const ORDENES[] = {"0 .5 0 rg ", ".7 g ", "0 0 1 RG ", "9 w ", "1 J 12 w ", "[7 5] 0 d ", "1 0 0 1 15 9 cm ", "/T gs ",
+                                          "/Pattern cs /M scn ", "30 0 60 90 re W n ", ROMBO, "q 3 w Q 0 1 1 0 k "};
+    enum { N_ORDENES = sizeof(ORDENES) / sizeof(ORDENES[0]) };
+    texto sueltos[2] = {{0}, {0}};
+    for (int k = 0; k < 2; k++) {
+        poner(&sueltos[k], "0 0 0 rg 4 w ");
+        if (k) veces(&sueltos[k], "q ", 1100);
+        for (int i = 0; i < N_ORDENES; i++) {
+            poner(&sueltos[k], "q .3 0 0 .3 %d %d cm q q %sq 1 g 5 w 0 0 9 9 re f Q " MARCA "Q 0 -30 100 20 re f Q Q ", i % 4 * 25, i / 4 * 33, ORDENES[i]);
+        }
+        if (k) veces(&sueltos[k], "Q ", 1100);
+    }
     char *muchos = pares_largo("q q q q q q q q q q ", DIBUJO);
     const par pares[] = {
         {"en la página", ANTES "q " DIBUJO "Q " DESPUES, ANTES HONDO("q ") DIBUJO HONDO("Q ") DESPUES, 200, 0},
@@ -84,9 +99,10 @@ int main(void) {
         {"recorte propio", recortes[0], recortes[1], 200, 1},
         {"recorte que no corta", nada[0], nada[1], 200, 0},
         {"todos distintos", "0 .5 0 rg 5 60 30 30 re f", distintos, 200, 0},
+        {"una orden entre dos q", sueltos[0].b, sueltos[1].b, 300, 0},
         {"dos millones", "0 .5 0 rg 5 60 30 30 re f", muchos, 40, 255},
     };
-    pares_correr("pila_honda", "/XObject << /D 3 0 R /H 4 0 R /U 5 0 R >>", objetos, 3, pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    pares_correr("pila_honda", "/XObject << /D 3 0 R /H 4 0 R /U 5 0 R >> /ExtGState << /T << /ca .4 /CA .6 /LW 8 >> >> /Pattern << /M 6 0 R >>", objetos, 4, pares, (int)(sizeof(pares) / sizeof(pares[0])));
     /* Una capa oculta que se cierra con q abiertos dentro, en el límite de la pila: el EMC también los cierra, y los Q que
      * les tocaban devuelven niveles de fuera, donde todo se ve. */
     pares_catalogo = "/OCProperties << /OCGs [3 0 R] /D << /OFF [3 0 R] >> >>";
@@ -108,6 +124,7 @@ int main(void) {
     free(largo[0]);
     free(largo[1]);
     free(muchos);
+    for (int k = 0; k < 2; k++) free(sueltos[k].b);
     for (int k = 0; k < 4; k++) free(miles[k]);
     for (int k = 0; k < 2; k++) free(recortes[k]), free(nada[k]);
     free(distintos);
