@@ -2454,7 +2454,9 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     const bool en_lista = BP_FJ_LISTA(depth), con_bordes = quiza && (en_lista || !graba);
     const bp_form_cuenta cuenta = bp_form_cuenta_abrir();
     bp_form_falta falta;
-    uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
+    /* Si no se va a guardar, tampoco se busca (como la máscara alineada de bp_render_smask_lum_g): la guardada está cuantizada a u8 y esta
+     * no, y que siga en la caché depende de lo dibujado antes y del número de hilos. */
+    uint8_t *cached_u8 = bp_form_cache_lookup(doc, allow_cache ? num_cache : 0, recursos, cw, ch, muestras, region, clave, n_clave,
                                               !quiza ? 0 : en_textura ? 2 : 1, &falta);
     if (graba && quiza && (!en_lista || smask_lum) && !cached_u8) { /* FRANJAS: con sus bordes, si los tiene, K0 */
         BP_FJ_DESCARTAR();

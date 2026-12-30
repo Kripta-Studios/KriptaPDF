@@ -4,7 +4,7 @@
  * primera vacíe su lienzo, y el fondo que no llega al borde derecho mezcla su última columna con las mismas cuentas. Un formulario
  * puesto varias veces en su sitio lleva los bordes de sus recortes aunque se apunte en el lienzo. Una página que agota el presupuesto
  * de sus grupos sale igual otra vez, con lo que ya se guardó. Unas rectas que se tocan sobre el papel se componen con las mismas
- * cuentas. Sale con 0 si todo sale igual. */
+ * cuentas, y el grupo de una máscara suave no toma de la caché la textura de otra página. Sale con 0 si todo sale igual. */
 #include "prueba.h"
 #include <math.h>
 
@@ -91,6 +91,42 @@ static void comprobar_tramas(void) {
     }
 }
 
+/* La segunda página pone como formulario el grupo G que la primera usa de máscara, en el mismo sitio. La primera sale igual recién
+ * abierto el documento que después de la segunda. */
+static void comprobar_mascara(void) {
+#define GRUPO "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /I true /CS /DeviceRGB >> "
+    static uint8_t antes[BYTES], despues[BYTES];
+    static const char pagina[] = "q .5 .2 -.2 .5 150 20 cm /X Do Q q .45 .2 -.2 .45 150 20 cm /X Do Q";
+    static const char con_mascara[] = "q .766 .643 -.643 .766 420 -120 cm /S gs 0 0 1000 1000 re f 0 0 1000 1000 re f Q";
+    static const char como_formulario[] = "q .766 .643 -.643 .766 420 -120 cm /G Do Q";
+    char franjas[8192];
+    int n = 0;
+    for (int i = 0; i < 100; i++) n += snprintf(franjas + n, sizeof(franjas) - (size_t)n, "%.5f g 0 %d 1000 10 re f ", 0.1 + 0.00713 * i, 10 * i);
+    pdf p = {0};
+    pdf_arbol(&p, 2, 3, 1);
+    for (int i = 0; i < 2; i++)
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 5 0 R /Resources << /XObject << /X %d 0 R >> >> >>", W, H, 6 + i);
+    pdf_contenido(&p, pagina);
+    pdf_flujo(&p, con_mascara, strlen(con_mascara), GRUPO "/Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 8 0 R >> >> >> >>");
+    pdf_flujo(&p, como_formulario, strlen(como_formulario), GRUPO "/Resources << /XObject << /G 8 0 R >> >>");
+    pdf_flujo(&p, franjas, (size_t)n, GRUPO);
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 4; hilos *= 2) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, W, H, hilos, antes);
+        bp_close(d);
+        d = pdf_abrir(&p);
+        dibujar(d, 1, W, H, hilos, despues);
+        dibujar(d, 0, W, H, hilos, despues);
+        bp_close(d);
+        int distintos = 0;
+        for (int i = 0; i < BYTES; i++) distintos += antes[i] != despues[i];
+        COMPROBAR(distintos == 0, "máscara cuyo grupo ya se ha dibujado como formulario, con %d hilos: %d bytes distintos", hilos, distintos);
+    }
+    pdf_liberar(&p);
+#undef GRUPO
+}
+
 int main(void) {
     static const char rayas[] = "3.3 w 82.321 535 m 282.321 535 l S 82.321 538 m 282.321 538 l S";
     static const char tres[] = "1 0 0 rg 0 0 50 50 re f 0 0 1 RG 3.3 w 100 435.3 m 100 535 l S 103 435.3 m 103 535 l S 106 435.3 m 106 535 l S";
@@ -110,5 +146,6 @@ int main(void) {
     comprobar_caja("copias de un formulario sin recortes", copias, ".8 .1 .5 rg 97.8 396.5 m 327.5 374 l 80.8 186.9 l f", "0 0 696 564");
     comprobar_presupuesto();
     comprobar_tramas();
+    comprobar_mascara();
     return resultado("hilos_iguales");
 }
