@@ -963,8 +963,9 @@ bp_val *bp_dict_buscar(const bp_val *d, const char *key);
 static inline bp_val *bp_dict_get(const bp_val *d, const char *key) {
     if (!d || d->type != BP_VAL_DICT) return NULL;
     if (d->u.dict.orden) return bp_dict_buscar(d, key);
-    for (int i = 0; i < d->u.dict.len; i++) {
-        if (strcmp(d->u.dict.kvs[i].key, key) == 0) return d->u.dict.kvs[i].val;
+    for (int i = 0; i < d->u.dict.len; i++) { /* la primera letra ya descarta casi todas */
+        const char *const k = d->u.dict.kvs[i].key;
+        if (k[0] == key[0] && strcmp(k, key) == 0) return d->u.dict.kvs[i].val;
     }
     return NULL;
 }
@@ -995,7 +996,7 @@ static inline int64_t bp_val_int(const bp_val *v, int64_t def) {
 }
 
 static inline bool bp_val_is_name(const bp_val *v, const char *name) {
-    return v && v->type == BP_VAL_NAME && strcmp(v->u.str.s, name) == 0;
+    return v && v->type == BP_VAL_NAME && v->u.str.s[0] == name[0] && strcmp(v->u.str.s, name) == 0;
 }
 
 /* Nombre de recurso leído a mano del contenido (s[0..n), sin la barra), con cada #xx deshecho como lo hace el

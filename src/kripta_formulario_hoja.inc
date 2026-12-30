@@ -288,19 +288,19 @@ static bool bp_form_sin_casar(bp_mat m) {
 static bool bp_form_hoja_directa(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_gstate *gs, const bp_surface *surf) {
     const bp_mat ctm = gs->ctm;
     if (surf->muestras > 0.0f || gs->dash_len > 0) return false; /* con guiones, cada recta son miles de trazos */
+    if (stm->u.stream.obj_num <= 0 || bp_form_hojas_copias >= BP_FORM_HOJAS_COPIAS) return false;
     double b[4] = {0.0, 0.0, 1000.0, 1000.0};
     bp_mat m = bp_mat_identity();
-    bp_val *caja = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "BBox");
     bp_val *matriz = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "Matrix");
-    if (caja) bp_read_rect(doc, arena, caja, b);
     if (matriz) bp_read_matrix(doc, arena, matriz, &m);
     m = bp_mat_mul(m, ctm);
     if (!bp_form_sin_casar(m)) return false;
+    bp_val *caja = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "BBox");
+    if (caja) bp_read_rect(doc, arena, caja, b);
     const double w = hypot(m.a, m.b) * fabs(b[2] - b[0]), h = hypot(m.c, m.d) * fabs(b[3] - b[1]);
     const double pagina = (bp_c1_pagina[2] - bp_c1_pagina[0]) * (bp_c1_pagina[3] - bp_c1_pagina[1]); /* entera, también por ventanas */
     const int num = stm->u.stream.obj_num;
-    if (num <= 0 || !(pagina > 0.0) || !(w * h * BP_FORM_HOJA_PARTE >= 0.9999 * pagina)) return false;
-    if (bp_form_hojas_copias >= BP_FORM_HOJAS_COPIAS) return false;
+    if (!(pagina > 0.0) || !(w * h * BP_FORM_HOJA_PARTE >= 0.9999 * pagina)) return false;
     bp_form_hojas_copias++;
     uint64_t *tabla = (uint64_t *)bp_grupo_tabla(doc, &doc->form_hojas, &doc->form_hojas_n, sizeof(uint64_t));
     if (!tabla || num >= doc->form_hojas_n) return false;

@@ -1444,19 +1444,19 @@ static bool bp_caja_dentro(const int a[4], const int b[4]) {
  * en el dispositivo, donde compone (con 1 píxel de margen; bp_form_lum_caja lee la máscara con 3), con un margen de
  * 3 píxeles más 1 por cada 1000 del lado mayor, que cubre su ruta de identidad (compone toda la superficie cuando la
  * /BBox la cubre con escala 1 ± 1e-4 y desplazamiento < 0,01). Vacía si no pinta nada; toda la superficie si las
- * esquinas no son finitas. */
-static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, bp_mat ctm, int w, int h,
+ * esquinas no son finitas. Devuelve si llega a la superficie, como bp_form_bbox_screen_bounds. */
+static bool bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, bp_mat ctm, int w, int h,
                                int caja[4]) {
     double sx0, sy0, sx1, sy1;
     caja[0] = caja[1] = caja[2] = caja[3] = 0;
     if (!form_stm || form_stm->type != BP_VAL_STREAM ||
         !bp_form_bbox_screen_bounds(doc, arena, form_stm->u.stream.dict, ctm, w, h, &sx0, &sy0, &sx1, &sy1)) {
-        return;
+        return false;
     }
     if (!isfinite(sx0) || !isfinite(sy0) || !isfinite(sx1) || !isfinite(sy1)) {
         caja[2] = w;
         caja[3] = h;
-        return;
+        return true;
     }
     int m = 3 + (w > h ? w : h) / 1000;
     caja[0] = (int)floor(bp_clampd(sx0, -4.0, w + 4.0)) - m;
@@ -1468,6 +1468,7 @@ static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_
     if (caja[2] > w) caja[2] = w;
     if (caja[3] > h) caja[3] = h;
     if (caja[0] >= caja[2] || caja[1] >= caja[3]) caja[0] = caja[1] = caja[2] = caja[3] = 0;
+    return true;
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
@@ -6544,10 +6545,10 @@ static inline __attribute__((always_inline)) void bp_cerrar_trayecto(bp_gstate *
     bp_path_reset(path);
 }
 
-/* El Do del formulario xobj con el estado gs, por su textura o su superficie. */
+/* El Do del formulario xobj con el estado gs, por su textura o su superficie. llega: si su caja llega a surf (bp_caja_formulario). */
 static void bp_do_formulario(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *xobj, const bp_val *resources, const bp_gstate *gs,
-                             bp_mat base_ctm, bool hoja, bp_surface *surf, int num_threads, int depth) {
-    if (bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf)) return;
+                             bp_mat base_ctm, bool hoja, bool llega, bp_surface *surf, int num_threads, int depth) {
+    if (!llega && bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf)) return;
     bp_rs_ante_rectos(gs, false); /* un recorte girado también lleva su cobertura */
     float *propia = NULL;
     const float *lum = NULL;
@@ -6923,55 +6924,56 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
             }
             if (xobj && xobj->type == BP_VAL_STREAM) {
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
+                const bool forma = bp_val_is_name(sub, "Form"), imagen = !forma && bp_val_is_name(sub, "Image");
                 bp_mascara_imagen guardada = BP_IM_SIN_MASCARA;
-                if (bp_val_is_name(sub, "Form")) bp_mom_ver(doc, xobj, resources, gs, surf, num_threads, depth);
-                if (!bp_val_is_name(sub, "Image")) {
+                if (forma) bp_mom_ver(doc, xobj, resources, gs, surf, num_threads, depth);
+                if (!imagen) {
                     bp_tiras_olvidar(&fc->tiras);
                     bp_ld_soltar_grande(doc, arena, xobj, gs, surf, depth);
                 }
-                if (surf->muestras > 1.0f && bp_val_is_name(sub, "Form")) bp_ld_sin_aplazar(gs, surf, depth); /* puede llevar un sombreado */
-                if (bp_val_is_name(sub, "Image") && !bp_ko_solo_forma() &&
+                if (surf->muestras > 1.0f && forma) bp_ld_sin_aplazar(gs, surf, depth); /* puede llevar un sombreado */
+                if (imagen && !bp_ko_solo_forma() &&
                     bp_ld_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc, &guardada)) return guardada;
-                const bool hoja = bp_val_is_name(sub, "Form") && bp_form_hoja_directa(doc, arena, xobj, gs, surf);
+                const bool hoja = forma && bp_form_hoja_directa(doc, arena, xobj, gs, surf);
                 bp_ld_mano mano;
                 int zona[4] = {0, 0, 0, 0};
-                if (bp_val_is_name(sub, "Form")) bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, zona);
+                const bool llega = forma && bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, zona);
                 /* un formulario no se guarda con un recorte aplazado */
-                if (gs->aplazado && bp_val_is_name(sub, "Form") && bp_ld_mano_empezar(&mano, gs, surf, depth, zona)) {
+                if (gs->aplazado && forma && bp_ld_mano_empezar(&mano, gs, surf, depth, zona)) {
                     if (hoja || !bp_form_en_sitio(doc, arena, xobj, resources, gs, base_ctm, surf, num_threads, depth))
-                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, surf, num_threads, depth);
+                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, llega, surf, num_threads, depth);
                     bp_ld_mano_acabar(&mano);
                     break;
                 }
                 bp_ld_sin_aplazar(gs, surf, depth);
-                if (!hoja && bp_val_is_name(sub, "Form") &&
+                if (!hoja && forma &&
                     bp_form_en_sitio(doc, arena, xobj, resources, gs, base_ctm, surf, num_threads, depth)) {
                     break;
                 }
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
                 /* LD1: con el lienzo pendiente, un formulario va a la lista de dibujo si se puede (o K0 no
                  * pinta nada); si no, y con una imagen, antes se vacía el lienzo. */
-                if (bp_val_is_name(sub, "Form")) bp_ld_reabrir_formulario(gs, surf, depth, zona);
+                if (forma) bp_ld_reabrir_formulario(gs, surf, depth, zona);
                 bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
                 if (ld) {
-                    if (bp_val_is_name(sub, "Form") &&
-                        (bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf) ||
+                    if (forma &&
+                        ((!llega && bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf)) ||
                          bp_ld_meter_formulario(ld, doc, arena, fc, xobj, resources, base_ctm, gs, hoja, num_threads, depth))) {
                         break;
                     }
-                    if (bp_val_is_name(sub, "Form") && bp_ld_mano_empezar(&mano, gs, surf, depth, zona)) {
-                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, surf, num_threads, depth);
+                    if (forma && bp_ld_mano_empezar(&mano, gs, surf, depth, zona)) {
+                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, llega, surf, num_threads, depth);
                         bp_ld_mano_acabar(&mano);
                         break;
                     }
                     bp_bg1_vaciar(ld, false);
                 }
-                if (bp_val_is_name(sub, "Image") && bp_fj_sin_pixeles(surf, false)) break;
+                if (imagen && bp_fj_sin_pixeles(surf, false)) break;
 #endif
-                if (bp_val_is_name(sub, "Image")) {
+                if (imagen) {
                     return bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc);
-                } else if (bp_val_is_name(sub, "Form")) {
-                    bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, surf, num_threads, depth);
+                } else if (forma) {
+                    bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, llega, surf, num_threads, depth);
                 }
             }
         }
