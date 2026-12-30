@@ -48,7 +48,8 @@ kept. Third-party names and code belong to their authors.
      src/bp_ps.c, src/bp_render.c y src/bp_stream.c: comprobaciones de límites del JIT, del espacio de color
      indexado y de las filas PNG solapadas.
    - src/kripta_fuente_type3.inc (fuentes Type3): tablas de codificación bp_t3_name_pool y bp_t3_enc_* (según kret, de las
-     tablas _fontdata_enc_* de ReportLab), bp_t3_build_encoding, bp_t3_find_charproc, bp_t3_font_usable y
+     tablas _fontdata_enc_* de ReportLab; Copyright (c) 2000-2026, ReportLab Inc., BSD de 3 cláusulas,
+     texto en LICENSES/reportlab-BSD.txt), bp_t3_build_encoding, bp_t3_find_charproc, bp_t3_font_usable y
      bp_show_type3 (aquí bp_t3_show), de src/bp_render.c. Cambios: el estado del CharProc entra al intérprete
      por una semilla de hilo, d0/d1 por el operador frío, presupuesto de glifos y bytes y nivel de anidamiento
      por hilo.
@@ -124,7 +125,8 @@ kept. Third-party names and code belong to their authors.
      otro lector de PDF. Los glifos son contornos que pinta el rasterizador de cobertura del motor.
    - src/kripta_fnt_datos.h: tablas de datos generadas (StandardEncoding, WinAnsiEncoding, MacRomanEncoding,
      cadenas estándar de CFF y Adobe Glyph List), volcadas de las tablas de fontTools
-     (https://github.com/fonttools/fonttools, licencia MIT, (c) Just van Rossum y colaboradores). La Adobe
+     (https://github.com/fonttools/fonttools, licencia MIT, (c) 2017 Just van Rossum y colaboradores,
+     texto en LICENSES/fonttools-MIT.txt). La Adobe
      Glyph List es (c) 2002-2019 Adobe, licencia BSD de 3 cláusulas; su aviso completo va en la cabecera
      del fichero. La codificación Expert y los charsets Expert y ExpertSubset de CFF están sacados del texto de
      la nota técnica 5176 de Adobe (apéndices B y C).
@@ -314,3 +316,8 @@ kept. Third-party names and code belong to their authors.
    - src/bp_pdf.c (bp_estreno_*): adaptación en C de paper y warm de crates/render/src/lib.rs.
      Se pide en otro hilo que el sistema prepare la memoria de salida mientras se interpreta la página.
      El intervalo aquí va de 8 a 256 MiB, con alineación de 16 KiB.
+
+12. Orden de las cuentas en los sombreados de función
+   - PDF Arena, referencia del oráculo (MIT, texto en LICENSES/pdf-arena-MIT.txt). Copyright (c) 2026 devruso and contributors. El cálculo
+     en C sigue el orden de las operaciones de la referencia, tomado de ella.
+     https://github.com/devruso-php-caca/pdf-arena/blob/e84fe796/medir/referencia.py
