@@ -31,7 +31,7 @@
 
 #define BP_MALLA_MAX_TRI   (1u << 24) /* 2^13 parches de los que más se parten */
 #define BP_MALLA_MAX_FINOS (1u << 24) /* triángulos que se añaden a los parches con un borde que se dobla mucho para lo que miden */
-#define BP_MALLA_FINO_PIX  32u        /* y lo que sube cada uno BP_MALLA_MAX_VISTOS */
+#define BP_MALLA_FINO_PIX  16u        /* y lo que sube cada uno BP_MALLA_MAX_VISTOS */
 #define BP_MALLA_MAX_VISTOS (1ull << 27) /* centros de píxel dentro de cada triángulo, y uno por fila que no tenga: nunca más que los de su caja */
 #define BP_MALLA_MAX_PIX   (1ull << 28) /* píxeles de las cajas holgadas. En el tipo 5, si no cabe, la pinta otro */
 #define BP_MALLA_MAX_COMPS BP_CS_MAX_COMPS
