@@ -3,8 +3,10 @@
  * (kripta_lienzo.inc); con uno, se pinta según llega. Las rayas que se tocan dentro de un formulario se juntan igual aunque la
  * primera vacíe su lienzo, y el fondo que no llega al borde derecho mezcla su última columna con las mismas cuentas. Un formulario
  * puesto varias veces en su sitio lleva los bordes de sus recortes aunque se apunte en el lienzo. Una página que agota el presupuesto
- * de sus grupos sale igual otra vez, con lo que ya se guardó. Sale con 0 si todo sale igual. */
+ * de sus grupos sale igual otra vez, con lo que ya se guardó. Unas rectas que se tocan sobre el papel se componen con las mismas
+ * cuentas. Sale con 0 si todo sale igual. */
 #include "prueba.h"
+#include <math.h>
 
 enum { W = 696, H = 564, BYTES = W * H * 4 };
 
@@ -74,6 +76,21 @@ static void comprobar_presupuesto(void) {
     pdf_liberar(&p);
 }
 
+/* Rectas que se tocan, de lado a lado de la página y con guiones más finos que un píxel: su tono, sobre el papel opaco. */
+static void comprobar_tramas(void) {
+    static const struct { const char *tinta; int guion, sube; } caso[] = { /* de 400 al azar, los que redondeaban de otra forma */
+        {"0.489 0.289 0.067", 39, 922}, {"0.927 0.792 0.454", 31, 862}, {"0.620 0.028 0.750", 29, 628}};
+    for (int k = 0; k < 3; k++) {
+        char t[4096], que[64];
+        const double sube = caso[k].sube, paso = 8.4 * sqrt(1.0 + sube * sube / (2500.0 * 2500.0));
+        int n = snprintf(t, sizeof(t), "%s RG 8.4 w [.0000%d .0000%d] 0 d ", caso[k].tinta, caso[k].guion, 100 - caso[k].guion);
+        for (int i = 0; i < 70; i++)
+            n += snprintf(t + n, sizeof(t) - (size_t)n, "-900 %.2f m 1600 %.2f l S ", -0.5 * sube + paso * i, 0.5 * sube + paso * i);
+        snprintf(que, sizeof(que), "rectas que se tocan, de tinta %s", caso[k].tinta);
+        comprobar(que, t, "");
+    }
+}
+
 int main(void) {
     static const char rayas[] = "3.3 w 82.321 535 m 282.321 535 l S 82.321 538 m 282.321 538 l S";
     static const char tres[] = "1 0 0 rg 0 0 50 50 re f 0 0 1 RG 3.3 w 100 435.3 m 100 535 l S 103 435.3 m 103 535 l S 106 435.3 m 106 535 l S";
@@ -92,5 +109,6 @@ int main(void) {
     comprobar_caja("copias de un formulario con un recorte oblicuo", copias, "97.8 396.5 m 327.5 374 l 80.8 186.9 l W n .8 .1 .5 rg 0 0 696 563.4 re f*", "0 0 696 564");
     comprobar_caja("copias de un formulario sin recortes", copias, ".8 .1 .5 rg 97.8 396.5 m 327.5 374 l 80.8 186.9 l f", "0 0 696 564");
     comprobar_presupuesto();
+    comprobar_tramas();
     return resultado("hilos_iguales");
 }

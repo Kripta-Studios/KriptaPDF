@@ -633,9 +633,11 @@ static void trama_pintar_perfil(const struct bp_trama_datos *d, bp_surface *s, i
             }
             float *dst = s->rgba + ((size_t)y * (size_t)s->w + (size_t)x) * 4u;
             if (opaca) {
-                const float tinta[4] = {r, g, b, 1.0f}; /* el alfa del fondo es 1: se queda igual */
+                /* Las cuentas de composite_recto_px con el alfa del fondo a 1, que se queda igual: con un hilo la página va por ella. */
+                const float tinta[4] = {r, g, b, 1.0f};
                 for (int k = 0; k < n; k++) {
-                    for (int c = 0; c < 4; c++) dst[4 * k + c] = BP_SUMAF(dst[4 * k + c], alfa[k], tinta[c] - dst[4 * k + c]);
+                    const float sa = alfa[k] <= 1e-7f ? 0.0f : (alfa[k] >= 0.9999f ? 1.0f : alfa[k]), inv_sa = 1.0f - sa;
+                    for (int c = 0; c < 4; c++) dst[4 * k + c] = BP_MEZCLAF(dst[4 * k + c], inv_sa, tinta[c], sa);
                 }
             } else {
                 for (int k = 0; k < n; k++) composite_straight_px(dst + 4 * k, r, g, b, alfa[k], BP_BM_NORMAL);
