@@ -619,12 +619,22 @@ static bool bp_patron_en_un_periodo(double o, int P, int x0, int x1, int *a, int
     return true;
 }
 
+/* Lo mismo con una superficie de lado píxeles desde x0: si cae en uno solo, el trozo que ve de él, *w píxeles desde *z. */
+static bool bp_patron_visto(double o, int P, int x0, int lado, int *z, int *w) {
+    int a, b;
+    if (lado <= 0 || !bp_patron_en_un_periodo(o, P, x0, x0 + lado, &a, &b)) return false;
+    *z = x0;
+    *w = lado;
+    return true;
+}
+
 /* Rejilla de píxeles enteros en los ejes: pinta un periodo (o, en un eje cuyo periodo no cabe en la zona de q, la zona), que se
  * repite. En una ventana, con pag, si cabe se mira en la zona que tendría el relleno en la página, y el periodo se pinta aunque sea mayor que
- * la ventana, hasta BP_PATRON_PERIODO píxeles. false si la rejilla no es así o no se puede. */
+ * la ventana, hasta BP_PATRON_PERIODO píxeles; en un eje en el que toda la superficie, de sw x sh, cae en el mismo, solo lo que se ve de él: es
+ * igual para todos sus rellenos, que lo aprovechan. false si la rejilla no es así o no se puede. */
 #define BP_PATRON_PERIODO 262144.0
 static bool bp_patron_periodo(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, float muestras, bp_patron_filas *q,
-                              const bp_pat_pagina *pag, const int esq[2], int num_threads, int depth) {
+                              const bp_pat_pagina *pag, const int esq[2], int sw, int sh, int num_threads, int depth) {
     const bool recta = m.b == 0.0 && m.c == 0.0, girada = m.a == 0.0 && m.d == 0.0;
     if (!recta && !girada) return false;
     const int dw = q->x1 - q->x0, dh = q->y1 - q->y0;
@@ -641,25 +651,27 @@ static bool bp_patron_periodo(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     if (fabs(b[0] - ox) > 1e-3 || fabs(b[1] - oy) > 1e-3) return false;
 
     bool rep_x = P < dw, rep_y = Q < dh;
+    int zx = q->x0, zy = q->y0, zw = dw, zh = dh, vx = 0, vy = 0;
     if (pag) {
         const bool en_x = P < en[2] - en[0], en_y = Q < en[3] - en[1]; /* en la página */
         const double suyos = (double)(en_x ? P : en[2] - en[0]) * (en_y ? Q : en[3] - en[1]);
         if (suyos <= BP_PATRON_PERIODO) {
-            rep_x = en_x;
-            rep_y = en_y;
+            rep_x = en_x && !bp_patron_visto(ox, P, -esq[0], sw, &zx, &zw);
+            rep_y = en_y && !bp_patron_visto(oy, Q, -esq[1], sh, &zy, &zh);
         }
         const bool uno_x = rep_x || !en_x || bp_patron_en_un_periodo(ox, P, q->x0, q->x1, &en[0], &en[2]);
         const bool uno_y = rep_y || !en_y || bp_patron_en_un_periodo(oy, Q, q->y0, q->y1, &en[1], &en[3]);
-        if (rep_x) en[2] = (en[0] = (int)ox) + P;
-        if (rep_y) en[3] = (en[1] = (int)oy) + Q;
+        /* el trozo se pinta en el primer periodo, que es el que pinta la página: con las mismas celdas y los mismos redondeos */
+        if (en_x && uno_x) vx = (rep_x ? 0 : en[0] - (int)ox), en[2] = (en[0] = (int)ox) + P;
+        if (en_y && uno_y) vy = (rep_y ? 0 : en[1] - (int)oy), en[3] = (en[1] = (int)oy) + Q;
         if (uno_x && uno_y && !(rep_x && rep_y)) entera = en;
     }
-    const int zx = rep_x ? (int)ox : q->x0, zy = rep_y ? (int)oy : q->y0;
+    if (rep_x) zx = (int)ox, zw = P;
+    if (rep_y) zy = (int)oy, zh = Q;
     bp_mat ms = m;
-    ms.e -= (double)zx;
-    ms.f -= (double)zy;
-    const bp_patron_sup *s = bp_patron_trozo(doc, arena, c, ms, rep_x ? P : dw, rep_y ? Q : dh, muestras, zx, zy, entera, esq,
-                                             num_threads, depth);
+    ms.e -= (double)(zx - vx);
+    ms.f -= (double)(zy - vy);
+    const bp_patron_sup *s = bp_patron_trozo(doc, arena, c, ms, zw, zh, muestras, zx - vx, zy - vy, entera, esq, num_threads, depth);
     if (!s) return false;
     q->copia = true;
     q->px = s->px;
@@ -1317,7 +1329,7 @@ static void bp_patron_rellenar(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, 
     }
     const bool directo = sobre.rgba && gs->bm == BP_BM_NORMAL; /* no hace falta el alfa del grupo */
     if (depth >= BP_PATRON_PROF && obj > 0) bp_patron_reducidas(doc, arena, pat_stm, resources, num_threads, depth);
-    fina = fina && (directo || bp_patron_periodo(doc, arena, &c, m, zona.muestras, &filas, entera, e, num_threads, depth) ||
+    fina = fina && (directo || bp_patron_periodo(doc, arena, &c, m, zona.muestras, &filas, entera, e, surf->w, surf->h, num_threads, depth) ||
                     bp_patron_una(doc, arena, &c, m, inv, rect ? de_pagina : NULL, e, resources, surf, &filas, num_threads, depth) ||
                     bp_patron_muestreo(doc, arena, &c, m, inv, zona.muestras, &filas, desde, false, num_threads, depth) ||
                     bp_patron_directo(doc, arena, &c, m, zona.muestras, &filas, entera, e, num_threads, depth));
