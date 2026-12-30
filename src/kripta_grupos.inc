@@ -361,20 +361,94 @@ static bool bp_patron_funde_dentro(bp_doc *doc, bp_arena *arena, const bp_val *r
     return false;
 }
 
-enum { BP_PATRON_NO = 0x10, BP_PATRON_SI = 0x20, BP_PATRON_VISTO = 0x30 };
+/* Un /BM en /Resources solo actúa si se pone con gs (8.4.5). Para descartar su uso basta que
+ * /Nombre no aparezca en la celda. Una mención en una cadena o un comentario da un sí de más,
+ * igual que un posible escape #xx. No hace falta interpretar el contenido ni saltar imágenes. */
+static bool bp_patron_nombra(bp_doc *doc, bp_arena *arena, const bp_val *stm, const char *nombre, size_t *quedan) {
+    size_t m = 0, n = 0;
+    while (m < 128 && nombre[m]) m++;
+    if (!m || m == 128 || !*quedan) return true;
+    uint8_t *d = bp_decode_breve(doc, arena, stm, *quedan, &n);
+    if (!d) return true;
+    *quedan -= n > stm->u.stream.data_len ? n : stm->u.stream.data_len;
+    bool si = memchr(d, '#', n) != NULL;
+    for (size_t i = 0; !si && i + m < n; i++) {
+        if (d[i] == '/' && (i + m + 1 == n || (bp_cc[d[i + m + 1]] & BP_CC_STOP)) && !memcmp(d + i + 1, nombre, m)) si = true;
+    }
+    free(d);
+    return si;
+}
 
-static bool bp_patron_funde(bp_doc *doc, const bp_val *stm) {
+/* Solo para árboles de mosaicos con recursos propios. Un formulario o una letra podrían usar
+ * el estado por herencia. Si falta algo o no se llega al final se conserva la vía con fondo. */
+static bool bp_patron_solo_normal(bp_doc *doc, bp_arena *arena, const bp_val *stm, int *recursos, size_t *quedan, int prof) {
+    if (!stm || stm->type != BP_VAL_STREAM || prof > BP_GRUPO_MAX_PROF) return false;
+    const bp_val *dic = stm->u.stream.dict;
+    if (bp_val_int(bp_dict_get_resolved(doc, arena, dic, "PatternType"), 0) != 1) return false;
+    const bp_val *res = bp_dict_get_resolved(doc, arena, dic, "Resources");
+    if (!res || res->type != BP_VAL_DICT || bp_dict_get(res, "XObject") || bp_dict_get(res, "Font")) return false;
+    for (int c = 0; c < 2; c++) {
+        bp_val *v = bp_dict_get(res, c ? "Pattern" : "ExtGState");
+        if (!v) continue;
+        const bp_val *d = bp_resolve(doc, arena, v);
+        if (!d || d->type != BP_VAL_DICT || d->u.dict.len > *recursos) return false;
+        *recursos -= d->u.dict.len;
+        for (int i = 0; i < d->u.dict.len; i++) {
+            const bp_val *o = bp_resolve(doc, arena, d->u.dict.kvs[i].val);
+            if (c) {
+                if (!bp_patron_solo_normal(doc, arena, o, recursos, quedan, prof + 1)) return false;
+            } else {
+                if (!o || o->type != BP_VAL_DICT || bp_dict_get(o, "Font") || bp_dict_get(o, "SMask")) return false;
+                const bp_val *bm = bp_dict_get_resolved(doc, arena, o, "BM");
+                if (!bm && bp_dict_get(o, "BM")) return false;
+                if (bp_grupo_bm_funde(bm) && bp_patron_nombra(doc, arena, stm, d->u.dict.kvs[i].key, quedan)) return false;
+            }
+        }
+    }
+    return true;
+}
+
+enum { BP_PATRON_NO = 0x10, BP_PATRON_SI = 0x20, BP_PATRON_SIN_USO = 0x30, BP_PATRON_VISTO = BP_PATRON_NO | BP_PATRON_SI };
+
+/* Para decidir si la página necesita transparencia seguimos contando todos los modos declarados.
+ * Al pintar la celda, se ahorra repetirla sobre cada fondo si se sabe que ninguno se usa. */
+static int bp_patron_modos(bp_doc *doc, const bp_val *stm) {
     const int num = stm->u.stream.obj_num;
     uint8_t *memo = bp_grupo_memo(doc, num);
     const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) & BP_PATRON_VISTO : 0;
-    if (antes) return antes == BP_PATRON_SI;
+    if (antes) return antes;
     int presupuesto = BP_PATRON_MAX_RECURSOS;
     bp_arena t; /* lo que se lee para mirarlo no se queda en la memoria de la página */
     bp_arena_init(&t, 4096);
     const bool r = bp_patron_funde_dentro(doc, &t, bp_dict_get_resolved(doc, &t, stm->u.stream.dict, "Resources"), &presupuesto, 0);
+    int modo = r ? BP_PATRON_SI : BP_PATRON_NO;
+    if (r && !bp_dec_dudar(doc)) {
+        /* La comprobación no descuenta de la página ni depende de los objetos que ya se hayan leído. */
+        enum { TOPE = 64 * 1024 };
+        size_t quedan = TOPE;
+        presupuesto = BP_PATRON_MAX_RECURSOS;
+        bp_cuenta propia = {.dec_pagina = bp_dec_para(doc, TOPE), .dec_objstm = bp_dec_para(doc, TOPE)};
+        bp_cuenta *const fuera = bp_cuenta_abrir(&propia);
+        const bool antes_propia = bp_leer_propia(true);
+        if (bp_patron_solo_normal(doc, &t, stm, &presupuesto, &quedan, 0) && !t.falta &&
+            !bp_dec_dudar(doc) && !bp_propia_falto() && !propia.dudosa) modo = BP_PATRON_SIN_USO;
+        bp_leer_propia(antes_propia);
+        bp_cuenta_abrir(fuera);
+        bp_cuenta_pasar(&propia);
+    }
     bp_arena_free(&t);
-    if (memo && !bp_dec_dudar(doc)) bp_grupo_apuntar(memo, num, 0xf0, r ? BP_PATRON_SI : BP_PATRON_NO);
-    return r;
+    if (memo && !bp_dec_dudar(doc) && !bp_pagina_a_medias()) bp_grupo_apuntar(memo, num, BP_PATRON_VISTO, modo);
+    return modo;
+}
+
+static bool bp_patron_funde(bp_doc *doc, const bp_val *stm) {
+    const int modo = bp_patron_modos(doc, stm);
+    if (modo != BP_PATRON_SIN_USO) return modo == BP_PATRON_SI;
+    /* Si el presupuesto puede cortar un grupo posterior, cambiarle lo que queda movería el corte
+     * en la página y sus ventanas. Solo se ahorra el fundido donde la cota cubre todos los grupos. */
+    bp_cupo.usos++; /* las texturas que lo contienen son de esta página */
+    bp_cota_formas();
+    return !bp_cota_pagina.caben;
 }
 
 /* Lo mismo del patrón que cita v en unos /Resources; uno que ya se ha mirado, o que no es de mosaico, no se vuelve a traer. */
@@ -382,12 +456,12 @@ static bool bp_patron_citado(bp_doc *doc, bp_val *v) {
     const int num = v && v->type == BP_VAL_REF ? v->u.ref.num : 0;
     uint8_t *memo = bp_grupo_memo(doc, num);
     const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) & BP_PATRON_VISTO : 0;
-    if (antes) return antes == BP_PATRON_SI;
+    if (antes) return antes != BP_PATRON_NO;
     bp_arena t;
     bp_arena_init(&t, 4096);
     const bp_val *o = bp_resolve(doc, &t, v);
     const bool mosaico = o && o->type == BP_VAL_STREAM;
-    const bool r = mosaico && bp_patron_funde(doc, o);
+    const bool r = mosaico && bp_patron_modos(doc, o) != BP_PATRON_NO;
     bp_arena_free(&t);
     if (memo && o && !mosaico && !bp_dec_dudar(doc)) bp_grupo_apuntar(memo, num, 0xf0, BP_PATRON_NO);
     return r;

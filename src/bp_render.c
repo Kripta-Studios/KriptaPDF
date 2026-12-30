@@ -1712,8 +1712,9 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
 static bool bp_grupo_knockout_sobra(bp_doc *doc, const bp_val *form_stm);
 static _Thread_local bool bp_ko_dentro; /* se está pintando el contenido de un grupo como knockout */
 /* La página que dibuja este hilo, y si los grupos knockout llevan en ella la forma de lo de dentro (bp_cota_formas): 1, sí; -1, no; 0, aún no se
- * ha mirado. Quien dibuja otra cosa no lo sabe, y es que no. */
-static _Thread_local struct bp_cota_de { bp_doc *doc; int pagina, formas; bool tramas, sin_directas; } bp_cota_pagina;
+ * ha mirado. caben: se ha acotado el trabajo de los grupos de toda la página, también si no hay knockout.
+ * Quien dibuja otra cosa no lo sabe, y es que no. */
+static _Thread_local struct bp_cota_de { bp_doc *doc; int pagina, formas; bool tramas, sin_directas, caben; } bp_cota_pagina;
 static bool bp_cota_formas(void);
 static bool bp_ko_con_forma(void) { return bp_ko_dentro && bp_cota_pagina.formas > 0; }
 static _Thread_local bool bp_grupo_en_pasada; /* en una de las dos pasadas de un grupo no aislado */

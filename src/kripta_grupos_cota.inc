@@ -308,7 +308,7 @@ static bool bp_cota_cabe(bp_cota *c, int pagina) {
     /* Si falta sitio para repetir también las tramas directas, solo ellas se quedan con su alfa.
      * Retirar la cota de los grupos que sí caben haría que se cortaran antes en una ventana. */
     bp_cota_pagina.sin_directas = formas + de_tramas > BP_GRUPO_PINTURA_PAGINA;
-    return !c->no && c->knockouts > 0 && bytes <= BP_COTA_PASADAS && grupos <= BP_GRUPO_PINTURA_PAGINA && formas <= BP_GRUPO_PINTURA_PAGINA;
+    return !c->no && bytes <= BP_COTA_PASADAS && grupos <= BP_GRUPO_PINTURA_PAGINA && formas <= BP_GRUPO_PINTURA_PAGINA;
 }
 
 static bool bp_cota_formas(void) {
@@ -339,6 +339,7 @@ static bool bp_cota_formas(void) {
     bp_cuenta_abrir(fuera);
     bp_cuenta_pasar(&propia);
     if (falta) bp_pintura_dudosa(); /* con memoria podría ser que sí */
-    if (cabe && !falta && !propia.sin_pila && !propia.dudosa) bp_cota_pagina.formas = 1;
+    bp_cota_pagina.caben = cabe && !falta && !propia.sin_pila && !propia.dudosa;
+    if (bp_cota_pagina.caben && c.knockouts > 0) bp_cota_pagina.formas = 1;
     return bp_cota_pagina.formas > 0;
 }

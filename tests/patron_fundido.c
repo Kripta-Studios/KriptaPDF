@@ -57,7 +57,58 @@ static const par pares[] = {
     {"un grupo aislado no ve lo de debajo", PAGINA VECES("/GA Do"), PAGINA LLENA("AI"), 200, 12}, /* los bordes */
 };
 
+/* Añadir recursos que no se usan no debe alterar la cobertura de los bordes, tampoco
+ * dentro de otro patrón. Un nombre escapado o separado de gs por un comentario sí cuenta. */
+static void estados_de_celda(void) {
+    const char *dibujo = "/Velo gs .12 .5 .8 rg .8 .6 5.2 7.3 re f";
+    const char *dentro = "/Pattern cs /Hijo scn 0 0 9 9 re f";
+    const char *tinta = "/Tinta gs .25 .5 1 rg 0 0 9 9 re f";
+    const char *celda = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 ";
+    const char *estados = "/Velo << /ca .45 >> /Tinta << /BM /Multiply >>";
+    char dic[5][256];
+    snprintf(dic[0], sizeof(dic[0]), "%s/Resources << /ExtGState << /Velo << /ca .45 >> >> >>", celda);
+    snprintf(dic[1], sizeof(dic[1]), "%s/Resources << /ExtGState << %s >> >>", celda, estados);
+    for (int i = 0; i < 3; i++)
+        snprintf(dic[2 + i], sizeof(dic[2 + i]), "%s/Resources << /Pattern << /Hijo %d 0 R >> >>", celda, 3 + i);
+    const par_objeto celdas[] = {
+        {dic[0], dibujo}, {dic[1], dibujo}, {dic[1], tinta}, {dic[2], dentro}, {dic[3], dentro}, {dic[4], dentro},
+        {dic[1], "/T#69nta % un comentario\ngs .25 .5 1 rg 0 0 9 9 re f"},
+    };
+    const par casos[] = {
+        {"estado sin uso", PAGINA LLENA("A"), PAGINA LLENA("B"), 256, 0},
+        {"estado sin uso en la hija", PAGINA LLENA("C"), PAGINA LLENA("D"), 256, 0},
+        {"modo de la hija", PAGINA LLENA("M"), PAGINA LLENA("N"), 200, 1},
+        {"nombre con escape", PAGINA LLENA("M"), PAGINA LLENA("E"), 200, 0},
+    };
+    pares_correr("estados de la celda", "/Pattern << /A 3 0 R /B 4 0 R /M 5 0 R /C 6 0 R /D 7 0 R /N 8 0 R /E 9 0 R >>",
+                 celdas, sizeof(celdas) / sizeof(celdas[0]), casos, sizeof(casos) / sizeof(casos[0]));
+}
+
+/* Dentro de un knockout, una sola celda con opacidad y un segundo estado que no se usa.
+ * La rejilla no cae en píxeles enteros. Comprobar también las franjas tras pintar la página. */
+static void franjas_de_grupo(void) {
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 256 256] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> >>");
+    pdf_contenido(&p, "1 .5 0 rg 0 0 256 256 re f /F Do");
+    const char *grupo = "1 0 0 rg 0 0 256 256 re f /Pattern cs /P scn 32 56 192 144 re f";
+    pdf_flujo(&p, grupo, strlen(grupo), "/Type /XObject /Subtype /Form /BBox [0 0 256 256] /Group << /S /Transparency /K true >> "
+              "/Resources << /Pattern << /P 6 0 R >> >>");
+    const char *celda = "/T gs .25 .5 1 rg 0 0 9.225 16 re f";
+    texto z = zlib_sin_comprimir(celda, strlen(celda));
+    pdf_flujo(&p, z.b, z.n, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 16 16] /XStep 16 /YStep 16 "
+              "/Matrix [1.01 0 0 1.01 1.3 2.1] /Filter /FlateDecode /Resources << /ExtGState << /T << /ca .5 >> /Otro << /BM /Darken >> >> >>");
+    free(z.b);
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    comprobar_ventanas(d, 0, 256, 64);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
+    estados_de_celda();
+    franjas_de_grupo();
     pares_correr("patron_fundido", RES "/Pattern << /P 6 0 R /LL 7 0 R /INC 8 0 R /FO 9 0 R /PI 10 0 R /PP 11 0 R /AI 13 0 R >>",
                  objetos, sizeof(objetos) / sizeof(objetos[0]), pares, sizeof(pares) / sizeof(pares[0]));
     return fallos != 0;
