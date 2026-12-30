@@ -2,7 +2,8 @@
 /* /TK (ISO 32000-1, 9.3.8; Kripta Studios, src/kripta_texto_junto.inc): las letras translúcidas de un BT...ET que se pisan se componen como
  * un grupo knockout no aislado. Contra colores calculados a mano, con cuadrados en píxeles enteros; contra ese grupo escrito en el PDF con una
  * letra por BT...ET; y donde no tiene que cambiar nada (/TK false, todo opaco, letras separadas, Type3, letras con un patrón), contra las
- * letras sueltas, byte a byte. Las que no se pisan no vacían la lista de la página. Todo, igual con 1, 2, 4 y 8 hilos, y por ventanas; y si falla una reserva la página lo dice o sale bien. */
+ * letras sueltas, byte a byte. Las que no se pisan no vacían la lista de la página. Todo, igual con 1, 2, 4 y 8 hilos, y por ventanas; y con más de 4 MiB de contenido, que con hilos leen otros
+ * dos intérpretes, igual de 1 a 8, con cada orden que cabe encontrarse entre dos cadenas. Si falla una reserva la página lo dice o sale bien. */
 #include "kripta_profile.h"
 #include "bp_internal.h"
 #include "cara.h"
@@ -21,12 +22,20 @@ static uint32_t azar(uint32_t n) {
 #define RECURSOS \
     "/Resources << /Font << /H 3 0 R /T 8 0 R /E 4 0 R >> /ExtGState << /F << /TK false >> /V << /TK true >> /A << /ca .5 /CA .5 >> /B << /ca .3 /CA .7 >>" \
     " /O << /ca 1 /CA 1 /BM /Normal >> /M << /BM /Multiply /ca .6 >> /N << /BM /Normal >> /S << /SMask << /S /Luminosity /G 6 0 R >> >>" \
-    " /Z << /SMask /None >> >> /XObject << /X %d 0 R >> /Shading << /D 7 0 R >> /Pattern << /P 9 0 R >> >>"
+    " /Z << /SMask /None >> >> /Properties << /L %d 0 R >> /XObject << /X %d 0 R >> /Shading << /D 7 0 R >> /Pattern << /P 9 0 R >> >>"
+
+static bool con_capa, con_zlib; /* /L es una capa apagada; los contenidos, con FlateDecode */
 
 /* Una página por contenido; el formulario /X de cada una es un grupo knockout no aislado con el contenido que sigue, si no es NULL. */
 static void documento(pdf *p, const char *const (*c)[2], int n) {
     memset(p, 0, sizeof *p);
-    pdf_arbol(p, n, 10, 3);
+    const int capa = 11 + 3 * n;
+    if (con_capa) {
+        pdf_objeto(p, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [%d 0 R] /D << /OFF [%d 0 R] >> >> >>", capa, capa);
+        pdf_objeto(p, "<< /Type /Pages /Count 1 /Kids [10 0 R] >>");
+    } else {
+        pdf_arbol(p, n, 10, 3);
+    }
     pdf_objeto(p, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
     pdf_objeto(p, "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [.001 0 0 .001 0 0] /FirstChar 97 /LastChar 97"
                   " /Widths [1000] /Encoding << /Type /Encoding /Differences [97 /a] >> /CharProcs << /a 5 0 R >> /Resources << >> >>");
@@ -41,15 +50,22 @@ static void documento(pdf *p, const char *const (*c)[2], int n) {
     pdf_flujo(p, ".8 .2 .1 rg 0 0 5 5 re f", 24, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>");
     for (int i = 0; i < n; i++) {
         const int num = 10 + 3 * i;
-        pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 240] /Contents %d 0 R " RECURSOS " >>", num + 1, num + 2);
-        pdf_contenido(p, c[i][0]);
+        pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 240] /Contents %d 0 R " RECURSOS " >>", num + 1, capa, num + 2);
+        if (con_zlib) {
+            texto z = zlib_sin_comprimir(c[i][0], strlen(c[i][0]));
+            pdf_flujo(p, z.b, z.n, "/Filter /FlateDecode");
+            free(z.b);
+        } else {
+            pdf_contenido(p, c[i][0]);
+        }
         const char *g = c[i][1] ? c[i][1] : "";
-        pdf_flujo(p, g, strlen(g), "/Type /XObject /Subtype /Form /BBox [0 0 240 240] /Group << /S /Transparency /K true >> " RECURSOS, num + 2);
+        pdf_flujo(p, g, strlen(g), "/Type /XObject /Subtype /Form /BBox [0 0 240 240] /Group << /S /Transparency /K true >> " RECURSOS, capa, num + 2);
     }
     static const int caja[1][4][2] = {{{0, 0}, {1000, 0}, {1000, 1000}, {0, 1000}}};
     texto cara = cara_con(caja, 1);
     pdf_flujo(p, cara.b, cara.n, "/Length1 %zu", cara.n);
     free(cara.b);
+    pdf_objeto(p, "<< /Type /OCG /Name (L) >>");
     pdf_acabar(p);
 }
 
@@ -173,9 +189,11 @@ static void como_antes(void) {
         {"/A gs BT /H 60 Tf 10 20 Td (A) Tj 100 90 Td (B) Tj ET", NULL}, {"/A gs BT /H 60 Tf 10 20 Td (A) Tj ET BT /H 60 Tf 110 110 Td (B) Tj ET", NULL},
         {"/F gs q /V gs Q /A gs BT" L("") "ET", NULL}, {"/F gs /A gs" SUELTAS(""), NULL},
         {"/A gs /V gs BT /F gs" L("") "ET", NULL}, {"/X Do", "/A gs" SUELTAS("")}, /* dentro del BT no cambia */
+        {"/A gs BT /H 90 Tf 1 0 0 1 20 40 Tm (R) Tj q 1 0 0 1 60 60 Tm (S) Tj Q ET", NULL}, {"/A gs" SUELTAS(""), NULL}, /* q acaba el objeto */
     };
     parejas("como antes", c, 4, 0);
     parejas("gs dentro", c + 8, 1, 2);
+    parejas("q dentro", c + 10, 1, 0);
     static const char *const tk[][2] = {
         {"/F gs /A gs BT /T 60 Tf -30 Tc 20 50 Td (AAAA) Tj ET", NULL},
         {"/A gs BT /T 60 Tf 20 50 Td (A) Tj ET BT /T 60 Tf 50 50 Td (A) Tj ET BT /T 60 Tf 80 50 Td (A) Tj ET BT /T 60 Tf 110 50 Td (A) Tj ET", NULL},
@@ -252,6 +270,54 @@ static void mal_hechos(void) {
     parejas("mezcla", mezcla, 2, 255);
 }
 
+/* Lo mismo con mucho contenido: entre dos cadenas que se pisan, cada orden, repartidas entre colores para que caigan en trozos y en costuras. */
+static void con_mucho(void) {
+    enum { VUELTAS = 3, RELLENO = 4700000, UNO = 22 /* bytes de cada color */ };
+    static const char *const orden[] = {
+        "", "q", "Q", "q Q", "Q q", "1 0 0 1 2 1 cm", "/B gs", "/M gs", "/F gs", "/X Do", "/D sh", "/a BMC", "EMC", "/a << /b 1 >> BDC", "zz",
+        "1 1 9 9 re", "1 1 9 9 re W n", "1 1 9 9 re f", "1 1 9 9 re f*", "1 1 m 9 1 l 9 9 l h", "1 1 m 9 1 l 9 9 l 1 9 l h f", "1 1 m 9 1 l 9 9 l h n",
+        "1 1 m 9 9 l S", "1 1 m 9 9 9 2 3 4 c b", "f", "n", "1 J 3 w 5 5 m 5 5 l S 7 5 m 7 5 l S 9 5 m 9 5 l S", "q 1 J 3 w 5 5 m 5 5 l S Q",
+        "q 1 0 0 1 3 3 cm 0 0 2 2 re f Q q 1 0 0 1 6 3 cm 0 0 2 2 re f Q q 1 0 0 1 9 3 cm 0 0 2 2 re f Q", "ET BT", "BT", "ET", "2 Tr", "7 Tr", "0 Tc 0 Tw",
+        "/E 14 Tf (a) Tj /H 14 Tf", "/OC /L BDC", "/OC /L BDC EMC", "/OC /L BDC 1 1 9 9 re f EMC", "/OC /L BDC 1 1 m 9 1 l 9 9 l 1 9 l h f EMC",
+        "/OC /L BDC /X Do EMC", "/OC /L BDC (R) Tj EMC", "/OC /L BDC q EMC",
+    };
+    enum { N = sizeof(orden) / sizeof(orden[0]), BLOQUES = VUELTAS * N };
+    static uint8_t a[BYTES], b[BYTES];
+    for (int capa = 0; capa < 2; capa++) {
+        texto t = {0};
+        for (int i = 0; i < BLOQUES; i++) {
+            for (int j = 0; j < RELLENO / UNO / BLOQUES; j++) poner(&t, ".%04d .%04d .%04d rg\n", (int)azar(10000), (int)azar(10000), (int)azar(10000));
+            const bool junta = i / N == 1; /* esta vuelta, con cadenas en TJ y con escapes, que no se leen igual */
+            poner(&t, "q 1 0 0 1 %d %d cm q /A gs BT /H 14 Tf 2 3 Td %s %s -3 2 Td .%d .1 .7 rg %s -2 -4 Td .2 .%d .1 rg (X) Tj ET Q Q EMC\n", 4 + 18 * (i % 13),
+                  4 + 22 * (i / 13), junta ? "[(R) 300 (S)] TJ" : "(RS) Tj", orden[i % N], (int)azar(10), junta ? "(\\113M) Tj" : "(KM) Tj", (int)azar(10));
+        }
+        COMPROBAR(t.n > 4u << 20, "mucho: solo %zu bytes", t.n);
+        const char *const c[1][2] = {{t.b, "/A gs 0 0 9 9 re f"}};
+        pdf p;
+        con_zlib = true;
+        con_capa = capa == 1;
+        documento(&p, c, 1);
+        con_capa = con_zlib = false;
+        bp_doc *d = pdf_abrir(&p);
+        COMPROBAR(d != NULL, "mucho: no se abre");
+        for (int hilos = 1; d && hilos <= 8; hilos++) {
+            dibujar(d, 0, LADO, LADO, hilos, hilos == 1 ? a : b);
+            for (int i = 0; hilos > 1 && i < BLOQUES; i++) {
+                int m = 0;
+                for (int y = 0; y < 66; y++) {
+                    const int k = ((LADO - 1 - 3 * (2 + 22 * (i / 13)) - y) * LADO + 3 * (2 + 18 * (i % 13))) * 4;
+                    if (k >= 0 && memcmp(a + k, b + k, 54 * 4) != 0) m++;
+                }
+                COMPROBAR(m == 0, "mucho, capa %d: «%s», vuelta %d, no sale igual con %d hilos", capa, orden[i % N], i / N, hilos);
+            }
+            COMPROBAR(hilos == 1 || memcmp(a, b, BYTES) == 0, "mucho, capa %d: no sale igual con %d hilos", capa, hilos);
+        }
+        if (d) bp_close(d);
+        pdf_liberar(&p);
+        free(t.b);
+    }
+}
+
 /* 6. Si falla una reserva, o la página lo dice o sale bien; y la siguiente, bien. */
 static void sin_memoria(void) {
 #if FALLA_MEMORIA
@@ -293,6 +359,7 @@ int main(void) {
     como_antes();
     separadas();
     mal_hechos();
+    con_mucho();
     sin_memoria();
     return resultado("texto_junto");
 }

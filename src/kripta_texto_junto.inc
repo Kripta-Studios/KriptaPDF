@@ -15,7 +15,8 @@
  * guardar: si la lista se pinta con el objeto abierto, antes se pinta hasta la primera de sus cadenas, y eso es B (bp_tk_rescatar).
  *
  * Con todo opaco no se hace nada: lo último tapa lo de antes. Dentro de un grupo knockout tampoco: cada letra ya quita lo que tapa.
- * Lo que pinta sin ser texto (9.4.1 no lo deja) acaba el objeto, y lo que sigue es otro. Igual las letras Type3, lo que llevan dentro y las
+ * Lo que pinta sin ser texto, y q (9.4.1 no los deja), acaban el objeto, y lo que sigue es otro: bp_tk_orden, que los tres intérpretes
+ * llaman con la orden como viene escrita, antes de quitar lo oculto. Igual las letras Type3, lo que llevan dentro y las
  * que se pintan con un patrón: van como si /TK no estuviera. Una letra opaca que va delante de la primera
  * translúcida del objeto no se quita: casi todo el texto es opaco, y su fondo no se guarda por si acaso. */
 
@@ -106,15 +107,15 @@ static inline void bp_tk_objeto(bp_tk *t, bool abre) {
     t->empezado = t->vivo = t->sola = false;
 }
 
-/* op pinta algo que no es texto. */
-static inline bool bp_tk_ajeno(uint32_t op) {
+/* Llega op: si no puede ir en un objeto de texto, y pinta o guarda el estado, lo de después es otro objeto. */
+static inline void bp_tk_orden(bp_tk *t, uint32_t op) {
+    if (!t->vivo) return;
     switch (op) {
+    case BP_OP1('q'):
     case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP1('S'): case BP_OP1('s'):
     case BP_OP1('B'): case BP_OP2('B', '*'): case BP_OP1('b'): case BP_OP2('b', '*'):
     case BP_OP2('s', 'h'): case BP_OP2('D', 'o'): case BP_OP2('B', 'I'):
-        return true;
-    default:
-        return false;
+        t->vivo = false;
     }
 }
 

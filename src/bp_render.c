@@ -8450,6 +8450,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             op_code = BP_OP1('n');
         }
         bp_tiras_op(&fc.tiras, op_code);
+        bp_tk_orden(tk, op_code);
         n_orden++;
         if (bp_mc.tapa && (op_code = bp_oc_op(op_code)) == 0) {
             n_ops = 0;
@@ -8467,7 +8468,6 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             continue;
         }
         bp_gstate *gs = &gs_stack[gs_top];
-        if (tk->vivo && bp_tk_ajeno(op_code)) tk->vivo = false;
         if (bp_ld_toca_volver(&ld_marco, false)) {
             bp_puntos_cerrar(&puntos);
             BP_LD_VOLVER();
@@ -10075,10 +10075,10 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                                 const bp_op_val *ops, int n_ops,
                                 const uint8_t **pp, const uint8_t *end, const uint8_t *vista) {
     bp_tiras_op(&ctx->fc.tiras, op_code);
+    bp_tk_orden(&bp_tk_tls, op_code);
     if (bp_mc.tapa && (op_code = bp_oc_op(op_code)) == 0) return;
     if (ctx->path.oculta && bp_oculta_antes_op(&ctx->path, &ctx->rbatch, ctx->stag_n, op_code)) return;
     bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
-    if (bp_tk_ajeno(op_code)) bp_tk_tls.vivo = false;
 #if defined(KRIPTA_A2)
     /* A2 (kripta_path_normalizar.inc): una Bézier recta es exactamente `x3 y3 l`. */
     if (a2_es_curva(op_code)) {
@@ -11219,9 +11219,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_tk *const tk = &bp_tk_tls;
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
-        if (tk->vivo && cmd->kind != BP_PBIN_RAW_SEQ && /* q: detrás puede ir una serie de puntos */
-            ((cmd->kind != BP_PBIN_NUMS && cmd->kind != BP_PBIN_NAME && cmd->kind != BP_PBIN_STR && cmd->kind != BP_PBIN_STR_ARR) ||
-             bp_tk_ajeno(cmd->op_code) || cmd->op_code == BP_OP1('q'))) tk->vivo = false;
+        bp_tk_orden(tk, cmd->kind == BP_PBIN_PUNTOS || cmd->kind == BP_PBIN_PIEZAS ? BP_OP1('f') : cmd->op_code); /* las series pintan */
         if (bp_mc.tapa && (cmd->kind == BP_PBIN_NUMS || cmd->kind == BP_PBIN_NAME) && bp_oc_op(cmd->op_code) != cmd->op_code) {
             bp_pbin_exec_one_op(ctx, cmd->op_code, NULL, 0, NULL, NULL, NULL);
             continue;
