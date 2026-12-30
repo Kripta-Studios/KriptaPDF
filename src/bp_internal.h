@@ -1483,6 +1483,7 @@ typedef struct bp_path {
     bool caja_baja;  /* ... y si alguna es más baja que BP_CAJA_BAJA */
     double (*sin_ver)[4]; /* esas cajas, en píxeles y como irían en la página entera: las BP_SIN_VER primeras (bp_rs_puede_fino) */
     int sin_ver_len, sin_ver_cap;
+    bool borde_fino; /* se traza el borde de unos glifos con menos de un píxel (trazo_fino_junto) */
     bool de_texto; /* son glifos, y faltan los que no se ven: no se sabe si en la página entera iría con lo más fino que un píxel */
     double cajas_borde[5]; /* si faltan, en píxeles y dentro de la página entera: lo que las abarca y la suma de sus altos (bp_rs_encajar) */
     double cajas_largo; /* y la de sus perímetros, enteros (bp_rs_cabe) */

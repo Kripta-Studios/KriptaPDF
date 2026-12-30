@@ -114,6 +114,7 @@ void bp_path_reset(bp_path *p) {
     p->cajas_fuera = 0;
     p->sin_ver_len = 0;
     p->de_texto = false;
+    p->borde_fino = false;
     p->caja_cierra = false;
     p->con_fuera = false;
     p->sello = 0;

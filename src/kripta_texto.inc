@@ -291,15 +291,18 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
     bp_kf_resumen res;
     e.res = &res;
     double grosor = gs->line_width;
+    bool fino = false;
     if (traza) {
         /* El borde de una letra pinta lo que mide, también con menos de un píxel: el de la negrita que inventa Word (Tr 2 con
          * un tercio de punto) engordado a un píxel tapa los huecos de la letra pequeña. Sin relleno debajo no baja de un cuarto
-         * de píxel: la letra se perdería. Con grosor 0 es la línea más fina, de un píxel (8.4.3.2). Por arriba, un millón de
-         * píxeles ya cubre cualquier lienzo (y descarta grosores no finitos). */
+         * de píxel: la letra se perdería. Con grosor 0 es la línea más fina, de un píxel (8.4.3.2), y con un píxel justo va igual, lo
+         * diga como lo diga el redondeo de la escala. Por arriba, un millón de píxeles ya cubre cualquier lienzo (y descarta grosores
+         * no finitos). */
         double esc = bp_mat_scale(gs->ctm);
         if (esc > 1e-12) {
             double px = fabs(grosor) * esc;
-            if (!(px > 0.0)) grosor = 1.0 / esc;
+            fino = px > 0.0 && px < 1.0 - 1e-6;
+            if (!fino && !(px > 1.0)) grosor = 1.0 / esc;
             else if (!rellena && px < 0.25) grosor = 0.25 / esc;
             else if (!(px <= 1e6)) grosor = 1e6 / esc;
         }
@@ -341,6 +344,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
     if (ruta.pt_len > 0 && (rellena || traza)) {
         /* se pintan los subcaminos que caben en la pintura que queda: todos, los primeros o ninguno */
         bp_path parte = ruta;
+        parte.borde_fino = fino;
         parte.sub_len = bp_kf_gastar_ruta(doc, gs->ctm, &ruta, &res, traza ? margen : 0.0, surf->w, surf->h);
         if (parte.sub_len < ruta.sub_len) parte.pt_len = ruta.subs[parte.sub_len].start;
         if (parte.sub_len > 0) {

@@ -4,7 +4,7 @@
  *  1. Las letras son dos cajas, y sus lados caen en el borde de un píxel: con relleno y borde son esas cajas con medio grosor más por
  *     cada lado, y solo con borde, un marco. Derecha, girada un cuarto, con el tamaño en Tf, en Tm o en cm, sin la misma escala en
  *     los dos ejes, translúcida, recortando, con un patrón, dentro de un formulario y en un contenido largo, que se lee en paralelo.
- *  2. Un grosor de 0 sigue siendo la línea más fina, de un píxel, y sin relleno el borde no baja de un cuarto de píxel.
+ *  2. Un grosor de 0 sigue siendo la línea más fina, de un píxel, a cualquier tamaño, y sin relleno el borde no baja de un cuarto de píxel.
  *  3. Mismos bytes con 1, 2, 4 y 8 hilos, y en cada ventana lo mismo que en la página, también con una cadena de miles de letras. */
 #include "pares.h"
 
@@ -58,6 +58,22 @@ int main(void) {
          "q 0.02 w BT /F 2 Tf 2 Tr -1.17 Tc 0 1 -1 0 60 3 Tm (" MILES MILES MILES ") Tj ET Q", 700, 0},
     };
     enum { N = sizeof(pares) / sizeof(pares[0]) };
+    /* Con grosor 0, y con un píxel justo, igual a cualquier tamaño, aunque el redondeo de la escala dé un poco menos de uno */
+    enum { TAMANOS = 40 };
+    static par cero[TAMANOS];
+    static char justo[TAMANOS][2][160];
+    for (int i = 0; i < TAMANOS; i++) {
+        const int lado = 100 + 7 * i;
+        if (i & 1) {
+            snprintf(justo[i][0], sizeof(justo[i][0]), "%.17g w " LETRA("2"), 100.0 / lado);
+            snprintf(justo[i][1], sizeof(justo[i][1]), "%.17g w " LETRA("2"), 100.00001 / lado);
+            cero[i] = (par){"un píxel justo", justo[i][0], justo[i][1], lado, 1};
+        } else {
+            cero[i] = (par){"grosor 0, a varios tamaños", "0 w " LETRA("2"),
+                            "q 0.07 0 0 0.07 0 0 cm 0 w BT /F 1 Tf 2 Tr 285.7142857 0 0 285.7142857 142.8571429 285.7142857 Tm (!) Tj ET Q", lado, 3};
+        }
+    }
+    pares_correr("borde_letra, a varios tamaños", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), cero, TAMANOS);
     pares_correr("borde_letra", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, N);
 
     pdf doc = pares_pdf(recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, N);

@@ -138,6 +138,7 @@ typedef struct a70_op_stroke {
     double lw, miter, phase;
     double dash[16];
     float r, g, b, a;
+    bool borde_fino;
     int32_t bm, cap, join, dash_len, pt_len, sub_len; /* followed by points, subpaths */
 } a70_op_stroke;
 
@@ -498,6 +499,7 @@ static bool a70_try_stroke(a70_reg *r, const bp_gstate *gs, const bp_path *path,
     op->cap = gs->line_cap;
     op->join = gs->line_join;
     op->dash_len = gs->dash_len;
+    op->borde_fino = path->borde_fino;
     op->pt_len = path->pt_len;
     op->sub_len = path->sub_len;
     a70_copy_path((uint8_t *)op + A70_AL(sizeof(a70_op_stroke)), path);
@@ -957,6 +959,7 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
         const uint8_t *p = (const uint8_t *)op + A70_AL(sizeof(a70_op_stroke));
         bp_path path;
         memset(&path, 0, sizeof(path));
+        path.borde_fino = op->borde_fino;
         path.pts = (bp_pt *)p;
         path.pt_len = path.pt_cap = op->pt_len;
         path.subs = (bp_subpath *)(p + A70_AL((size_t)op->pt_len * sizeof(bp_pt)));
