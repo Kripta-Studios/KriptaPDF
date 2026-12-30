@@ -1460,6 +1460,7 @@ typedef struct bp_subpath {
 #define BP_SUB_CLOSED(s)  (((s)->count_closed & BP_SUB_CLOSED_BIT) != 0u)
 
 typedef struct bp_curvas bp_curvas; /* más abajo */
+#define BP_SIN_VER 512 /* cajas que se guardan sin verse, 16 KiB */
 
 typedef struct bp_path {
     bp_pt *pts;
@@ -1480,7 +1481,11 @@ typedef struct bp_path {
     uint64_t cajas_sin_ver;
     int cajas_fuera; /* las que en la página entera irían al lote de cajas y en la ventana no (bp_caja_en_pagina)... */
     bool caja_baja;  /* ... y si alguna es más baja que BP_CAJA_BAJA */
+    double (*sin_ver)[4]; /* esas cajas, en píxeles y como irían en la página entera: las BP_SIN_VER primeras (bp_rs_puede_fino) */
+    int sin_ver_len, sin_ver_cap;
+    bool de_texto; /* son glifos, y faltan los que no se ven: no se sabe si en la página entera iría con lo más fino que un píxel */
     double cajas_borde[5]; /* si faltan, en píxeles y dentro de la página entera: lo que las abarca y la suma de sus altos (bp_rs_encajar) */
+    double cajas_largo; /* y la de sus perímetros, enteros (bp_rs_cabe) */
     double cajas_alto; /* y la suma de sus dos lados altos, dentro de las filas de la página entera (ku_lineas) */
     double curvas_alto; /* lo que suben y bajan las curvas de más, o de menos, que sus vértices, en las mismas filas (ku_lineas) */
     /* En una ventana, las curvas a las que les faltan vértices. Si path va a recortar (bp_path_en_pagina), los que tendrían en la página
@@ -1492,6 +1497,7 @@ typedef struct bp_path {
     int pagina_puntos;
     double pagina_borde[5];
     bool con_pagina;
+    double curvas_largo[2]; /* lo que recorren a lo ancho y a lo alto los puntos de control de las que ondulan de más que sus vértices */
     bool con_curvas;   /* tiene alguna del contenido que no es recta */
     bool caro;         /* en la página entera lo es, se vea lo que se vea (bp_paint_fill): va por KR (bp_path_caro) */
     bool caja_cierra;  /* solo falta una, y en la página entera la pinta K0, que cierra el lote de recortes: menuda, o en el borde */

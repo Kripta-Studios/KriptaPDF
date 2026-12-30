@@ -196,7 +196,7 @@ static bp_ib_lados bp_ib_de_fuera(const bp_rs_marco *m, const bp_pt p[4], bool p
         }
         for (int k = 0; k < f->n; k++) {
             const bp_rs_entrada *e = &f->e[k];
-            if (e->activo || (otra && f->surf->muestras <= 1.0f && (!e->duro || e->recto))) bp_ib_comunes(e, q, &c);
+            if ((e->activo && !e->fino) || (otra && !e->fino && f->surf->muestras <= 1.0f && (!e->duro || e->recto))) bp_ib_comunes(e, q, &c);
         }
         bp_ib_comunes_bbox(f, q, &c);
     }
@@ -228,7 +228,7 @@ static void bp_ib_ensanchar(bp_rs_marco *m, bp_rs_entrada *e) {
     double u[2], v[2];
     bp_ib_lados l = bp_ib_de_fuera(m, p, false);
     const bool de_fuera = l.fuera != 0u;
-    for (const bp_rs_entrada *a = m->e; a < e; a++) if (a->activo || !a->duro || a->recto) bp_ib_comunes(a, p, &l);
+    for (const bp_rs_entrada *a = m->e; a < e; a++) if (!a->fino && (a->activo || !a->duro || a->recto)) bp_ib_comunes(a, p, &l);
     if (!bp_ib_apartar(p, l, u, v)) return;
     if (de_fuera) m->mem->imagen = true; /* que los de fuera la lleven */
     for (int i = 0; i < 4; i++) {
@@ -359,7 +359,7 @@ static bool bp_ib_empezar(bp_doc *doc, bp_arena *arena, const bp_gstate *gs, con
         else memset(m->mem->dentro + i, 255, n);
     }
     if (nada) b->vacio = true;
-    else if (!bp_rs_patron_en(&cuadro, t, false, m->mem->dentro, surf, b->caja)) b->dentro = NULL;
+    else if (!bp_rs_patron_en(&cuadro, t, false, false, m->mem->dentro, surf, b->caja)) b->dentro = NULL;
     bp_path_free(&cuadro);
     return b->dentro != NULL;
 }

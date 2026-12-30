@@ -22,6 +22,14 @@
  * triángulos de una malla, por ejemplo. Eso, si la imagen se pinta por centros: con su borde (kripta_imagen_borde.inc), tanto
  * ése como los girados llevan su cobertura, y la imagen se alarga o se encoge por el lado común.
  *
+ * Lo que es más fino que un píxel no puede ir con la máscara: ninguno queda cubierto a medias, y no se vería nada. Un recorte de varios
+ * rectángulos de ejes, o con demasiados bordes para lo de arriba, va con ella menos ahí (fino, bp_rs_barrer_fino): las figuras que miden
+ * un píxel o menos de ancho o de alto llevan su cobertura, y las demás se quedan como estaban. En los trayectos con curvas no se sabe
+ * lo que mide cada una: la llevan los píxeles a medias que no tienen al lado ninguno cubierto entero. Las dos cosas se miran en el
+ * sitio, y si va así o no, con el trayecto y la página enteros, también lo que no se ve (bp_path.sin_ver): en una ventana sale como en la
+ * página. Lo que podría pasar del tope de píxeles a medias no va así en ninguna, ni el texto, ni lo que no pinta la página
+ * directamente (bp_rs_admite_fino). Un relleno con patrón, igual.
+ *
  * Dos objetos seguidos con el mismo borde no son independientes. Si S y T cubren s y c de un píxel cuyo fondo es B, componerlos
  * como si lo fueran deja ver (1 - s)(1 - c) B. Por eso se recuerda lo que hizo la última pieza en cada píxel y, si sigue como quedó,
  * se mira hacia dónde crece la cobertura de cada una (bp_rs_mismo_lado):
@@ -37,6 +45,7 @@ _Static_assert(BP_RESUMIDAS_MAX >= 65536, "bp_path_en_pagina");
 #define BP_RS_PUNTOS 65536  /* con más, la máscara */
 #define BP_RS_LADOS 64      /* con más, no se mira si comparte un lado con una imagen */
 #define BP_RS_BORDES 4096   /* y con más filas de borde que éstas y un borde cada 16 píxeles de la caja: costaría más que pintar */
+#define BP_RS_FINOS 16      /* hasta estas veces más, solo lo más fino que un píxel (bp_rs_barrer_fino) */
 #define BP_RS_LEJOS 1e9     /* y con puntos más lejos que esto, en píxeles: el barrido redondea y se saldría de la caja */
 #define BP_RS_MEDIOS 131072 /* y con más píxeles a medias */
 /* Los que se recuerdan de las piezas de antes: todos los de una página o una banda corrientes. Con poca memoria, los que quepan en la
@@ -70,6 +79,7 @@ typedef struct {
 /* Lo que se guarda de una superficie mientras se pinta en ella. */
 typedef struct {
     uint8_t *cob;    /* cobertura del trayecto que se está barriendo, w x h; fuera de eso, a 0 */
+    uint8_t *fina;   /* lo mismo con un píxel más por cada lado, (w + 2) x (h + 2), con sitio para el doble (bp_rs_barrer_fino) */
     uint8_t *orla;   /* 2 w: la de las filas de encima y de debajo de la superficie, si hacen falta */
     uint8_t *marco;  /* (w + 2) x (h + 2): en una ventana, su cobertura con un píxel más por cada lado (bp_rs_barrer) */
     uint8_t *costado; /* 2 (h + 2): en una ventana, la de las columnas de su izquierda y de su derecha (bp_rs_costado) */
@@ -92,6 +102,7 @@ typedef struct {
     bp_mat ctm;
     bool even_odd;
     bool duro;     /* va con la máscara */
+    bool fino;     /* va con la máscara, menos lo más fino que un píxel */
     bool recto;    /* y es un rectángulo de una textura, o girado: con un sombreado, deja de ir */
     bool repetido; /* el trayecto de otro de fuera: no añade nada */
     bool activo;
@@ -163,9 +174,16 @@ static bool bp_rs_apuntar(const bp_gstate *gs, bp_path *path, bool even_odd, int
 static bool bp_rs_apuntar_debajo(const bp_gstate *gs, bp_path *path, bool even_odd, int w, int h);
 static bool bp_rs_de_ejes(const bp_path *path, bp_mat m);
 static bool bp_rs_mismo(const bp_path *a, const bp_mat *ma, bool ea, const bp_path *b, const bp_mat *mb, bool eb);
-static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]);
+static int bp_rs_medir(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]);
+static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]) {
+    return bp_rs_medir(path, m, ancho, alto, caja) == 1 && path->sub_len > 0;
+}
+static bool bp_rs_puede_fino(const bp_path *path, bp_mat m, int ancho, int alto);
+/* c, la caja que deja viva la máscara del último recorte de gs, con lo que él cubra sin llegar a ella: aún se puede activar. */
+static bool bp_rs_caja_viva(const bp_gstate *gs, int c[4]);
 static void bp_rs_patron_acabar(void);
-static bool bp_rs_patron_en(bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, const bp_surface *surf, int caja[4]);
+/* fino: con lados de ejes, o demasiados bordes, lo más fino que un píxel también (bp_rs_barrer_fino); si no, nada. */
+static bool bp_rs_patron_en(bp_path *path, bp_mat ctm, bool even_odd, bool fino, uint8_t *mask, const bp_surface *surf, int caja[4]);
 static bool bp_rs_de_recorte(const bp_path *path, bp_mat ctm, bool even_odd);
 static bool bp_rs_c1_vale(bp_rs_entrada *e);
 static bool bp_rs_misma_regla(const bp_path *path, bp_mat ctm);
@@ -269,6 +287,7 @@ static void bp_rs_podar(int tope) {
 
 static void bp_rs_memoria_soltar(bp_rs_memoria *t) {
     free(t->cob);
+    free(t->fina);
     free(t->orla);
     free(t->costado);
     free(t->marco);

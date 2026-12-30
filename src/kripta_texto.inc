@@ -33,6 +33,7 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf, int num_threads) {
         if (r->ruta.pt_len <= 0) bp_path_rect(&r->ruta, -16.0, -16.0, 1.0, 1.0);
         bp_mat ctm = gs->ctm;
         gs->ctm = bp_mat_identity();
+        r->ruta.de_texto = true;
         bp_apply_pending_clip(gs, &r->ruta, 1, surf->w, surf->h, num_threads);
         gs->ctm = ctm;
     }
@@ -49,6 +50,7 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf, int num_threads) {
 static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx *rel, bp_path *ruta,
                          bool rellena, bool traza, double grosor, bp_surface *surf, int depth, bp_pt *extremos) {
     const bool objeto = rellena && traza && bp_rt_aparte(gs);
+    ruta->de_texto = true;
     if (gs->aplazado && (objeto || gs->smask_dict || (rellena && gs->fill_cs == BP_CS_PATTERN) ||
                          (traza && gs->stroke_cs == BP_CS_PATTERN))) {
         bp_ld_sin_aplazar(gs, surf, depth);

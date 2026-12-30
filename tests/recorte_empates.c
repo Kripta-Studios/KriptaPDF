@@ -36,7 +36,7 @@ static void escena(texto *t, int e) {
     const char *const regla = e % 2 ? "W* n" : "W n";
     if (e % 4 == 3) {
         poner(t, "q ");
-        circulos(t, &s, 60);
+        circulos(t, &s, e % 8 == 3 ? 60 : 900);
         poner(t, "%s 0 0 200 200 re f Q ", regla);
         return;
     }

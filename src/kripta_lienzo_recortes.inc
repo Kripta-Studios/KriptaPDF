@@ -337,6 +337,8 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     n->ruta.resumidas = NULL; /* es un rectángulo o no hay nada: no hacen falta */
     n->ruta.resumidas_vista = NULL;
     n->ruta.resumidas_len = n->ruta.resumidas_cap = 0;
+    n->ruta.sin_ver = NULL; /* es un rectángulo o no hay nada: no hacen falta */
+    n->ruta.sin_ver_len = n->ruta.sin_ver_cap = 0;
     n->ruta.pts = n->pts;
     n->ruta.subs = n->subs;
     n->ruta.pt_len = n->ruta.pt_cap = puntos;

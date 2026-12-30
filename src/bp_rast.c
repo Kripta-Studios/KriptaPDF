@@ -105,12 +105,15 @@ void bp_path_reset(bp_path *p) {
     p->resumidas_len = 0;
     p->pagina_puntos = 0;
     p->con_pagina = false;
+    p->curvas_largo[0] = p->curvas_largo[1] = 0.0;
     p->con_curvas = false;
     p->caro = false;
     p->faltan_cajas = 0;
     p->cajas_sin_ver = 0;
     p->caja_baja = false;
     p->cajas_fuera = 0;
+    p->sin_ver_len = 0;
+    p->de_texto = false;
     p->caja_cierra = false;
     p->con_fuera = false;
     p->sello = 0;
@@ -131,6 +134,7 @@ void bp_path_free(bp_path *p) {
     free(p->subs);
     free(p->resumidas);
     free(p->resumidas_vista);
+    free(p->sin_ver);
     memset(p, 0, sizeof(*p));
 }
 
@@ -687,6 +691,16 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
     if (ver && m < n - 1 && vista->pagina[0] < vista->pagina[2]) {
         const double de[8] = {x0, y0, x1, y1, x2, y2, x3, y3};
         cubica_apuntar(p, de, n, m + 1, vista);
+    }
+    if (vista && !(kx.dir && ky.dir)) { /* lo mismo para bp_rs_cabe, sin recortar a la página */
+        double largo[2] = {fabs(x1 - x0) + fabs(x2 - x1) + fabs(x3 - x2), fabs(y1 - y0) + fabs(y2 - y1) + fabs(y3 - y2)};
+        bp_pt antes = {p->cur_x, p->cur_y};
+        for (int i = 0; i <= m; antes = d[i++]) {
+            largo[0] -= fabs(d[i].x - antes.x);
+            largo[1] -= fabs(d[i].y - antes.y);
+        }
+        p->curvas_largo[0] += largo[0];
+        p->curvas_largo[1] += largo[1];
     }
     p->pt_len += m + 1;
     if (sella) p->sello_pts = p->pt_len;

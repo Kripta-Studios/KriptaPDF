@@ -61,7 +61,7 @@ static bool bp_rs_de_recorte(const bp_path *path, bp_mat ctm, bool even_odd) {
     const bp_rs_marco *m = bp_rs_tls;
     for (int k = 0; m && k < m->n; k++) {
         const bp_rs_entrada *e = &m->e[k];
-        if (!e->activo || e->ruta.sub_len != path->sub_len) continue;
+        if (!e->activo || e->fino || e->ruta.sub_len != path->sub_len) continue;
         if (e->ruta.pt_len != path->pt_len && !e->ruta.resumida && !path->resumida) continue;
         if (e->even_odd == (even_odd && !bp_rs_misma_regla(path, ctm)) && bp_rs_misma_matriz(&e->ctm, &ctm) &&
             bp_rs_mismo_trayecto(&e->ruta, path)) return !bp_rs_de_ejes(path, ctm);
@@ -132,11 +132,27 @@ __attribute__((noinline)) static bool bp_rs_imagen_comparte(const bp_gstate *gs)
     return false;
 }
 
-/* La caja de path, en caja; false si no lleva cobertura: demasiados puntos o bordes, o puntos demasiado lejos. En una ventana los puntos
- * y los bordes se cuentan en la página entera, contra su área: en una estrecha no pueden ser demasiados unos que en la página no lo son, ni
- * al revés. De una curva que no se ve entera, los vértices que tendría allí. */
-static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]) {
-    if (path->pt_len <= 0 || path->pt_len + path->pagina_puntos > BP_RS_PUNTOS || path->sub_len <= 0) return false;
+/* ¿Caben en BP_RS_MEDIOS los píxeles por los que pasa path? Como mucho son lo que recorre a lo ancho y a lo alto; una curva resumida
+ * cuenta lo mismo que entera, y lo que cae fuera de la página, también. */
+static bool bp_rs_cabe(const bp_path *path, bp_mat m) {
+    double x = path->curvas_largo[0], y = path->curvas_largo[1];
+    for (int i = 0; i < path->sub_len; i++) {
+        const bp_pt *q = &path->pts[path->subs[i].start];
+        const int n = BP_SUB_COUNT(&path->subs[i]);
+        for (int j = 0; j < n; j++) {
+            x += fabs(q[j + 1 < n ? j + 1 : 0].x - q[j].x);
+            y += fabs(q[j + 1 < n ? j + 1 : 0].y - q[j].y);
+        }
+    }
+    return (fabs(m.a) + fabs(m.b)) * x + (fabs(m.c) + fabs(m.d)) * y + (path->faltan_cajas > 0 ? path->cajas_largo : 0.0) <= BP_RS_MEDIOS;
+}
+
+/* La caja de path, en caja; 0 si no lleva cobertura: demasiados puntos o bordes, o puntos demasiado lejos; 1 si la lleva, y -1 si por sus
+ * bordes solo puede llevarla lo más fino que un píxel, o -2 si además podría pasar de BP_RS_MEDIOS. En una ventana los puntos y los bordes
+ * se cuentan en la página entera, contra su área: en una estrecha no pueden ser demasiados unos que en la página no lo son, ni al revés. De
+ * una curva que no se ve entera, los vértices que tendría allí. */
+static int bp_rs_medir(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]) {
+    if (path->pt_len + path->pagina_puntos > BP_RS_PUNTOS || (path->sub_len <= 0 && path->faltan_cajas == 0)) return 0;
     const double w = ancho, h = alto, *e = bp_c1_entera, suya[4] = {0.0, 0.0, w, h};
     if (!(e[0] < e[2] && e[1] < e[3])) e = suya;
     double x0 = w, x1 = 0.0, y0 = h, y1 = 0.0;
@@ -148,7 +164,7 @@ static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, in
     if (path->con_pagina) {
         const double *c = path->pagina_borde;
         for (int k = 0; k < 2; k++) {
-            if (!(c[k] >= -BP_RS_LEJOS && c[k + 2] <= BP_RS_LEJOS)) return false;
+            if (!(c[k] >= -BP_RS_LEJOS && c[k + 2] <= BP_RS_LEJOS)) return 0;
             g[k] = fmin(g[k], fmin(fmax(c[k], e[k]), e[k + 2]));
             g[k + 2] = fmax(g[k + 2], fmin(fmax(c[k + 2], e[k]), e[k + 2]));
         }
@@ -160,7 +176,7 @@ static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, in
         double antes = 0.0;
         for (int j = 0; j < BP_SUB_COUNT(u); j++) {
             double x = m.a * q[j].x + m.c * q[j].y + m.e, y = m.b * q[j].x + m.d * q[j].y + m.f;
-            if (!(fabs(x) <= BP_RS_LEJOS && fabs(y) <= BP_RS_LEJOS)) return false; /* tampoco si no es un número */
+            if (!(fabs(x) <= BP_RS_LEJOS && fabs(y) <= BP_RS_LEJOS)) return 0; /* tampoco si no es un número */
             const double gx = fmin(fmax(x, e[0]), e[2]), gy = fmin(fmax(y, e[1]), e[3]);
             g[0] = fmin(g[0], gx);
             g[1] = fmin(g[1], gy);
@@ -182,10 +198,125 @@ static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, in
     caja[3] = y1 < h - 2.0 ? (int)y1 + 2 : alto;
     if (caja[0] > caja[2]) caja[0] = caja[2];
     if (caja[1] > caja[3]) caja[1] = caja[3];
-    return bordes <= BP_RS_BORDES + 0.0625 * (g[2] - g[0]) * (g[3] - g[1]);
+    const double tope = BP_RS_BORDES + 0.0625 * (g[2] - g[0]) * (g[3] - g[1]);
+    if (bordes <= tope) return 1;
+    return !(bordes <= BP_RS_FINOS * tope) ? 0 : bp_rs_cabe(path, m) ? -1 : -2;
 }
 
-/* path va a recortar: deja contado lo que tendrían sus curvas en la página entera. Con lo que sale rápido, si basta: si bp_rs_encajar dice
+static int bp_rs_por_valor(const void *a, const void *b) {
+    const double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+/* Una coordenada en partes de píxel (bp_rs_area). Se mueve con la ventana sin que cambie nada, y con margen: un lado justo entre dos
+ * partes no puede depender del último bit. Lo que mide hasta un píxel justo es fino: cada lado puede haberse ido media parte. */
+#define BP_RS_UNO 128
+#define BP_RS_FINO (BP_RS_UNO + 1)
+static inline double bp_rs_partes(double v) { return floor(v * BP_RS_UNO + (0.5 + 1e-4)); }
+
+/* ¿Puede dejar path, de lados de ejes, una figura de un píxel o menos? No, si son cajas de más que no se pisan, ni si no tiene dos lados
+ * paralelos a menos de eso. Con muchos trayectos en la página entera no se mira: costaría más que pintar. */
+#define BP_RS_FINOS_MAX BP_SIN_VER /* bp_rs_area mira, en cada altura distinta, todos los lados vivos: crece con el cuadrado */
+typedef struct { double c[4]; } bp_rs_rect;
+static int bp_rs_por_x(const void *a, const void *b) { return bp_rs_por_valor(a, b); }
+static bool bp_rs_cajas_gordas(const bp_path *path, bp_mat m) {
+    const int todas = path->sub_len + path->faltan_cajas;
+    bp_rs_rect pocas[16], *r = todas <= 16 ? pocas : (bp_rs_rect *)malloc((size_t)todas * sizeof(*r));
+    bool si = r != NULL;
+    for (int i = path->sub_len; si && i < todas; i++) {
+        double *c = r[i].c;
+        for (int k = 0; k < 4; k++) c[k] = bp_rs_partes(path->sin_ver[i - path->sub_len][k]);
+        si = c[2] - c[0] > BP_RS_FINO && c[3] - c[1] > BP_RS_FINO;
+    }
+    for (int i = 0; si && i < path->sub_len; i++) {
+        const bp_pt *q = &path->pts[path->subs[i].start];
+        const int n = BP_SUB_COUNT(&path->subs[i]);
+        si = n == 4 || (n == 5 && q[4].x == q[0].x && q[4].y == q[0].y);
+        if (!si) break;
+        double *c = r[i].c;
+        bp_pt a, b;
+        bp_mat_apply(m, q[0].x, q[0].y, &a.x, &a.y);
+        bp_mat_apply(m, q[2].x, q[2].y, &b.x, &b.y); /* de lados de ejes, la esquina opuesta */
+        c[0] = bp_rs_partes(fmin(a.x, b.x));
+        c[1] = bp_rs_partes(fmin(a.y, b.y));
+        c[2] = bp_rs_partes(fmax(a.x, b.x));
+        c[3] = bp_rs_partes(fmax(a.y, b.y));
+        si = c[2] - c[0] > BP_RS_FINO && c[3] - c[1] > BP_RS_FINO;
+    }
+    if (si) qsort(r, (size_t)todas, sizeof(*r), bp_rs_por_x);
+    for (int i = 0; si && i < todas; i++)
+        for (int j = i + 1; si && j < todas && r[j].c[0] < r[i].c[2]; j++) si = r[j].c[1] >= r[i].c[3] || r[j].c[3] <= r[i].c[1];
+    if (r != pocas) free(r);
+    return si;
+}
+
+/* Los píxeles de la página entera, e, por los que pasa el borde de una caja, en partes: como mucho, los que puede dejar a medias. */
+static int64_t bp_rs_tocados(const double c[4], const double e[4]) {
+    int64_t p[4], n[2];
+    for (int k = 0; k < 4; k++) p[k] = (int64_t)bp_clampd(c[k], (e[k & 1] - 1.0) * BP_RS_UNO, (e[(k & 1) + 2] + 1.0) * BP_RS_UNO);
+    for (int k = 0; k < 2; k++) n[k] = (int64_t)floor((double)p[k + 2] / BP_RS_UNO) - (int64_t)floor((double)p[k] / BP_RS_UNO) + 1;
+    return n[0] <= 2 || n[1] <= 2 ? n[0] * n[1] : 2 * (n[0] + n[1]);
+}
+
+/* Solo lo que pinta la página directamente: una celda, un grupo o un formulario pueden ir en otra superficie según la ventana. */
+static bool bp_rs_admite_fino(const bp_rs_marco *m, const bp_path *path) {
+    return m->depth == 0 && !(m->surf->muestras > 0.0f) && !path->de_texto;
+}
+
+static bool bp_rs_puede_fino(const bp_path *path, bp_mat m, int ancho, int alto_) {
+    if ((int64_t)path->sub_len + path->faltan_cajas > BP_RS_FINOS_MAX || path->pt_len + 4LL * path->faltan_cajas > 4 * BP_RS_FINOS_MAX ||
+        path->sin_ver_len != path->faltan_cajas || bp_rs_cajas_gordas(path, m)) return false;
+    const double suya[4] = {0.0, 0.0, ancho, alto_}, *e = bp_c1_entera[0] < bp_c1_entera[2] && bp_c1_entera[1] < bp_c1_entera[3] ? bp_c1_entera : suya;
+    int64_t tocados = 0;
+    double corto[256];
+    const size_t n = (size_t)path->pt_len + 2u * (size_t)path->faltan_cajas;
+    double *v = 2u * n <= 256u ? corto : (double *)malloc(2u * n * sizeof(double));
+    if (!v) {
+        bp_pintura_dudosa();
+        return false;
+    }
+    size_t nx = 0, ny = 0; /* las x desde el principio, y las y desde el final */
+    for (int i = 0; i < path->faltan_cajas; i++) {
+        const double *q = path->sin_ver[i];
+        double c[4];
+        for (int k = 0; k < 4; k++) c[k] = bp_rs_partes(q[k]);
+        for (int k = 0; k < 4; k++) {
+            if (!(q[(k ^ 1) & 1 ? 3 : 2] - q[(k ^ 1) & 1] > BP_RS_EJES)) continue;
+            if (k & 1) v[2u * n - ++ny] = c[k];
+            else v[nx++] = c[k];
+        }
+        tocados += bp_rs_tocados(c, e);
+    }
+    for (int i = 0; i < path->sub_len; i++) {
+        const bp_pt *q = &path->pts[path->subs[i].start];
+        const int k = BP_SUB_COUNT(&path->subs[i]);
+        const bool caja = k == 4 || (k == 5 && q[4].x == q[0].x && q[4].y == q[0].y); /* de lados de ejes */
+        for (int j = 0; j < k; j++) {
+            bp_pt a, b;
+            bp_mat_apply(m, q[j].x, q[j].y, &a.x, &a.y);
+            bp_mat_apply(m, q[j + 1 < k ? j + 1 : 0].x, q[j + 1 < k ? j + 1 : 0].y, &b.x, &b.y);
+            if (caja && j == 0) bp_mat_apply(m, q[2].x, q[2].y, &b.x, &b.y);
+            if (!caja || j == 0)
+                tocados += bp_rs_tocados((double[4]){bp_rs_partes(fmin(a.x, b.x)), bp_rs_partes(fmin(a.y, b.y)), bp_rs_partes(fmax(a.x, b.x)),
+                                                     bp_rs_partes(fmax(a.y, b.y))}, e);
+            if (caja && j == 0) bp_mat_apply(m, q[1].x, q[1].y, &b.x, &b.y);
+            const bool alto = fabs(b.y - a.y) > BP_RS_EJES, ancho = fabs(b.x - a.x) > BP_RS_EJES;
+            if (alto) v[nx++] = bp_rs_partes(a.x);
+            else if (ancho) v[2u * n - ++ny] = bp_rs_partes(a.y);
+        }
+    }
+    bool puede = false;
+    for (int eje = 0; eje < 2 && tocados <= BP_RS_MEDIOS; eje++) {
+        double *p = eje ? v + (2u * n - ny) : v;
+        const size_t c = eje ? ny : nx;
+        qsort(p, c, sizeof(*p), bp_rs_por_valor);
+        for (size_t i = 1; i < c && !puede; i++) puede = p[i] - p[i - 1] <= BP_RS_FINO && p[i] > p[i - 1];
+    }
+    if (v != corto) free(v);
+    return puede;
+}
+
+/* path va a recortar: deja contado lo que tendrían sus curvas en la página entera. Con lo que sale rápido, si basta: si bp_rs_medir dice
  * lo mismo con lo más que puede medir y con lo menos. */
 static void bp_rs_en_pagina(bp_path *path, bp_mat m, int ancho, int alto) {
     if (path->resumidas_len == 0) return;
@@ -194,10 +325,10 @@ static void bp_rs_en_pagina(bp_path *path, bp_mat m, int ancho, int alto) {
     const double margen = bp_path_en_pagina(path, false, grande);
     if (margen > 0.0) {
         t[4] += margen;
-        const bool mas = bp_rs_encajar(path, m, ancho, alto, caja);
+        const int mas = bp_rs_medir(path, m, ancho, alto, caja);
         t[4] -= 2.0 * margen;
         memcpy(t, grande, sizeof(grande));
-        if (mas != bp_rs_encajar(path, m, ancho, alto, caja)) bp_path_en_pagina(path, true, grande);
+        if (mas != bp_rs_medir(path, m, ancho, alto, caja)) bp_path_en_pagina(path, true, grande);
     }
     path->resumidas_len = 0;
 }
@@ -270,10 +401,23 @@ static bp_rs_entrada *bp_rs_repite(bp_rs_marco *m, const bp_path *path, bp_mat c
     for (int k = 0; k < m->n; k++) {
         bp_rs_entrada *e = &m->e[k];
         if (e->nivel > nivel) continue;
-        if (e->duro && bp_rs_mismo(&e->ruta, &e->ctm, e->even_odd, path, &ctm, even_odd)) return e;
+        if ((e->duro || e->fino) && bp_rs_mismo(&e->ruta, &e->ctm, e->even_odd, path, &ctm, even_odd)) return e;
         if (e->even_odd == even_odd && bp_rs_misma_matriz(&e->ctm, &ctm) && bp_rs_mismo_trayecto(&e->ruta, path)) return e;
     }
     return NULL;
+}
+
+static bool bp_rs_caja_viva(const bp_gstate *gs, int c[4]) {
+    const bp_rs_marco *m = bp_rs_tls;
+    if (!m || m->roto != BP_RS_SANO || m->n == 0 || !m->e[m->n - 1].fino || m->e[m->n - 1].nivel != bp_rs_nivel(m, gs)) return true;
+    const int *e = m->e[m->n - 1].caja;
+    if (e[0] >= e[2] || e[1] >= e[3]) return true;
+    const bool nada = c[0] >= c[2] || c[1] >= c[3];
+    for (int k = 0; k < 2; k++) {
+        if (nada || e[k] < c[k]) c[k] = e[k];
+        if (nada || e[k + 2] > c[k + 2]) c[k + 2] = e[k + 2];
+    }
+    return true;
 }
 
 /* Se deja de apuntar en gs. Si el lote no lleva todo lo pendiente, se activa ahora: luego ya no se podría, y su borde dependería de
@@ -334,9 +478,12 @@ static bool bp_rs_apuntar(const bp_gstate *gs, bp_path *path, bool even_odd, int
     e->primero = !bp_rs_en_c1(gs);
     e->n = 0;
     e->firma = 0;
-    const bool cabe = bp_rs_encajar(path, gs->ctm, w, h, e->caja), ejes = bp_rs_de_ejes(path, gs->ctm);
+    const int mide = bp_rs_medir(path, gs->ctm, w, h, e->caja);
+    const bool cabe = mide == 1 && path->sub_len > 0, ejes = bp_rs_de_ejes(path, gs->ctm);
     const bool girado = !ejes && !(path->resumida && path->curva_fuera) && !path->faltan_cajas && bp_rs_girado(path, gs->ctm);
-    e->duro = ejes || girado || !cabe;
+    e->fino = mide != 0 && !girado && bp_rs_admite_fino(m, path) &&
+              (ejes ? path->sub_len + path->faltan_cajas > 1 && bp_rs_puede_fino(path, gs->ctm, w, h) : mide == -1);
+    e->duro = !e->fino && (ejes || girado || !cabe);
     e->recto = cabe && (girado || (ejes && m->surf->muestras > 1.0f));
     m->n++;
     if (!e->duro) m->pendientes++;
@@ -368,7 +515,7 @@ static void bp_rs_saldar(const bp_rs_marco *m) {
 
 static bool bp_rs_medio(bp_rs_entrada *e, uint32_t i, float c) {
     if (e->n == e->cap) {
-        if (e->n >= BP_RS_MEDIOS) return false;
+        if (e->n >= (e->fino ? 2u : 1u) * BP_RS_MEDIOS) return false; /* el fino no llega: bp_rs_cabe, bp_rs_tocados */
         const size_t cap = e->cap ? 2u * e->cap : 256u;
         bp_rs_px *q = (bp_rs_px *)realloc(e->px, cap * sizeof(*q));
         if (!q) {
@@ -666,9 +813,258 @@ static bool bp_rs_barrer_repartido(bp_rs_tajo *t, int nt) {
     return true;
 }
 
+/* Recorta mask, con lo vivo dentro de caja, con la máscara de siempre, como bp_recortar_mascara. */
+static void bp_rs_cortar(const bp_rs_marco *m, const bp_rs_entrada *e, const bp_path *ruta, uint8_t *mask, int caja[4]) {
+    const int w = m->surf->w, h = m->surf->h;
+    if (bp_rast_clip_caja(ruta, e->ctm, e->even_odd, mask, w, h, caja, true) >= 0) return;
+    bp_rast_clip_filas(ruta, e->ctm, e->even_odd, mask, w, h, caja[1], caja[3], m->nt);
+}
+
+/* El área de un trayecto de lados de ejes, exacta y en enteros, en partes de píxel: una raya más baja que una de las cuatro subfilas no se
+ * pierde entre dos. Lo que mide un píxel o menos a lo ancho o a lo alto, de lado a lado y aunque siga fuera de la caja, deja una marca en los píxeles que toca. */
+#define BP_RS_MARCA 0x8000u /* el área llega a 0x4000 */
+typedef struct { int x, y0, y1, dir; } bp_rs_vertical;
+static int bp_rs_por_y(const void *a, const void *b) {
+    const bp_rs_vertical *p = (const bp_rs_vertical *)a, *q = (const bp_rs_vertical *)b;
+    return p->y0 != q->y0 ? (p->y0 > q->y0) - (p->y0 < q->y0) : (p->x > q->x) - (p->x < q->x);
+}
+static int bp_rs_por_entero(const void *a, const void *b) {
+    const int p = *(const int *)a, q = *(const int *)b;
+    return (p > q) - (p < q);
+}
+
+/* Suma en area, de paso columnas, la parte de la caja [x0, x1) x [y0, y1) que cae en z, en partes de píxel (suma), y la marca (fina). */
+static void bp_rs_sumar_caja(uint16_t *area, size_t paso, const int z[4], int x0, int y0, int x1, int y1, bool suma, bool fina) {
+    if (x0 < z[0] * BP_RS_UNO) x0 = z[0] * BP_RS_UNO;
+    if (y0 < z[1] * BP_RS_UNO) y0 = z[1] * BP_RS_UNO;
+    if (x1 > z[2] * BP_RS_UNO) x1 = z[2] * BP_RS_UNO;
+    if (y1 > z[3] * BP_RS_UNO) y1 = z[3] * BP_RS_UNO;
+    if (x0 >= x1 || y0 >= y1) return;
+    const int a = x0 / BP_RS_UNO, b = (x1 - 1) / BP_RS_UNO;
+    const unsigned marca = fina ? BP_RS_MARCA : 0u;
+    for (int y = y0 / BP_RS_UNO; y * BP_RS_UNO < y1; y++) {
+        uint16_t *f = area + (size_t)y * paso;
+        const int alto = !suma ? 0 : ((y + 1) * BP_RS_UNO < y1 ? (y + 1) * BP_RS_UNO : y1) - (y * BP_RS_UNO > y0 ? y * BP_RS_UNO : y0);
+        if (a == b) {
+            f[a] = (uint16_t)((f[a] + (unsigned)((x1 - x0) * alto)) | marca);
+            continue;
+        }
+        f[a] = (uint16_t)((f[a] + (unsigned)(((a + 1) * BP_RS_UNO - x0) * alto)) | marca);
+        for (int x = a + 1; x < b; x++) f[x] = (uint16_t)((f[x] + (unsigned)(BP_RS_UNO * alto)) | marca);
+        f[b] = (uint16_t)((f[b] + (unsigned)((x1 - b * BP_RS_UNO) * alto)) | marca);
+    }
+}
+
+/* En area, a 0, lo que cubre ruta de cada píxel de z, en 1/16384, y las marcas de lo más estrecho que un píxel; tumbada, solo las de lo más
+ * bajo. false sin memoria. */
+static bool bp_rs_area(const bp_path *ruta, bp_mat m, bool even_odd, bool tumbada, uint16_t *area, size_t paso, const int z[4]) {
+    if (tumbada) m = (bp_mat){m.b, m.a, m.d, m.c, m.f, m.e};
+    const int k0 = tumbada ? 1 : 0, k1 = 1 - k0;
+    const double c[4] = {z[k0] - 4.0, z[k1] - 4.0, z[k0 + 2] + 4.0, z[k1 + 2] + 4.0}; /* más allá, lo que no se ve puede ir en otro sitio */
+    const size_t n = (size_t)ruta->pt_len;
+    bp_rs_vertical *v = (bp_rs_vertical *)malloc(n * (sizeof(*v) + 3u * sizeof(int)));
+    if (!v) return false;
+    int *ys = (int *)(v + n), *vivos = ys + 2u * n;
+    size_t nv = 0, ny = 0, na = 0, entra = 0;
+    for (int i = 0; i < ruta->sub_len; i++) {
+        const bp_pt *q = &ruta->pts[ruta->subs[i].start];
+        const int k = BP_SUB_COUNT(&ruta->subs[i]);
+        for (int j = 0; j < k; j++) {
+            bp_pt a, b;
+            bp_mat_apply(m, q[j].x, q[j].y, &a.x, &a.y);
+            bp_mat_apply(m, q[j + 1 < k ? j + 1 : 0].x, q[j + 1 < k ? j + 1 : 0].y, &b.x, &b.y);
+            const int x = (int)bp_rs_partes(bp_clampd(a.x, c[0], c[2])), y0 = (int)bp_rs_partes(bp_clampd(a.y, c[1], c[3])),
+                      y1 = (int)bp_rs_partes(bp_clampd(b.y, c[1], c[3]));
+            if (y0 == y1 || fabs(b.y - a.y) <= BP_RS_EJES) continue;
+            v[nv++] = (bp_rs_vertical){x, y0 < y1 ? y0 : y1, y0 < y1 ? y1 : y0, y0 < y1 ? 1 : -1};
+            ys[ny++] = y0;
+            ys[ny++] = y1;
+        }
+    }
+    qsort(v, nv, sizeof(*v), bp_rs_por_y);
+    qsort(ys, ny, sizeof(*ys), bp_rs_por_entero);
+    for (size_t t = 0; t + 1 < ny; t++) { /* entre dos alturas seguidas, los mismos lados, por orden de x */
+        const int y0 = ys[t], y1 = ys[t + 1];
+        if (y0 == y1) continue;
+        size_t quedan = 0;
+        for (size_t k = 0; k < na; k++) if (v[vivos[k]].y1 > y0) vivos[quedan++] = vivos[k];
+        na = quedan;
+        for (; entra < nv && v[entra].y0 <= y0; entra++) {
+            size_t k = na++;
+            for (; k > 0 && v[vivos[k - 1]].x > v[entra].x; k--) vivos[k] = vivos[k - 1];
+            vivos[k] = (int)entra;
+        }
+        int vuelta = 0, x0 = 0;
+        for (size_t k = 0; k < na; k++) {
+            const bp_rs_vertical *l = &v[vivos[k]];
+            const bool antes = even_odd ? vuelta & 1 : vuelta != 0;
+            vuelta += l->dir;
+            while (k + 1 < na && v[vivos[k + 1]].x == l->x) vuelta += v[vivos[++k]].dir; /* a la vez: su orden depende de dónde empiecen */
+            const bool ahora = even_odd ? vuelta & 1 : vuelta != 0;
+            if (!antes && ahora) x0 = l->x;
+            if (!antes || ahora || l->x <= x0) continue;
+            const bool fina = l->x - x0 <= BP_RS_FINO;
+            if (!tumbada) bp_rs_sumar_caja(area, paso, z, x0, y0, l->x, y1, true, fina);
+            else if (fina) bp_rs_sumar_caja(area, paso, z, y0, x0, y1, l->x, false, true);
+        }
+    }
+    free(v);
+    return true;
+}
+
+/* bp_rs_barrer para un recorte fino: la máscara de siempre y, con su cobertura, los píxeles a medias de las figuras más finas que un píxel,
+ * que son los que van a la lista. Con lados de ejes, los marcados; con otros, los que no tienen al lado ninguno cubierto entero. */
+typedef struct { uint32_t i; uint8_t antes; } bp_rs_vivo;
+static bool bp_rs_vivo_mas(bp_rs_vivo **v, size_t *n, size_t *cap, uint32_t i, uint8_t antes) {
+    if (*n == *cap) {
+        const size_t mas = *cap ? 2u * *cap : 1024u;
+        bp_rs_vivo *u = (bp_rs_vivo *)realloc(*v, mas * sizeof(*u));
+        if (!u) {
+            bp_pintura_dudosa();
+            return false;
+        }
+        *v = u;
+        *cap = mas;
+    }
+    (*v)[(*n)++] = (bp_rs_vivo){i, antes};
+    return true;
+}
+
+/* A la lista, con la cobertura de él y de los ocho de alrededor, por filas. */
+static bool bp_rs_medio_fino(bp_rs_entrada *e, uint32_t i, const int n[9]) {
+    if (!bp_rs_medio(e, i, (float)n[4] / 255.0f)) return false;
+    float *lado = e->px[e->n - 1u].lado; /* como bp_rs_lado */
+    lado[0] = (float)(n[2] - n[0] + 2 * (n[5] - n[3]) + n[8] - n[6]) / 1020.0f;
+    lado[1] = (float)(n[6] - n[0] + 2 * (n[7] - n[1]) + n[8] - n[2]) / 1020.0f;
+    return true;
+}
+
+/* Lo que bp_rs_area deja de un píxel, en 255 partes: entero, solo si lo está. */
+static inline int bp_rs_en_255(unsigned r) {
+    const unsigned q = r & (BP_RS_MARCA - 1u);
+    return (int)(q >= 16384u ? 255u : q >= 16351u ? 254u : (q * 255u + 8192u) >> 14);
+}
+
+/* c, lo que hay que mirar de mask. cob es de paso columnas y empieza un píxel antes, arriba y a la izquierda; a, la matriz con él. */
+static bool bp_rs_fino_ejes(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, bp_mat a, uint16_t *cob, size_t paso, uint8_t *mask,
+                            int caja[4], const int c[4], bool apunta) {
+    const size_t w = (size_t)m->surf->w;
+    const int z[4] = {c[0], c[1], c[2] + 2, c[3] + 2};
+    const uint64_t marcas = 0x0001000100010001u * BP_RS_MARCA;
+    bp_rs_vivo *v = NULL;
+    size_t n = 0, cap = 0;
+    bool bien = bp_rs_area(ruta, a, e->even_odd, false, cob, paso, z) && bp_rs_area(ruta, a, e->even_odd, true, cob, paso, z);
+    if (!bien) bp_pintura_dudosa();
+    for (int y = c[1]; bien && y < c[3]; y++) {
+        const uint16_t *f = cob + ((size_t)y + 1u) * paso + 1u;
+        for (int x = c[0]; bien && x < c[2];) {
+            uint64_t cuatro = marcas;
+            const int fin = x + 4 <= c[2] ? x + 4 : c[2];
+            if (x + 4 <= c[2]) memcpy(&cuatro, f + x, 8);
+            if ((cuatro & marcas) == 0u) x = fin;
+            for (; bien && x < fin; x++) {
+                const uint16_t *q = f + x;
+                const size_t i = (size_t)y * w + (size_t)x;
+                if (*q < BP_RS_MARCA || !mask[i]) continue;
+                int cerca[9] = {0};
+                cerca[4] = bp_rs_en_255(*q);
+                if (cerca[4] == 0 || cerca[4] == 255) continue;
+                bien = bp_rs_vivo_mas(&v, &n, &cap, (uint32_t)i, mask[i]);
+                if (!bien || !apunta) continue;
+                for (int k = 0; k < 9; k++) cerca[k] = bp_rs_en_255(q[(k / 3 - 1) * (ptrdiff_t)paso + k % 3 - 1]);
+                bien = bp_rs_medio_fino(e, (uint32_t)i, cerca);
+            }
+        }
+    }
+    for (int y = z[1]; y < z[3]; y++) memset(cob + (size_t)y * paso + (size_t)z[0], 0, (size_t)(z[2] - z[0]) * sizeof(*cob)); /* para la próxima */
+    if (bien) bp_rs_cortar(m, e, ruta, mask, caja);
+    for (size_t j = 0; bien && j < n; j++) {
+        const int x = (int)(v[j].i % w), y = (int)(v[j].i / w);
+        mask[v[j].i] = v[j].antes;
+        if (caja[0] >= caja[2] || caja[1] >= caja[3]) caja[0] = x, caja[1] = y, caja[2] = x + 1, caja[3] = y + 1;
+        if (x < caja[0]) caja[0] = x;
+        if (y < caja[1]) caja[1] = y;
+        if (x >= caja[2]) caja[2] = x + 1;
+        if (y >= caja[3]) caja[3] = y + 1;
+    }
+    free(v);
+    return bien;
+}
+
+/* Lo que deja vivo la máscara es lo que bp_rast_cobertura da con más de 127: no hace falta barrer dos veces. */
+static bool bp_rs_fino_curvas(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, uint8_t *cob, size_t paso, uint8_t *mask,
+                              int caja[4], const int c[4], bool apunta) {
+    const size_t w = (size_t)m->surf->w;
+    const ptrdiff_t p = (ptrdiff_t)paso;
+    bool bien = true;
+    bp_rs_cobertura(m, ruta, e->ctm, e->even_odd, cob, -1, -1, (int)paso, m->surf->h + 2, 1);
+    for (int y = caja[1]; y < caja[3]; y++) {
+        uint8_t *g = mask + (size_t)y * w;
+        const uint8_t *f = cob + ((size_t)y + 1u) * paso + 1u;
+        if (y < c[1] || y >= c[3]) {
+            memset(g + caja[0], 0, (size_t)(caja[2] - caja[0]));
+            continue;
+        }
+        memset(g + caja[0], 0, (size_t)(c[0] - caja[0]));
+        memset(g + c[2], 0, (size_t)(caja[2] - c[2]));
+        for (int x = c[0]; x < c[2];) {
+            uint64_t ocho = 1u;
+            const int fin = x + 8 <= c[2] ? x + 8 : c[2];
+            if (x + 8 <= c[2]) memcpy(&ocho, f + x, 8);
+            if (ocho == 0u) memset(g + x, 0, 8);
+            if (ocho == 0u || ocho == UINT64_MAX) x = fin;
+            for (; x < fin; x++) {
+                const uint8_t *q = f + x;
+                if (*q == 255 || !g[x]) continue;
+                bool lleno = *q == 0 || q[-1] == 255 || q[1] == 255;
+                for (int k = -1; k < 2 && !lleno; k++) lleno = q[k - p] == 255 || q[k + p] == 255;
+                if (lleno) {
+                    if (*q < 128) g[x] = 0;
+                } else if (apunta && bien) {
+                    const int cerca[9] = {q[-p - 1], q[-p], q[1 - p], q[-1], q[0], q[1], q[p - 1], q[p], q[p + 1]};
+                    bien = bp_rs_medio_fino(e, (uint32_t)((size_t)y * w + (size_t)x), cerca);
+                }
+            }
+        }
+    }
+    for (int y = e->caja[1]; y < e->caja[3] + 2; y++) memset(cob + (size_t)y * paso + (size_t)e->caja[0], 0, (size_t)(e->caja[2] + 2 - e->caja[0]));
+    if (bien) memcpy(caja, c, 4 * sizeof(*c));
+    return bien;
+}
+
+static bool bp_rs_barrer_fino(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, uint8_t *mask, int caja[4], bool apunta) {
+    const size_t paso = (size_t)m->surf->w + 2u;
+    int c[4];
+    for (int k = 0; k < 2; k++) {
+        c[k] = e->caja[k] > caja[k] ? e->caja[k] : caja[k];
+        c[k + 2] = e->caja[k + 2] < caja[k + 2] ? e->caja[k + 2] : caja[k + 2];
+    }
+    if (apunta) e->n = 0;
+    if (c[0] >= c[2] || c[1] >= c[3]) { /* no queda nada */
+        for (int y = caja[1]; y < caja[3] && caja[0] < caja[2]; y++)
+            memset(mask + (size_t)y * (size_t)m->surf->w + (size_t)caja[0], 0, (size_t)(caja[2] - caja[0]));
+        caja[2] = caja[0];
+        caja[3] = caja[1];
+        return true;
+    }
+    if (!m->mem->fina) m->mem->fina = (uint8_t *)calloc(paso * ((size_t)m->surf->h + 2u), sizeof(uint16_t));
+    if (!m->mem->fina) {
+        bp_pintura_dudosa();
+        return false;
+    }
+    bp_mat a = e->ctm;
+    a.e += 1.0;
+    a.f += 1.0;
+    const bool bien = bp_rs_de_ejes(ruta, e->ctm) ? bp_rs_fino_ejes(m, e, ruta, a, (uint16_t *)(void *)m->mem->fina, paso, mask, caja, c, apunta)
+                                                  : bp_rs_fino_curvas(m, e, ruta, m->mem->fina, paso, mask, caja, c, apunta);
+    if (!bien && apunta) e->n = 0;
+    return bien;
+}
+
 /* Barre el trayecto de e y deja en mask, con lo vivo dentro de caja, solo lo que cubre algo. Si apunta, los píxeles vivos que
  * cubre a medias van a su lista. Con false, en mask puede faltar ya algo que no cubre. */
 static bool bp_rs_barrer(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, uint8_t *mask, int caja[4], bool apunta) {
+    if (e->fino) return bp_rs_barrer_fino(m, e, ruta, mask, caja, apunta);
     const int w = m->surf->w, h = m->surf->h;
     int c[4] = {e->caja[0] > caja[0] ? e->caja[0] : caja[0], e->caja[1] > caja[1] ? e->caja[1] : caja[1],
                 e->caja[2] < caja[2] ? e->caja[2] : caja[2], e->caja[3] < caja[3] ? e->caja[3] : caja[3]};
@@ -743,11 +1139,9 @@ static bool bp_rs_barrer(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, 
     return bien;
 }
 
-/* Recorte de e con la máscara, como bp_recortar_mascara. */
+/* Recorte de e con la máscara. */
 static void bp_rs_recorte_duro(const bp_rs_marco *m, const bp_rs_entrada *e, uint8_t *mask, int caja[4]) {
-    const int w = m->surf->w, h = m->surf->h;
-    if (bp_rast_clip_caja(&e->ruta, e->ctm, e->even_odd, mask, w, h, caja, true) >= 0) return;
-    bp_rast_clip_filas(&e->ruta, e->ctm, e->even_odd, mask, w, h, caja[1], caja[3], m->nt);
+    bp_rs_cortar(m, e, &e->ruta, mask, caja);
 }
 
 static inline void bp_rs_leer(const bp_surface *surf, const float *r, float p[4]) {
@@ -1090,13 +1484,16 @@ static void bp_rs_cerrar_desde(bp_rs_marco *m, int nivel) {
 
 /* Un relleno con patrón: su trayecto recorta el patrón, y va igual. mask es la del estado, solo vale en caja y se queda con lo que
  * cubre algo; false si tiene que ir con la máscara. Al acabar de pintarlo, bp_rs_patron_acabar. */
-static bool bp_rs_patron_en(bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, const bp_surface *surf, int caja[4]) {
+static bool bp_rs_patron_en(bp_path *path, bp_mat ctm, bool even_odd, bool fino, uint8_t *mask, const bp_surface *surf, int caja[4]) {
     bp_rs_marco *m = bp_rs_tls;
     if (!m || m->surf != surf || m->en_patron || !surf->rgba || bp_fj_sin_pixeles(surf, false)) return false;
     bp_rs_entrada *e = &m->patron;
     e->suelto = false;
     bp_rs_en_pagina(path, ctm, surf->w, surf->h);
-    if (bp_rs_de_ejes(path, ctm) || !bp_rs_encajar(path, ctm, surf->w, surf->h, e->caja)) return false;
+    const bool ejes = bp_rs_de_ejes(path, ctm);
+    const int mide = bp_rs_medir(path, ctm, surf->w, surf->h, e->caja);
+    e->fino = fino && mide != 0 && bp_rs_admite_fino(m, path) && (ejes ? bp_rs_puede_fino(path, ctm, surf->w, surf->h) : mide == -1);
+    if (!e->fino && (ejes || mide != 1)) return false;
     bp_rs_saldar(m);
     e->ctm = ctm;
     e->even_odd = even_odd;
