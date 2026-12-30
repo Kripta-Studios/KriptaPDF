@@ -130,7 +130,6 @@ static int bp_pz_visto(bp_pz_obra *B, double x, double y) {
         bool sin = false;
         for (int s = 0; B->quitado && op->pts && s < op->n_subs && !sin; s++) sin = B->quitado[B->primero[i] + s];
         if (!(sin ? bp_pz_dentro_sin(op, B->quitado + B->primero[i], x, y) : bp_pat_op_hits(op, x, y))) continue;
-        if (arriba >= 0 && op->child && op->child == node->ops[arriba].child) continue; /* pinta lo mismo */
         if (arriba >= 0) {
             B->mal = true;
             break;
