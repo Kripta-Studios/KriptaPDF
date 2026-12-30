@@ -8037,3 +8037,5 @@ void bp_imagen_plan_liberar(bp_imagen_plan *p) {
     free(p->fina.cols);
     free(p);
 }
+
+#include "kripta_ventana_releido.inc"

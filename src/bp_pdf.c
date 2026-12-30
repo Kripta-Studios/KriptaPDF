@@ -3386,6 +3386,7 @@ void bp_trim_caches(bp_doc *doc) {
     if (!doc) return;
     bp_img_vaciar(doc);
     bp_jb2_vaciar(doc);
+    bp_releido_vaciar(doc);
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         free_objstm_slot(&doc->objstm_cache[i]);
@@ -3450,6 +3451,7 @@ void bp_close(bp_doc *doc) {
     if (!doc) return;
     bp_adelanto_esperar(doc);
     bp_jb2_vaciar(doc);
+    bp_releido_vaciar(doc);
 
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         free_objstm_slot(&doc->objstm_cache[i]);

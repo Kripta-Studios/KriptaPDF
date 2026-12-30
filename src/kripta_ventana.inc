@@ -472,11 +472,27 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
         stm->u.stream.data_len > BP_VT_BYTES - bp_vt_mirado) return;
     const bp_val *xobj = bp_dict_get_resolved(m->doc, m->arena, res, "XObject");
     size_t n = 0;
-    uint8_t *d = bp_decode_stream(m->doc, m->arena, stm, &n);
+    if (bp_releido_mudo(m->doc, stm, &n)) { /* solo cuesta */
+        const size_t cobra = (n > stm->u.stream.data_len ? n : stm->u.stream.data_len) + 64;
+        if (cobra <= BP_VT_BYTES - bp_vt_mirado && bp_dec_repetir(m->doc, n)) {
+            bp_vt_mirado += cobra;
+            return;
+        }
+        n = 0;
+    }
+    const unsigned faltas = bp_releido_faltas();
+    uint8_t *d = bp_releido_tomar(m->doc, stm, &n);
+    const bool leido = d == NULL;
+    if (leido) d = bp_decode_stream(m->doc, m->arena, stm, &n);
+    /* Se para antes del final con BP_VT_ESTADOS q, que es siempre igual, o si no queda nada que buscar, que depende de quien lo pinta. */
+    bool mudo = !(m->hay && !apuntar), entero = d != NULL;
     bp_contenido propio = {.res = res, .datos = d, .n = n};
     /* Uno vacío, o que no se puede leer, también cuesta. */
     const size_t coste = (n > stm->u.stream.data_len ? n : stm->u.stream.data_len) + 64;
-    if (n > BP_VT_BYTES - bp_vt_mirado) n = BP_VT_BYTES - bp_vt_mirado;
+    if (n > BP_VT_BYTES - bp_vt_mirado) {
+        n = BP_VT_BYTES - bp_vt_mirado;
+        entero = false;
+    }
     bp_vt_mirado = coste < BP_VT_BYTES - bp_vt_mirado ? bp_vt_mirado + coste : BP_VT_BYTES;
     bp_mat pila[BP_VT_ESTADOS], c = fm;
     unsigned heredas[BP_VT_ESTADOS];
@@ -525,6 +541,7 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
             } else if (l == 2 && memcmp(d + i0, "gs", 2) == 0) {
                 hereda = bp_vt_hereda_gs(m->doc, m->arena, res, nombre, hereda);
             } else if (l == 2 && memcmp(d + i0, "Do", 2) == 0) {
+                mudo = false;
                 const bp_val *o = xobj && xobj->type == BP_VAL_DICT ? bp_dict_get_resolved(m->doc, m->arena, xobj, nombre) : NULL;
                 const bp_val *s = o && o->type == BP_VAL_STREAM ? bp_dict_get_resolved(m->doc, m->arena, o->u.stream.dict, "Subtype") : NULL;
                 if (s && m->doc->oc_hay && !bp_oc_visible(m->doc, m->arena, bp_dict_get(o->u.stream.dict, "OC"))) continue; /* en una capa apagada */
@@ -537,11 +554,13 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
                     m->fuera = fuera;
                 } else if (imagenes && bp_val_is_name(s, "Image") && !m->hay) m->hay = bp_ib_oblicua(c) && !bp_imagen_a_trozos(m->doc, m->arena, o);
             } else if (l == 2 && memcmp(d + i0, "BI", 2) == 0) {
+                mudo = false;
                 m->hay = m->hay || (imagenes && bp_ib_oblicua(c));
                 const uint8_t *p = d + i;
                 bp_saltar_imagen_linea(m->doc, m->arena, res, &saldo_inl, &p, d + n);
                 i = (size_t)(p - d);
             } else if (l == 2 && memcmp(d + i0, "sh", 2) == 0) {
+                mudo = false;
                 m->hay = m->hay || (rec && bp_vt_rec_sombreado(rec));
             } else if (rec) {
                 bp_vt_rec_orden(rec, d + i0, l, num6, c, nq);
@@ -550,6 +569,9 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
     }
     bp_vt_rec_soltar(rec);
     m->e = e;
+    entero = entero && faltas == bp_releido_faltas();
+    if (entero && mudo) bp_releido_es_mudo(m->doc, stm, n);
+    else if (entero && leido) bp_releido_guardar(m->doc, stm, d, n);
     free(d);
 }
 

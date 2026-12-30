@@ -839,6 +839,7 @@ struct bp_doc {
     uint64_t her_usa[BP_HER_VISTOS];
 
     bp_lienzo lienzo;          /* el que dejó la última página (bajo cache_mu); px NULL si no hay */
+    struct bp_releidos *releidos;  /* kripta_ventana_releido.inc, bajo cache_mu; NULL si no hay */
     struct bp_jb2_glob *jb2;   /* los /JBIG2Globals ya descodificados (bp_jbig2), bajo cache_mu; NULL si no hay */
 
     char *font_dir;            /* carpeta de fuentes del sistema pedida en bp_render_opts; NULL = la de siempre */
@@ -1151,6 +1152,31 @@ size_t kripta_jbig2_glob_bytes(const struct kripta_jbig2_glob *g);
 void kripta_jbig2_glob_soltar(struct kripta_jbig2_glob *g);
 /* bp_stream.c: suelta los /JBIG2Globals guardados del documento. */
 void bp_jb2_vaciar(bp_doc *doc);
+
+/* Lo ya hecho para otra ventana (kripta_ventana_releido.inc). */
+enum { BP_RELEIDO_FLUJO = 1 }; /* lo que da un flujo */
+typedef struct bp_releido_id {
+    int que, num;
+    size_t off, len;
+} bp_releido_id;
+typedef struct bp_releido {
+    int usan; /* el documento y quien lo está leyendo; con __atomic */
+    size_t n;
+    bp_releido_id id;
+    uint8_t d[];
+} bp_releido;
+bool bp_releido_id_de(const bp_val *stm, int que, bp_releido_id *k); /* false: de ese flujo no se guarda nada */
+bp_releido *bp_releido_buscar(bp_doc *doc, const bp_releido_id *k); /* o NULL; hasta bp_releido_soltar */
+void bp_releido_soltar(bp_releido *x);
+bp_releido *bp_releido_nuevo(bp_doc *doc, const bp_releido_id *k, size_t n); /* con sitio para n bytes, o NULL */
+void bp_releido_poner(bp_doc *doc, bp_releido *x); /* ya lleno; deja de ser de quien llama */
+uint8_t *bp_releido_tomar(bp_doc *doc, const bp_val *stm, size_t *n); /* como bp_decode_stream, o NULL si no está */
+void bp_releido_guardar(bp_doc *doc, const bp_val *stm, const uint8_t *d, size_t n); /* lo que ha dado bp_decode_stream, entero */
+bool bp_releido_mudo(bp_doc *doc, const bp_val *stm, size_t *n); /* ¿se sabe que no lleva Do, BI ni sh? En *n, lo que da */
+void bp_releido_es_mudo(bp_doc *doc, const bp_val *stm, size_t n);
+void bp_releido_vaciar(bp_doc *doc);
+/* Las reservas que le han fallado a este hilo y a la página: si cambia, lo hecho entre medias puede estar incompleto y no se guarda. */
+static inline unsigned bp_releido_faltas(void) { return bp_faltas + bp_reserva_faltas(); }
 
 /* kripta_jpx.c: una imagen JPXDecode, en muestras de 8 bits. */
 typedef struct kripta_jpx_op {

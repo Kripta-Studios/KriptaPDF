@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de los formularios y los rectángulos por ventanas (Kripta Studios; kripta_ventana.inc): cada ventana, igual que ese trozo de la
  * página entera, aunque el formulario sea mayor que la ventana, aunque ya haya salido fuera de ella y aunque lo de fuera decida cómo es el
- * borde de un recorte que se ve. Y la página, igual otra vez con lo que ya se ha guardado de ella. Y repetir un recorte no cambia nada. En 3 x 3 ventanas, una tira y otra mayor, con 1 y con 4 hilos. Sale con 0 si va bien. */
+ * borde de un recorte que se ve. Cada una, dos veces seguidas: la segunda ya sabe qué hay en los formularios que quedan fuera
+ * (kripta_ventana_releido.inc). Y la página, igual otra vez con lo que ya se ha guardado de ella. Y repetir un recorte no cambia nada. En 3 x 3 ventanas, una tira y otra mayor, con 1 y con 4 hilos. Sale con 0 si va bien. */
 #include "bp_internal.h"
 #include "prueba.h"
 
@@ -22,6 +23,9 @@ static const struct {
     {"dos grandes con otros dentro, y luego uno de esos", "q 1 0 0 1 -195 -203 cm /D Do Q q .97 0 0 .97 60.2 72.1 cm /D Do Q q .97 0 0 .97 20.2 22.1 cm /G Do Q"},
     {"un grande dos veces por la pagina y otra dentro de otro", "q .97 0 0 .97 -205 -203 cm /D Do Q q 1 0 0 1 -150 -160 cm /G Do Q q .95 0 0 .95 45.4 41.3 cm /G Do Q"},
     {"el tercero de tres", "q .3 0 0 .3 3 3 cm /G Do Q q .3 0 0 .3 203 3 cm /G Do Q q .9 0 0 .9 15.4 30.3 cm /G Do Q"},
+    /* desde la tercera copia que queda fuera no se mira qué tiene: decide lo mismo que las otras (bp_vt_quieto) */
+    {"seis iguales, y otro mas grande", "q .3 0 0 .3 3 3 cm /G Do Q q .3 0 0 .3 203 3 cm /G Do Q q .3 0 0 .3 3 103 cm /G Do Q q .3 0 0 .3 203 103 cm /G Do Q q .3 0 0 .3 3 203 cm /G Do Q q .3 0 0 .3 203 203 cm /G Do Q q .9 0 0 .9 15.4 30.3 cm /G Do Q"},
+    {"copias iguales fuera, y luego imagenes giradas, en su recorte", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n q .2 0 0 .2 5 5 cm /T Do Q q .2 0 0 .2 6 5 cm /T Do Q q .2 0 0 .2 7 5 cm /T Do Q q .2 0 0 .2 8 5 cm /T Do Q q .2 0 0 .2 5 5 cm /I Do Q q .2 0 0 .2 6 5 cm /I Do Q .2 .3 .8 rg -9 -9 400 400 re f Q"},
     {"uno que ya salio dentro de otro", "q 1 0 0 1 -205 -203 cm /D Do Q q .97 0 0 .97 20.2 22.1 cm /G Do Q"},
     {"del tamano de la pagina", "/P Do"},
     {"del tamano de la pagina, dos veces", "/P Do q 1 0 0 1 .3 .2 cm /P Do Q"},
@@ -100,6 +104,21 @@ static const struct {
      ".2 .3 .8 rg 40 40 200 100 re f"},
 };
 
+/* pdf_flujo; los formularios, comprimidos, como casi todos los de verdad. */
+COMO_PRINTF(4, 5) static void flujo(pdf *p, const void *datos, size_t n, const char *fmt, ...) {
+    texto dic = {0};
+    va_list ap;
+    va_start(ap, fmt);
+    poner_va(&dic, fmt, ap);
+    va_end(ap);
+    if (strstr(dic.b, "/Subtype /Form")) {
+        texto z = zlib_sin_comprimir((const char *)datos, n);
+        pdf_flujo(p, z.b, z.n, "%s /Filter /FlateDecode", dic.b);
+        free(z.b);
+    } else pdf_flujo(p, datos, n, "%s", dic.b);
+    free(dic.b);
+}
+
 static bp_doc *documento(pdf *p, const char *pagina, int memoria) {
     static const char texto_f[] = ".9 .2 .1 rg 6.3 5.2 m 106.7 7.2 l 103.7 93.8 l 8.3 90.8 l f 0 0 .4 rg BT /F 30 Tf 9 40 Td (Kripta) Tj ET 0 0 0 RG 2 w 10 10 m 100 30 l S";
     static const char grande[] = ".2 .7 .3 rg 6.3 5.2 m 256.7 9.2 l 253.1 245.8 l 9.3 240.8 l f 0 0 .4 rg BT /F 70 Tf 19 140 Td (Kripta) Tj ET 3 w 10 10 m 260 130 l S";
@@ -121,49 +140,49 @@ static bp_doc *documento(pdf *p, const char *pagina, int memoria) {
                   " /V << /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >> /R << /SMask << /Type /Mask /S /Alpha /G %d 0 R >> >> >> /Pattern << /W %d 0 R /U %d 0 R >> >> >>", 19 + CADENA, 20 + CADENA, 21 + CADENA, 22 + CADENA, 25 + CADENA, 26 + CADENA, 27 + CADENA, 28 + CADENA, 30 + CADENA, 31 + CADENA, 33 + CADENA, 18 + CADENA, 23 + CADENA, 24 + CADENA);
     pdf_contenido(p, pagina);
     pdf_objeto(p, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-    pdf_flujo(p, texto_f, sizeof texto_f - 1, FORMA("0 0 120 120", "", ""));
-    pdf_flujo(p, grande, sizeof grande - 1, FORMA("0 0 280 280", "", ""));
-    pdf_flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 100 100", "/Group << /S /Transparency >>", FUNDE));
-    pdf_flujo(p, otro, sizeof otro - 1, FORMA("0 0 300 300", "", ""));
-    pdf_flujo(p, con_imagen, sizeof con_imagen - 1, FORMA("0 0 100 100", "/Group << /S /Transparency >>", FUNDE));
-    pdf_flujo(p, grande, sizeof grande - 1, FORMA("0 0 300 300", "", ""));
-    pdf_flujo(p, funde, sizeof funde - 1, FORMA("0 0 150 150", "/Group << /S /Transparency >>", FUNDE));
-    pdf_flujo(p, lisa, sizeof lisa - 1, FORMA("0 0 280 280", "/Group << /S /Transparency /CS /DeviceGray >>", ""));
-    pdf_flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 280 280", "", ""));
+    flujo(p, texto_f, sizeof texto_f - 1, FORMA("0 0 120 120", "", ""));
+    flujo(p, grande, sizeof grande - 1, FORMA("0 0 280 280", "", ""));
+    flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 100 100", "/Group << /S /Transparency >>", FUNDE));
+    flujo(p, otro, sizeof otro - 1, FORMA("0 0 300 300", "", ""));
+    flujo(p, con_imagen, sizeof con_imagen - 1, FORMA("0 0 100 100", "/Group << /S /Transparency >>", FUNDE));
+    flujo(p, grande, sizeof grande - 1, FORMA("0 0 300 300", "", ""));
+    flujo(p, funde, sizeof funde - 1, FORMA("0 0 150 150", "/Group << /S /Transparency >>", FUNDE));
+    flujo(p, lisa, sizeof lisa - 1, FORMA("0 0 280 280", "/Group << /S /Transparency /CS /DeviceGray >>", ""));
+    flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 280 280", "", ""));
     pdf_objeto(p, "<< /Type /OCG /Name (Apagada) >>");
-    pdf_flujo(p, otro, sizeof otro - 1, FORMA("0 0 300 300", "/OC 15 0 R", ""));
-    pdf_flujo(p, "/N Do", 5, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /N 16 0 R >> >>");
+    flujo(p, otro, sizeof otro - 1, FORMA("0 0 300 300", "/OC 15 0 R", ""));
+    flujo(p, "/N Do", 5, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /N 16 0 R >> >>");
     for (int k = 0; k < CADENA; k++) {
-        pdf_flujo(p, "/N Do /N Do", 11, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /N %d 0 R >> >>",
+        flujo(p, "/N Do /N Do", 11, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /N %d 0 R >> >>",
                   k + 1 < CADENA ? 19 + k : 13);
     }
-    pdf_flujo(p, girada, sizeof girada - 1, FORMA("0 0 300 300", "/Group << /S /Transparency /CS /DeviceGray >>", ""));
-    pdf_flujo(p, quita, sizeof quita - 1, FORMA("0 0 300 300", "/Group << /S /Transparency /K true >>", ""));
-    pdf_flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 100 100", "", ""));
-    pdf_flujo(p, "/G Do", 5, FORMA("0 0 50 50", "", ""));
-    pdf_flujo(p, trazos, sizeof trazos - 1, FORMA("0 0 300 300", "", ""));
-    pdf_flujo(p, "136.3 21.1 m 52.3 26.1 l 58.3 26.1 l f", 38, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 80 25.7] /XStep 64 /YStep 25.7"
+    flujo(p, girada, sizeof girada - 1, FORMA("0 0 300 300", "/Group << /S /Transparency /CS /DeviceGray >>", ""));
+    flujo(p, quita, sizeof quita - 1, FORMA("0 0 300 300", "/Group << /S /Transparency /K true >>", ""));
+    flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 100 100", "", ""));
+    flujo(p, "/G Do", 5, FORMA("0 0 50 50", "", ""));
+    flujo(p, trazos, sizeof trazos - 1, FORMA("0 0 300 300", "", ""));
+    flujo(p, "136.3 21.1 m 52.3 26.1 l 58.3 26.1 l f", 38, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 80 25.7] /XStep 64 /YStep 25.7"
               " /Matrix [.625 0 0 .625 0 0] /Resources << >>");
-    pdf_flujo(p, "136.3 21.1 l h 52.3 26.1 l 58.3 26.1 l f", 40, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 80 25.7] /XStep 64 /YStep 25.7"
+    flujo(p, "136.3 21.1 l h 52.3 26.1 l 58.3 26.1 l f", 40, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 80 25.7] /XStep 64 /YStep 25.7"
               " /Matrix [.625 0 0 .625 0 0] /Resources << >>"); /* sin m: no es de los que se saben por dentro */
 #define SOMBRA "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 60 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >> "
-    pdf_flujo(p, "q 20 20 30 20 re W n /S sh Q", 28, FORMA("0 0 60 60", "/Group << /S /Transparency >>", SOMBRA));
-    pdf_flujo(p, "q 20 20 30 20 re W n /S sh Q", 28, FORMA("0 0 60 60", "/Group << /S /Transparency >>", SOMBRA FUNDE));
+    flujo(p, "q 20 20 30 20 re W n /S sh Q", 28, FORMA("0 0 60 60", "/Group << /S /Transparency >>", SOMBRA));
+    flujo(p, "q 20 20 30 20 re W n /S sh Q", 28, FORMA("0 0 60 60", "/Group << /S /Transparency >>", SOMBRA FUNDE));
 #define CON_X "/Resources << /XObject << /X %d 0 R >> " FUNDE " >>"
-    pdf_flujo(p, "/B gs q .9 0 0 .9 3 3 cm /X Do Q", 33, "/Type /XObject /Subtype /Form /BBox [0 0 100 100] " CON_X, 20 + CADENA);
-    pdf_flujo(p, "/X Do", 5, "/Type /XObject /Subtype /Form /BBox [20 10 45 40] /Group << /S /Transparency >> " CON_X, 29 + CADENA);
-    pdf_flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 100 100", "/Group << /S /Transparency /I true >>", ""));
-    pdf_flujo(p, "q .2 0 0 .2 5 5 cm /I Do Q .5 g 190 40 60 130 re f", 50, FORMA("0 0 280 280", "/Group << /S /Transparency >>", FUNDE));
+    flujo(p, "/B gs q .9 0 0 .9 3 3 cm /X Do Q", 33, "/Type /XObject /Subtype /Form /BBox [0 0 100 100] " CON_X, 20 + CADENA);
+    flujo(p, "/X Do", 5, "/Type /XObject /Subtype /Form /BBox [20 10 45 40] /Group << /S /Transparency >> " CON_X, 29 + CADENA);
+    flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 100 100", "/Group << /S /Transparency /I true >>", ""));
+    flujo(p, "q .2 0 0 .2 5 5 cm /I Do Q .5 g 190 40 60 130 re f", 50, FORMA("0 0 280 280", "/Group << /S /Transparency >>", FUNDE));
     static const char dos[] = "/B gs q .5 0 0 .5 5 5 cm /V Do Q q .45 .2 -.2 .45 130 20 cm /V Do Q";
-    pdf_flujo(p, dos, sizeof dos - 1, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> /Resources << /XObject"
+    flujo(p, dos, sizeof dos - 1, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> /Resources << /XObject"
               " << /V %d 0 R >> " FUNDE " >>", 32 + CADENA);
-    pdf_flujo(p, grande, sizeof grande - 1, FORMA("0 0 280 280", "/Group << /S /Transparency /I true >>", ""));
+    flujo(p, grande, sizeof grande - 1, FORMA("0 0 280 280", "/Group << /S /Transparency /I true >>", ""));
     static const char tres[] = "q .427 0 0 .501 111.57 107.07 cm /A gs /W Do Q q .273 0 0 .563 167.19 174.38 cm /S gs /V Do Q q .716 0 0 .679 -13.72 10.37 cm /B gs /W Do Q";
-    pdf_flujo(p, tres, sizeof tres - 1, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> /Resources << /XObject"
+    flujo(p, tres, sizeof tres - 1, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> /Resources << /XObject"
               " << /V %d 0 R /W %d 0 R >> /ExtGState << /A << /ca .5 >> /B << /BM /Multiply >> /S << /BM /Screen /ca .8 >> >> >>", 34 + CADENA, 35 + CADENA);
-    pdf_flujo(p, ".2 .6 .9 rg 5.2 6.3 m 290 30 l 150 285 l f", 42, FORMA("0 0 300 300", "/Group << /S /Transparency >>", FUNDE));
+    flujo(p, ".2 .6 .9 rg 5.2 6.3 m 290 30 l 150 285 l f", 42, FORMA("0 0 300 300", "/Group << /S /Transparency >>", FUNDE));
     static const char curva[] = ".9 .3 .2 rg 150 10 m 290 10 290 290 150 290 c 10 290 10 10 150 10 c f 0 g 10 w 0 0 m 300 300 l S";
-    pdf_flujo(p, curva, sizeof curva - 1, FORMA("0 0 300 300", "", FUNDE));
+    flujo(p, curva, sizeof curva - 1, FORMA("0 0 300 300", "", FUNDE));
     pdf_acabar(p);
     bp_doc *d = pdf_abrir(p);
     if (memoria) d->mem_budget_bytes = (size_t)memoria << 20;
@@ -172,7 +191,7 @@ static bp_doc *documento(pdf *p, const char *pagina, int memoria) {
 
 /* La ventana de w x h píxeles que empieza en (x0, y0) contra ese trozo de la página: los píxeles que pasan de tope y el peor. */
 static int ventana(const char *contenido, const uint8_t *pagina, int x0, int y0, int w, int h, int hilos, int memoria, int tope, int *peor) {
-    static uint8_t px[LADO * LADO * 4];
+    static uint8_t px[LADO * LADO * 4], antes[LADO * LADO * 4];
     pdf p;
     bp_doc *d = documento(&p, contenido, memoria);
     bp_render_opts o;
@@ -181,7 +200,11 @@ static int ventana(const char *contenido, const uint8_t *pagina, int x0, int y0,
     o.use_viewport = 1;
     o.vx0 = (double)x0 / LADO, o.vx1 = (double)(x0 + w) / LADO;
     o.vy0 = (double)y0 / LADO, o.vy1 = (double)(y0 + h) / LADO;
-    COMPROBAR(bp_render_page(d, 0, w, h, &o, px) == 0, "bp_render_page de una ventana");
+    for (int k = 0; k < 2; k++) {
+        if (k == 1) memcpy(antes, px, (size_t)w * (size_t)h * 4u);
+        COMPROBAR(bp_render_page(d, 0, w, h, &o, px) == 0, "bp_render_page de una ventana");
+    }
+    COMPROBAR(memcmp(antes, px, (size_t)w * (size_t)h * 4u) == 0, "%s: la ventana cambia al repetirla", contenido);
     int malos = 0;
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
@@ -197,6 +220,42 @@ static int ventana(const char *contenido, const uint8_t *pagina, int x0, int y0,
     bp_close(d);
     pdf_liberar(&p);
     return malos;
+}
+
+/* Copias iguales seguidas, y luego otras mayores: de la tercera que queda fuera ya no se mira qué tiene (bp_vt_quieto). Con otro formulario
+ * entre cada dos, en la esquina de arriba a la derecha, se miran todas: las demás ventanas, igual. */
+static void seguidas(void) {
+    static const char *const matrices[] = {".3 0 0 .3 203 3", ".3 0 0 .3 213 13", ".3 0 0 .3 200 23", ".3 0 0 .3 190 9", "1 0 0 1 -150 -160", "1 0 0 1 -140 -170",
+                                           ".95 0 0 .95 45.4 41.3", ".3 0 0 .3 3 203", ".3 0 0 .3 13 200", ".3 0 0 .3 23 203", ".95 0 0 .95 5.4 1.3"};
+    static uint8_t px[2][VENTANA * VENTANA * 4];
+    for (int forma = 0; forma < 3; forma++) {
+        texto c[2] = {{0}, {0}};
+        for (int j = 0; j < 2; j++) {
+            for (size_t i = 0; i < sizeof matrices / sizeof matrices[0]; i++) {
+                if (j) poner(&c[j], "%s", "q .1 0 0 .1 280 285 cm /M Do Q ");
+                poner(&c[j], "q %s cm /%c Do Q ", matrices[i], "GDX"[forma]);
+            }
+        }
+        for (int v = 0; v < N * N; v++) {
+            if (v == N - 1) continue;
+            for (int j = 0; j < 2; j++) {
+                pdf p;
+                bp_doc *d = documento(&p, c[j].b, 0);
+                bp_render_opts o;
+                memset(&o, 0, sizeof o);
+                o.num_threads = 1;
+                o.use_viewport = 1;
+                o.vx0 = (double)(v % N) / N, o.vx1 = (double)(v % N + 1) / N;
+                o.vy0 = (double)(v / N) / N, o.vy1 = (double)(v / N + 1) / N;
+                COMPROBAR(bp_render_page(d, 0, VENTANA, VENTANA, &o, px[j]) == 0, "bp_render_page de una ventana");
+                bp_close(d);
+                pdf_liberar(&p);
+            }
+            COMPROBAR(memcmp(px[0], px[1], sizeof px[0]) == 0, "copias seguidas de /%c: la ventana %d no es la de mirarlas todas", "GDX"[forma], v);
+        }
+        free(c[0].b);
+        free(c[1].b);
+    }
 }
 
 int main(void) {
@@ -234,5 +293,6 @@ int main(void) {
         pdf_liberar(&p);
         pdf_liberar(&q);
     }
+    seguidas();
     return resultado("ventanas_formularios");
 }

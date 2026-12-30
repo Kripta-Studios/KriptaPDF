@@ -9328,9 +9328,20 @@ static void bp_unir_soltar(bp_unir *u) {
     free(u);
 }
 
+/* bp_decode_stream, que en una ventana guarda lo que da para las siguientes. */
+static uint8_t *bp_unir_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, size_t *n) {
+    const unsigned faltas = bp_releido_faltas();
+    uint8_t *d = bp_decode_stream(doc, arena, stm, n);
+    if (bp_vt_movida && faltas == bp_releido_faltas()) bp_releido_guardar(doc, stm, d, *n);
+    return d;
+}
+
 static uint8_t *bp_unir_flujos(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms, int hilos, size_t *out_len) {
     *out_len = 0;
-    if (n_stms == 1) return bp_decode_stream(doc, arena, stms[0], out_len);
+    if (n_stms == 1) {
+        uint8_t *d = bp_vt_movida ? bp_releido_tomar(doc, stms[0], out_len) : NULL;
+        return d ? d : bp_unir_leer(doc, arena, stms[0], out_len);
+    }
     bp_unir *u = hilos > 1 && n_stms > 1 ? (bp_unir *)(calloc)(1, sizeof(*u)) : NULL;
     if (u) {
         u->doc = doc;
@@ -9340,20 +9351,24 @@ static uint8_t *bp_unir_flujos(bp_doc *doc, bp_arena *arena, const bp_val **stms
     uint8_t *buf = NULL;
     for (int i = 0; i < n_stms; i++) {
         size_t clen = 0;
-        if (u && i >= u->hasta) bp_unir_tanda(u, i, n_stms, hilos);
-        bp_unir_trozo *const t = u && u->t[i - u->desde].puede > 0 ? &u->t[i - u->desde] : NULL;
+        uint8_t *const ya = bp_vt_movida && (!u || i >= u->hasta) ? bp_releido_tomar(doc, stms[i], &clen) : NULL;
+        if (!ya && u && i >= u->hasta) bp_unir_tanda(u, i, n_stms, hilos);
+        bp_unir_trozo *const t = !ya && u && u->t[i - u->desde].puede > 0 ? &u->t[i - u->desde] : NULL;
         uint8_t *chunk = NULL;
-        if (t && t->d && bp_dec_queda(doc, t->coste.dec_pagina)) {
+        if (ya) {
+            chunk = ya;
+        } else if (t && t->d && bp_dec_queda(doc, t->coste.dec_pagina)) {
             chunk = t->d;
             clen = t->n;
             t->d = NULL;
             bp_dec_cobrar(doc, &t->coste);
+            if (bp_vt_movida) bp_releido_guardar(doc, stms[i], chunk, clen);
         } else {
             if (t) {
                 bp_unir_soltar(u);
                 u = NULL;
             }
-            chunk = bp_decode_stream(doc, arena, stms[i], &clen);
+            chunk = bp_unir_leer(doc, arena, stms[i], &clen);
         }
         if (!chunk || clen == 0) { free(chunk); continue; }
         size_t need = total + clen + 2u;
