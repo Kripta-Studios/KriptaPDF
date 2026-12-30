@@ -122,7 +122,7 @@ typedef struct c1_tmp {
     c1_ent *E;
     int *bp;
     c1_seg *S;
-    int cap;           /* act, xs */
+    int cap;           /* act, y la mitad de xs: la otra, para ordenar */
     int cap_e;         /* E, bp, S */
     c1_seg *Q;         /* intervalos de [0, w) donde el relleno de ruta sobrescribe */
     int nq, ns;        /* con q_ok en modo Normal, S conserva también las coberturas */
@@ -234,7 +234,7 @@ static bool c1_tmp_asegurar(c1_tmp *t, int act_need, int w) {
         int *na = (int *)realloc(t->act, (size_t)nc * sizeof(int));
         if (!na) return false;
         t->act = na;
-        bp_act_x *nx = (bp_act_x *)realloc(t->xs, (size_t)nc * sizeof(bp_act_x));
+        bp_act_x *nx = (bp_act_x *)realloc(t->xs, 2u * (size_t)nc * sizeof(bp_act_x));
         if (!nx) return false;
         t->xs = nx;
         t->cap = nc;
@@ -455,9 +455,9 @@ static void c1_correr(bp_c1_lote *l, void (*fn)(bp_c1_lote *, int, int), int n, 
 /* ---------------------------------------------------------------- fila: barrido de K0 */
 
 /* Cortes de las aristas activas con la subfila ys, como en scanline_fill_worker: los de x en (0, w) quedan en xs,
- * ordenados (devuelve cuántos), y los de x <= 0 se suman a *winding. */
+ * ordenados (devuelve cuántos), y los de x <= 0 se suman a *winding. xs: sitio para 2 act_len cortes; cub: para act_len + 1 enteros. */
 static inline int c1_cortes(const bp_edge *edges, const int *act, int act_len, double ys, int w, bp_act_x *xs,
-                            int *winding) {
+                            int *cub, int *winding) {
     int n_xs = 0;
     for (int i = 0; i < act_len; i++) {
         const bp_edge *e = &edges[act[i]];
@@ -474,7 +474,7 @@ static inline int c1_cortes(const bp_edge *edges, const int *act, int act_len, d
             }
         }
     }
-    sort_act_x(xs, n_xs);
+    sort_act_x_aux(xs, n_xs, xs + act_len, cub);
     return n_xs;
 }
 
@@ -550,13 +550,13 @@ static inline int c1_tramos_subfila(const bp_act_x *xs, int n_xs, int winding, b
 
 /* Las aportaciones de la fila y a row_cov, en el orden de scanline_fill_worker. */
 static int c1_tramos(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
-                     int y, int w, bp_act_x *xs, c1_ent *E, int *min_tx, int *max_tx) {
+                     int y, int w, bp_act_x *xs, int *cub, c1_ent *E, int *min_tx, int *max_tx) {
     int n = 0;
     *min_tx = w;
     *max_tx = -1;
     for (int sub = 0; sub < 4; sub++) {
         int winding = lw_row ? lw_row[sub] : 0;
-        int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, &winding);
+        int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, cub, &winding);
         n += c1_tramos_subfila(xs, n_xs, winding, eo, w, sub, E + n, min_tx, max_tx);
     }
     return n;
@@ -692,10 +692,10 @@ static inline bool c1_hay_vivo(const uint8_t *m, int a, int b) {
  * de un solo tramo (c1_un_tramo) hay uno; más solo por redondeo de x en aristas que se cruzan, y entonces se
  * juntan. */
 static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
-                        int y, int w, bp_act_x *xs, float *cl, float *cr) {
+                        int y, int w, bp_act_x *xs, int *cub, float *cl, float *cr) {
     for (int sub = 0; sub < 4; sub++) {
         int winding = lw_row ? lw_row[sub] : 0;
-        int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, &winding);
+        int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, cub, &winding);
         double a = C1_VACIO, b = -C1_VACIO, span_x0 = 0.0;
         bool inside = eo ? ((winding & 1) != 0) : (winding != 0);
         for (int i = 0; i <= n_xs; i++) {
@@ -1538,7 +1538,7 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
                     mn = c_mn;
                     mx = c_mx;
                 } else {
-                    n = c1_tramos(edges, act, act_len, lw_row, o->eo, y, l->w, t->xs, t->E, &mn, &mx);
+                    n = c1_tramos(edges, act, act_len, lw_row, o->eo, y, l->w, t->xs, t->bp, t->E, &mn, &mx);
                     t->q_ok = false;
                     cache = plena;
                     cambio = false;
@@ -1720,7 +1720,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
             c1_matar_fila(l, y);
             cambio = true;
         } else {
-            c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr);
+            c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, t->bp, cl, cr);
             cambio |= c1_fila_recorte(l, y, c1_v4_de(cl), c1_v4_de(cr));
         }
     }
@@ -1780,7 +1780,7 @@ static bool c1_ruta_caja(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int h
     bool row_has_left = lw_lo && (lw_lo[0] | lw_lo[1] | lw_lo[2] | lw_lo[3]);
     if (act_len == 0 && !row_has_left) return false;
     int mn, mx;
-    int n = c1_tramos(edges, act, act_len, lw_lo, o->eo, lo, l->w, t->xs, t->E, &mn, &mx);
+    int n = c1_tramos(edges, act, act_len, lw_lo, o->eo, lo, l->w, t->xs, t->bp, t->E, &mn, &mx);
     if (n == 0) return false;
     int ns = c1_segmentos(t->E, n, bx0, bx1, t->bp, t->S);
     for (int i = 0; i < ns; i++) {

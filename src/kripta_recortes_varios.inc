@@ -133,7 +133,7 @@ static bool c1_matar_tramo(float *d, uint8_t *m, int a, int b, const float *rgb)
 }
 
 /* Cortes de la subfila ys con las *n aristas activas act, como c1_cortes, y act queda en el orden de los cortes (y detrás
- * las que no cortan): la subfila siguiente los encuentra casi ordenados. otras: sitio para *n enteros. */
+ * las que no cortan): la subfila siguiente los encuentra casi ordenados. xs: sitio para 2 n cortes; otras: para n + 1 enteros. */
 static int c1_cortes_orden(const bp_edge *edges, int *act, int n, int *otras, double ys, int w, bp_act_x *xs, int *winding) {
     int n_xs = 0, no = 0;
     for (int i = 0; i < n; i++) {
@@ -153,9 +153,9 @@ static int c1_cortes_orden(const bp_edge *edges, int *act, int n, int *otras, do
         }
         otras[no++] = act[i];
     }
-    sort_act_x(xs, n_xs);
-    for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
     memcpy(act + n_xs, otras, (size_t)no * sizeof(int));
+    sort_act_x_aux(xs, n_xs, xs + n, otras);
+    for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
     return n_xs;
 }
 
