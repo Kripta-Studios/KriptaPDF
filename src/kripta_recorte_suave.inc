@@ -71,6 +71,7 @@ typedef struct {
 typedef struct {
     uint8_t *cob;    /* cobertura del trayecto que se está barriendo, w x h; fuera de eso, a 0 */
     uint8_t *orla;   /* 2 w: la de las filas de encima y de debajo de la superficie, si hacen falta */
+    uint8_t *marco;  /* (w + 2) x (h + 2): en una ventana, su cobertura con un píxel más por cada lado (bp_rs_barrer) */
     uint8_t *costado; /* 2 (h + 2): en una ventana, la de las columnas de su izquierda y de su derecha (bp_rs_costado) */
     uint8_t *dentro; /* los píxeles que toca la imagen que se está pintando, w x h (kripta_imagen_borde.inc) */
     uint32_t *lugar; /* por píxel, 1 + su sitio en v (0: no tiene); NULL: valen las tandas (bp_rs_mapa) */
@@ -270,6 +271,7 @@ static void bp_rs_memoria_soltar(bp_rs_memoria *t) {
     free(t->cob);
     free(t->orla);
     free(t->costado);
+    free(t->marco);
     free(t->dentro);
     free(t->lugar);
     free(t->v);

@@ -2695,7 +2695,7 @@ typedef struct scanline_fill_task {
     const bp_edge *edges;
     int num_edges;
     const int *left_w;
-    int left_y0;
+    int left_y0; /* la primera fila de left_w; con cobertura, también la de clip_mask_out */
     bool even_odd;
     int band_y0, band_y1;
     int w;
@@ -2709,6 +2709,7 @@ typedef struct scanline_fill_task {
     bool cobertura; /* clip_mask_out recibe la cobertura en vez de quedarse con los píxeles cubiertos a medias o más */
     const struct relleno_directo *directo; /* con trayecto: a la salida de 8 bits (kripta_relleno_directo.inc), o NULL */
     const int *veces; /* cuántas veces va cada arista, con su sentido (kripta_recorte_juntas.inc); NULL: una, con el que tiene */
+    int base_x;       /* con cobertura: la x de la primera de las w columnas de clip_mask_out; si no, 0 */
 } scanline_fill_task;
 
 /* Listas del barrido en un solo bloque de capacidad *cap (0 la primera vez): xs (cortes de una subfila), aux y cub
@@ -2908,6 +2909,7 @@ static void *scanline_fill_worker(void *arg) {
     int ne = t->num_edges;
     const int *left_w = t->left_w;
     int left_y0 = t->left_y0;
+    const double izq = (double)t->base_x, der = izq + (double)w;
     const int *const veces = t->veces;
 
     float *row_cov = (float *)calloc((size_t)w, sizeof(float));
@@ -2949,7 +2951,7 @@ static void *scanline_fill_worker(void *arg) {
 
         if (act_len == 0 && !row_has_left) {
             if (t->clip_mask_out) {
-                memset(&t->clip_mask_out[(size_t)y * (size_t)w], 0, (size_t)w);
+                memset(&t->clip_mask_out[(size_t)(y - (t->cobertura ? left_y0 : 0)) * (size_t)w], 0, (size_t)w);
             }
             continue;
         }
@@ -2968,9 +2970,9 @@ static void *scanline_fill_worker(void *arg) {
                 if (e->ymin <= ys && ys < bp_edge_ymax(e)) {
                     double ex = e->x0 + (ys - e->ymin) * e->dx_dy;
                     const int d = veces ? veces[act[i]] : bp_edge_dir(e);
-                    if (ex <= 0.0) {
+                    if (ex <= izq) {
                         winding += d;
-                    } else if (ex < (double)w) {
+                    } else if (ex < der) {
                         xs[n_xs].x = ex;
                         xs[n_xs].dir = d;
                         xs[n_xs].e = act[i];
@@ -2986,6 +2988,7 @@ static void *scanline_fill_worker(void *arg) {
                 for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
                 memcpy(act + n_xs, otras, (size_t)n_otras * sizeof(int));
             }
+            for (int i = 0; t->base_x != 0 && i < n_xs; i++) xs[i].x -= izq; /* exacta: sus bits son los de la superficie entera */
             if (por_tramos || t->cobertura) {
                 n_tr[sub] = cobertura_tramos(xs, n_xs, winding, t->even_odd, w, tr[sub]);
                 if (n_tr[sub] >= 0) continue;
@@ -3009,7 +3012,7 @@ static void *scanline_fill_worker(void *arg) {
         size_t row_off = (size_t)y * (size_t)w;
         if (por_tramos && !t->cobertura) cobertura_fila(tr, n_tr, w, a, b, row_cov, &min_tx, &max_tx);
         if (t->clip_mask_out) {
-            uint8_t *cm = &t->clip_mask_out[row_off];
+            uint8_t *cm = &t->clip_mask_out[row_off - (t->cobertura ? (size_t)left_y0 * (size_t)w : 0u)];
             if (t->cobertura) {
                 cobertura_fila(tr, n_tr, w, a, b, row_cov, &min_tx, &max_tx);
                 memset(cm, 0, (size_t)w);
@@ -3237,7 +3240,7 @@ void bp_rast_fill_path_fino(const bp_path *path, bp_mat ctm, bool even_odd,
         }
 
         k0_barrer(&(scanline_fill_task){edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-                                        surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL, NULL}, num_threads);
+                                        surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL, NULL, 0}, num_threads);
         free(edges);
         free(left_w);
     }
@@ -3290,7 +3293,7 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
     if (ty0 < ty1) {
         scanline_fill_task t = {
             edges, ne, left_w, 0, even_odd, ty0, ty1, surf->w,
-            surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL, NULL
+            surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL, NULL, 0
         };
         scanline_fill_worker(&t);
     }
@@ -3447,7 +3450,7 @@ static void relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_
     if (ty0 >= ty1) return;
     scanline_fill_task t = {
         f->edges, f->ne, f->left_w, 0, f->even_odd, ty0, ty1, surf->w,
-        surf, clip_mask, NULL, f->r, f->g, f->b, f->a, f->bm, f->trayecto, false, directo, NULL
+        surf, clip_mask, NULL, f->r, f->g, f->b, f->a, f->bm, f->trayecto, false, directo, NULL, 0
     };
     /* en el orden del trayecto, las de estas filas están repartidas por toda la lista: se apartan, y en el mismo orden */
     enum { CABEN = 256 };
@@ -3648,7 +3651,7 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     memset(&clip_mask[(size_t)f0 * (size_t)w], 0, (size_t)(y0 - f0) * (size_t)w);
     memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(f1 - y1) * (size_t)w);
     k0_barrer(&(scanline_fill_task){edges, ne, left_w, 0, even_odd, y0, y1, w,
-                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false, false, NULL, NULL}, num_threads);
+                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false, false, NULL, NULL, 0}, num_threads);
     free(edges);
     free(left_w);
 }
@@ -3660,6 +3663,24 @@ void bp_rast_cobertura(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *
     if ((edges || left_w) && y0 < y1) {
         k0_barrer(&(scanline_fill_task){.edges = edges, .num_edges = ne, .left_w = left_w, .even_odd = even_odd, .band_y0 = y0,
                                         .band_y1 = y1, .w = w, .clip_mask_out = cob, .bm = BP_BM_NORMAL, .cobertura = true},
+                  num_threads);
+    }
+    free(edges);
+    free(left_w);
+}
+
+/* Ver bp_internal.h. Con las aristas de la superficie entera: sus cuentas no dependen de las filas que se piden, y las que caen a la
+ * derecha del trozo no cambian lo de dentro. */
+void bp_rast_cobertura_trozo(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *cob, const int t[4], int h, int num_threads) {
+    const int f0 = t[1] > 0 ? t[1] : 0, f1 = t[3] < h ? t[3] : h, w = t[2] - t[0];
+    if (f0 >= f1 || w <= 0 || t[2] <= 0) return;
+    int ne = 0, y0 = 0, y1 = 0;
+    int *left_w = NULL;
+    bp_edge *edges = build_clipped_edges_band(path, ctm, t[2], h, f0, f1, &ne, &y0, &y1, &left_w, ARISTAS_FILAS);
+    if ((edges || left_w) && y0 < y1) {
+        k0_barrer(&(scanline_fill_task){.edges = edges, .num_edges = ne, .left_w = left_w, .left_y0 = f0, .even_odd = even_odd, .band_y0 = y0,
+                                        .band_y1 = y1, .w = w, .clip_mask_out = cob + (size_t)(f0 - t[1]) * (size_t)w, .bm = BP_BM_NORMAL,
+                                        .cobertura = true, .base_x = t[0]},
                   num_threads);
     }
     free(edges);

@@ -383,20 +383,58 @@ static bool bp_rs_medio(bp_rs_entrada *e, uint32_t i, float c) {
     return true;
 }
 
+/* ¿Es la superficie un trozo de algo mayor? En t, eso: la página entera con lo que la superficie tenga fuera de ella, que en una celda
+ * girada puede ser casi todo. */
+static bool bp_rs_en_trozo(const bp_rs_marco *m, int t[4]) {
+    const double *g = bp_c1_entera, w = m->surf->w, h = m->surf->h;
+    if (!(g[0] < g[2] && g[1] < g[3]) || g[0] != floor(g[0]) || g[1] != floor(g[1]) || fmax(-g[0], g[2]) >= 1e8 || fmax(-g[1], g[3]) >= 1e8) return false;
+    t[0] = (int)fmin(g[0], 0.0);
+    t[1] = (int)fmin(g[1], 0.0);
+    t[2] = (int)fmax(g[2], w);
+    t[3] = (int)fmax(g[3], h);
+    return t[0] < 0 || t[1] < 0 || t[2] > m->surf->w || t[3] > m->surf->h;
+}
+
+/* La cobertura de ruta en w x h píxeles desde (x, y) de la superficie; la página entera se pide con margen píxeles más por cada lado. En una
+ * ventana, con las cuentas de ella: si no, mover el origen cambia un nivel aquí y allá, y con él lo que se decide por la cobertura (qué
+ * deja vivo la máscara, qué es fino, hacia dónde crece un borde). */
+static void bp_rs_cobertura(const bp_rs_marco *m, const bp_path *ruta, bp_mat a, bool even_odd, uint8_t *cob, int x, int y, int w, int h, int margen) {
+    int g[4];
+    if (!bp_rs_en_trozo(m, g)) {
+        a.e -= x;
+        a.f -= y;
+        bp_rast_cobertura(ruta, a, even_odd, cob, w, h, m->nt);
+        return;
+    }
+    const int alto = g[3] - g[1], de = y - g[1]; /* la fila de la página */
+    int t[4] = {x - g[0] + margen, de + margen, 0, 0}, filas = alto + 2 * margen;
+    a.e += margen - g[0];
+    a.f += margen - g[1];
+    if (h == 1 && margen == 0 && (de < 0 || de >= alto)) { /* la de encima o la de debajo de la página, como la pide ella (bp_rs_orla) */
+        a.f -= de;
+        t[1] = 0;
+        filas = 1;
+    }
+    t[2] = t[0] + w;
+    t[3] = t[1] + h;
+    bp_rast_cobertura_trozo(ruta, a, even_odd, cob, t, filas, m->nt);
+}
+
 /* La cobertura de la fila de encima de la superficie o, si abajo, de la de debajo; NULL, sin memoria. La superficie puede ser una
  * banda de la página: con la fila de verdad, lo que se sabe de un píxel de la orilla no depende de dónde se corte. */
 static const uint8_t *bp_rs_orla(bp_rs_marco *m, const bp_rs_entrada *e, const bp_path *ruta, bool abajo) {
     const size_t w = (size_t)m->surf->w;
+    int g[4];
+    if (bp_rs_en_trozo(m, g) && (abajo ? g[3] > m->surf->h : g[1] < 0)) /* sigue la página */
+        return m->mem->marco + 1 + (abajo ? ((size_t)m->surf->h + 1u) * (w + 2u) : 0u);
     if (!m->mem->orla) m->mem->orla = (uint8_t *)malloc(2u * w);
     if (!m->mem->orla) {
         bp_pintura_dudosa();
         return NULL;
     }
     uint8_t *fila = m->mem->orla + (abajo ? w : 0u);
-    bp_mat a = e->ctm;
-    a.f -= abajo ? (double)m->surf->h : -1.0;
     memset(fila, 0, w);
-    bp_rast_cobertura(ruta, a, e->even_odd, fila, m->surf->w, 1, m->nt);
+    bp_rs_cobertura(m, ruta, e->ctm, e->even_odd, fila, 0, abajo ? m->surf->h : -1, m->surf->w, 1, 0);
     return fila;
 }
 
@@ -404,8 +442,8 @@ static const uint8_t *bp_rs_orla(bp_rs_marco *m, const bp_rs_entrada *e, const b
  * si ahí acaba la página, si ningún píxel de la orilla cubre a medias o sin memoria. */
 static const uint8_t *bp_rs_costado(bp_rs_marco *m, const bp_rs_entrada *e, const bp_path *ruta, bool derecha) {
     const int w = m->surf->w, h = m->surf->h;
-    const double *g = bp_c1_entera;
-    if (!(g[0] < g[2] && g[1] < g[3]) || (derecha ? g[2] <= w : g[0] >= 0.0)) return NULL;
+    int g[4];
+    if (!bp_rs_en_trozo(m, g) || (derecha ? g[2] <= w : g[0] >= 0)) return NULL;
     const uint8_t *cob = m->mem->cob + (derecha ? w - 1 : 0);
     int y = 0;
     while (y < h && (cob[(size_t)y * (size_t)w] == 0 || cob[(size_t)y * (size_t)w] == 255)) y++;
@@ -417,11 +455,13 @@ static const uint8_t *bp_rs_costado(bp_rs_marco *m, const bp_rs_entrada *e, cons
         return NULL;
     }
     uint8_t *columna = m->mem->costado + (derecha ? alto : 0u);
-    bp_mat a = e->ctm;
-    a.e -= derecha ? (double)w : -1.0;
-    a.f += 1.0;
-    memset(columna, 0, alto);
-    bp_rast_cobertura(ruta, a, e->even_odd, columna, 1, h + 2, m->nt);
+    const uint8_t *q = m->mem->marco + (derecha ? w + 1 : 0);
+    for (size_t i = 0; i < alto; i++) columna[i] = q[i * ((size_t)w + 2u)];
+    for (int k = 0; k < 2; k++) { /* encima y debajo de la página, como bp_rs_orla */
+        if (k ? g[3] > h : g[1] < 0) continue;
+        columna[k ? h + 1 : 0] = 0;
+        bp_rs_cobertura(m, ruta, e->ctm, e->even_odd, columna + (k ? h + 1 : 0), derecha ? w : -1, k ? h : -1, 1, 1, 0);
+    }
     return columna;
 }
 
@@ -639,7 +679,22 @@ static bool bp_rs_barrer(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, 
         bp_pintura_dudosa();
         return false;
     }
-    if (c[0] < c[2]) bp_rast_cobertura(ruta, e->ctm, e->even_odd, cob, w, h, m->nt);
+    int g[4];
+    if (bp_rs_en_trozo(m, g)) {
+        const size_t paso = (size_t)w + 2u;
+        const int f0 = e->caja[1] - 1, f1 = e->caja[3] + 1; /* fuera de su caja no cubre nada, y solo se miran las filas de al lado */
+        if (!m->mem->marco) m->mem->marco = (uint8_t *)calloc(paso * ((size_t)h + 2u), 1);
+        if (!m->mem->marco) {
+            bp_pintura_dudosa();
+            return false;
+        }
+        uint8_t *marco = m->mem->marco + (size_t)(f0 + 1) * paso;
+        memset(marco, 0, paso * (size_t)(f1 - f0));
+        if (c[0] < c[2]) bp_rs_cobertura(m, ruta, e->ctm, e->even_odd, marco, -1, f0, w + 2, f1 - f0, 0);
+        for (int y = e->caja[1]; c[0] < c[2] && y < e->caja[3]; y++) memcpy(cob + (size_t)y * (size_t)w, marco + (size_t)(y - f0) * paso + 1u, (size_t)w);
+    } else if (c[0] < c[2]) {
+        bp_rast_cobertura(ruta, e->ctm, e->even_odd, cob, w, h, m->nt);
+    }
     if (apunta) e->n = 0;
     bp_rs_tajo t;
     t.m = m;

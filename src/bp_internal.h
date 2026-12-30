@@ -1895,6 +1895,9 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
 /* En cob (w × h, a cero), la cobertura de cada píxel por el interior de path, de 0 a 255: la misma que al rellenarlo.
  * Llega a 128 justo en los píxeles que deja vivos bp_rast_clip_path. */
 void bp_rast_cobertura(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *cob, int w, int h, int num_threads);
+/* Lo mismo en el trozo t (x0, y0, x1, y1) de una superficie de h filas, a la que lleva ctm: cob es solo él, y recibe los mismos bits que
+ * en ella entera. Las filas a las que no llega la ruta se quedan como están. */
+void bp_rast_cobertura_trozo(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *cob, const int t[4], int h, int num_threads);
 /* Caja [x0, y0, x1, y1) fuera de la cual bp_rast_clip_path con esta ruta deja la máscara a 0 (vacía si la mata toda);
  * false si no se sabe sin barrerla. */
 bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caja[4]);
