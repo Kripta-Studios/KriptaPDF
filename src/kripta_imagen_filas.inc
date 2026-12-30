@@ -872,12 +872,13 @@ static void *bp_filas_obrero(void *arg) {
     return NULL;
 }
 
-/* Una imagen lista para pintarla más tarde por filas (bp_imagen_diferir). Es suyo todo lo que lleva. */
+/* Una imagen lista para pintarla más tarde por filas (bp_imagen_diferir). Es suyo todo lo que lleva. info, mascara y clave van detrás, en
+ * el mismo bloque (bp_plan_nuevo): una página puede tener miles de imágenes de un píxel, y con las tablas de todas ocuparía mucho. */
 struct bp_imagen_plan {
     bp_filas_tarea t; /* sin superficie ni memoria de trabajo */
-    bp_image_info info;
-    bp_image_mask mascara;
-    double clave[2 * BP_CS_ESPECIAL_MAX];
+    bp_image_info *info; /* sin su tabla si no la usa; o NULL, con px */
+    bp_image_mask *mascara; /* o NULL */
+    double *clave; /* o NULL */
     kripta_cal_tabla *cal;
     bp_muestras pixeles; /* suyas o de una guardada */
     int32_t *cols;
@@ -988,22 +989,31 @@ static void bp_directa_fila(const bp_filas_tarea *t, const float *arriba, const 
     if (i < n) bp_directa_exacta(t, arriba, abajo, ty, i, n, sale, conv, d);
 }
 
+/* Un plan a cero con las copias de info, de la máscara y de los n números de la clave; de lo que sea NULL, no. En bytes, lo que ocupan. */
+static bp_imagen_plan *bp_plan_nuevo(const bp_image_info *info, const bp_image_mask *mascara, const double *clave, size_t n) {
+    const size_t junto = 15u, de = (sizeof(bp_imagen_plan) + junto) & ~junto;
+    const size_t ti = !info ? 0u : info->lut_tipo ? sizeof(*info) : offsetof(bp_image_info, lut), si = (ti + junto) & ~junto;
+    const size_t tm = mascara ? (sizeof(*mascara) + junto) & ~junto : 0u, tc = clave ? n * sizeof(double) : 0u;
+    char *b = (char *)malloc(de + si + tm + tc);
+    if (!b) return NULL;
+    bp_imagen_plan *p = (bp_imagen_plan *)memset(b, 0, sizeof(*p));
+    if (info) p->info = (bp_image_info *)memcpy(b + de, info, ti);
+    if (mascara) p->mascara = (bp_image_mask *)memcpy(b + de + si, mascara, sizeof(*mascara));
+    if (clave) p->clave = (double *)memcpy(b + de + si + tm, clave, tc);
+    p->bytes = si + tm + tc;
+    return p;
+}
+
 static bool bp_imagen_guardar(const bp_filas_tarea *t, int32_t *cols, const bp_fina_plan *fina, int dy0, int dy1, size_t por) {
-    bp_imagen_plan *p = (bp_imagen_plan *)malloc(sizeof(*p));
-    if (!p) return false;
-    memset(&p->mascara, 0, sizeof(*p) - offsetof(bp_imagen_plan, mascara)); /* lo de antes se copia entero */
     const bp_mask_worker_args *w = &t->w;
+    bp_imagen_plan *p = bp_plan_nuevo(w->info, w->smask ? w->smask : w->fina, w->colorkey, 2u * (size_t)w->info->comps);
+    if (!p) return false;
     p->t = *t;
     p->t.w.surf = NULL;
-    p->info = *w->info;
-    p->t.w.info = &p->info;
-    if (w->smask || w->fina) p->mascara = w->smask ? *w->smask : *w->fina;
-    if (w->smask) p->t.w.smask = &p->mascara;
-    if (w->fina) p->t.w.fina = &p->mascara;
-    if (w->colorkey) {
-        memcpy(p->clave, w->colorkey, 2u * (size_t)w->info->comps * sizeof(double));
-        p->t.w.colorkey = p->clave;
-    }
+    p->t.w.info = p->info;
+    if (w->smask) p->t.w.smask = p->mascara;
+    if (w->fina) p->t.w.fina = p->mascara;
+    if (w->colorkey) p->t.w.colorkey = p->clave;
     p->cols = cols;
     p->fina = *fina;
     p->dy0 = dy0;

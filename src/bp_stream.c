@@ -1393,9 +1393,9 @@ typedef struct bp_image_info {
      * bits con Cal), lut[256 c + s] es la componente c pasada por su curva y falta mezclarlas. Vale solo con lut_tinta. */
     int lut_tipo;
     const bp_ps_func *lut_tinta;
-    float lut[256 * 4];
     const bp_capa *capa; /* si va con recorte (bp_render_image_xobject_capa) */
     const void *jpeg;    /* los planos del JPEG que se lee por filas (stbi_kripta_planos), o NULL; con ellos no hay imagen entera */
+    float lut[256 * 4];  /* la última: la copia de un plan no la lleva si lut_tipo es 0 (bp_plan_nuevo) */
 } bp_image_info;
 
 static void bp_cmyk_to_rgb(const kripta_cmyk_perfil *t, float c, float m, float y, float k, float *r, float *g, float *b) {
@@ -6564,7 +6564,7 @@ static void bp_caja_plan_liberar(struct bp_caja_plan *c) {
 /* La tarea t, que son todas las filas, pasa a la captura con dy, peso y las columnas de su reparto. sitio: bytes de trabajo. false, sin
  * quedarse nada, si no hay memoria. */
 static bool bp_caja_guardar(const bp_caja_tarea *t, size_t sitio, int *dy, uint32_t *peso) {
-    bp_imagen_plan *p = (bp_imagen_plan *)calloc(1, sizeof(*p));
+    bp_imagen_plan *p = bp_plan_nuevo(t->info, NULL, NULL, 0);
     struct bp_caja_plan *c = (struct bp_caja_plan *)calloc(1, sizeof(*c));
     int32_t *filas = (int32_t *)calloc((size_t)t->dst_h, 2u * sizeof(int32_t));
     uint8_t *vale = (uint8_t *)malloc((size_t)t->dst_w);
@@ -6575,9 +6575,8 @@ static bool bp_caja_guardar(const bp_caja_tarea *t, size_t sitio, int *dy, uint3
         free(vale);
         return false;
     }
-    p->info = *t->info;
     *c = (struct bp_caja_plan){*t, *t->rp, t->rp->cols, dy, peso, vale, filas};
-    c->t.info = &p->info;
+    c->t.info = p->info;
     c->t.rp = &c->rp;
     c->t.surf = NULL;
     c->t.sitio = NULL;
@@ -6587,7 +6586,7 @@ static bool bp_caja_guardar(const bp_caja_tarea *t, size_t sitio, int *dy, uint3
     p->dy0 = t->dy0;
     p->dy1 = t->dy0 + t->dst_h;
     p->por = (sitio + 15u) / sizeof(float) + 1u;
-    p->bytes = sizeof(*c) + (size_t)t->info->img_h * 20u + (size_t)t->dst_h * 8u + (size_t)t->dst_w * (sizeof(bp_reparto_col) + 1u);
+    p->bytes += sizeof(*c) + (size_t)t->info->img_h * 20u + (size_t)t->dst_h * 8u + (size_t)t->dst_w * (sizeof(bp_reparto_col) + 1u);
     bp_img_captura->plan = p;
     return true;
 }
@@ -7148,7 +7147,7 @@ static bool bp_cajam_vale(bp_mat ctm, bool fina, int64_t mw, int64_t mh) {
 /* Un plan con el color y la opacidad de cada píxel de dst_w x dst_h desde (dx0, dy0), a cero; NULL sin memoria. */
 static bp_imagen_plan *bp_plan_de_pixeles(int dx0, int dy0, int dst_w, int dst_h, bp_blend_mode bm) {
     const size_t bytes = (size_t)dst_w * (size_t)dst_h * 4u * sizeof(float);
-    bp_imagen_plan *p = (bp_imagen_plan *)calloc(1, sizeof(*p));
+    bp_imagen_plan *p = bp_plan_nuevo(NULL, NULL, NULL, 0);
     if (p) p->px = (float *)calloc(1, bytes);
     if (!p || !p->px) {
         free(p);
@@ -7398,7 +7397,7 @@ static int bp_imagen_apartar(bool hecho, const bp_image_info *info, bp_muestras 
     if (hecho && p) {
         p->pixeles = *m;
         if (m->jpeg) len = stbi_kripta_ocupa((const stbi_kripta_planos *)m->jpeg);
-        p->bytes += sizeof(*p) + len + p->mascara.raw_len + (size_t)(p->t.w.dx1 - p->t.w.dx0) * (p->t.pesos ? 20u : 12u) + bp_func_bytes(info->tinta) +
+        p->bytes += sizeof(*p) + len + (p->mascara ? p->mascara->raw_len : 0u) + (size_t)(p->t.w.dx1 - p->t.w.dx0) * (p->t.pesos ? 20u : 12u) + bp_func_bytes(info->tinta) +
                     (p->fina.cols ? (size_t)p->fina.n * sizeof(*p->fina.cols) : 0u);
         return 0;
     }
@@ -8008,12 +8007,12 @@ size_t bp_imagen_plan_sumar(bp_imagen_plan *p, double tope, int num_threads) {
     if (!c || c->t.celdas) return 0;
     /* una guardada (de) es de más dibujos y sigue entera; si para guardar otras ya se quitó, solo la sujeta este */
     if (p->pixeles.de && __atomic_load_n(&p->pixeles.de->usan, __ATOMIC_ACQUIRE) > 1) return 0;
-    const size_t celdas = bp_celdas_bytes(bp_caja_canales(&p->info), c->t.dst_w, p->dy1 - p->dy0), h = (size_t)p->info.img_h;
-    const size_t muestras = p->info.jpeg ? stbi_kripta_ocupa((const stbi_kripta_planos *)p->info.jpeg) : p->pixeles.n;
+    const size_t celdas = bp_celdas_bytes(bp_caja_canales(p->info), c->t.dst_w, p->dy1 - p->dy0), h = (size_t)p->info->img_h;
+    const size_t muestras = p->info->jpeg ? stbi_kripta_ocupa((const stbi_kripta_planos *)p->info->jpeg) : p->pixeles.n;
     if ((double)celdas > tope || celdas >= muestras || p->bytes < muestras) return 0;
     if (!bp_caja_plan_sumar(c, p->dy0, p->dy1, p->por * sizeof(float), num_threads)) return 0;
     bp_muestras_soltar(&p->pixeles);
-    p->info.jpeg = NULL;
+    p->info->jpeg = NULL;
     p->por = ((size_t)c->t.dst_w * 4u * sizeof(uint64_t) + 15u) / sizeof(float) + 1u;
     const size_t menos = muestras + h * 20u - celdas; /* lo de bp_caja_guardar y bp_imagen_apartar */
     p->bytes -= menos;
@@ -8027,8 +8026,8 @@ bool bp_imagen_plan_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, 
 
 void bp_imagen_plan_liberar(bp_imagen_plan *p) {
     if (!p) return;
-    bp_free_image_mask(&p->mascara);
-    bp_func_free(p->info.tinta);
+    bp_free_image_mask(p->mascara);
+    if (p->info) bp_func_free(p->info->tinta);
     bp_muestras_soltar(&p->pixeles);
     bp_caja_plan_liberar(p->caja);
     bp_bits_plan_liberar(p->bits);
