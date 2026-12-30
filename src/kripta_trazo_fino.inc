@@ -84,10 +84,11 @@ static void fino_punto(trazo_fino *c, const stroke_puntos *pt, const bp_surface 
     }
 }
 
-/* ¿Hay que componer de una vez el trazo continuo de path, de menos de un píxel, con opacidad a? */
+/* ¿Hay que componer de una vez el trazo continuo de path, de menos de un píxel, con opacidad a? El borde de una letra, también opaco: son
+ * curvas, y tramo a tramo saldría con tinta de más. */
 static bool trazo_fino_junto(const bp_path *path, float a, bp_blend_mode bm) {
     if (path->sub_len == 1 && (BP_SUB_COUNT(&path->subs[0]) < 2 || (BP_SUB_COUNT(&path->subs[0]) == 2 && !BP_SUB_CLOSED(&path->subs[0])))) return false;
-    return a < 0.999f || bm != BP_BM_NORMAL;
+    return a < 0.999f || bm != BP_BM_NORMAL || path->de_texto;
 }
 
 typedef struct trazo_fino_tarea {

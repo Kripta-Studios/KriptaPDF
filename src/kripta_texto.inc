@@ -292,13 +292,15 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
     e.res = &res;
     double grosor = gs->line_width;
     if (traza) {
-        /* el contorno de un glifo nunca se traza más fino que un píxel de dispositivo, como hace PDFium (con
-         * todo trazo): a 0,3 pt y 96 ppp, la cobertura exacta deja letras huecas casi invisibles. Por arriba,
-         * un millón de píxeles ya cubre cualquier lienzo (y descarta grosores no finitos). */
+        /* El borde de una letra pinta lo que mide, también con menos de un píxel: el de la negrita que inventa Word (Tr 2 con
+         * un tercio de punto) engordado a un píxel tapa los huecos de la letra pequeña. Sin relleno debajo no baja de un cuarto
+         * de píxel: la letra se perdería. Con grosor 0 es la línea más fina, de un píxel (8.4.3.2). Por arriba, un millón de
+         * píxeles ya cubre cualquier lienzo (y descarta grosores no finitos). */
         double esc = bp_mat_scale(gs->ctm);
         if (esc > 1e-12) {
             double px = fabs(grosor) * esc;
-            if (px < 1.0) grosor = 1.0 / esc;
+            if (!(px > 0.0)) grosor = 1.0 / esc;
+            else if (!rellena && px < 0.25) grosor = 0.25 / esc;
             else if (!(px <= 1e6)) grosor = 1e6 / esc;
         }
         double m = 0.5 * fabs(grosor) * esc * (gs->miter_limit > 1.0 ? gs->miter_limit : 1.0);
