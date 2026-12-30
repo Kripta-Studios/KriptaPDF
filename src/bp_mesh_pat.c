@@ -5534,10 +5534,21 @@ static __attribute__((noinline)) int bp_pat_muestra_llana(const bp_pat_node *roo
     return bp_pat_muestra(root, ox, oy, ux, uy, vx, vy, root_pstep, huella, out_pm_rgb, out_a, true);
 }
 
-static int bp_pat_eval_sample(const bp_pat_node *root, double ox, double oy, double ux, double uy, double vx, double vy, double root_pstep,
-                              double huella, float *out_pm_rgb, float *out_a) {
-    if (root->llano) return bp_pat_muestra_llana(root, ox, oy, ux, uy, vx, vy, root_pstep, huella, out_pm_rgb, out_a);
+static __attribute__((noinline)) int bp_pat_muestra_honda(const bp_pat_node *root, double ox, double oy, double ux, double uy, double vx,
+                                                          double vy, double root_pstep, double huella, float *out_pm_rgb, float *out_a) {
     return bp_pat_muestra(root, ox, oy, ux, uy, vx, vy, root_pstep, huella, out_pm_rgb, out_a, false);
+}
+
+/* Sin integrar en quien la llama: con -ffast-math, sus sumas saldrían en otro orden. */
+static __attribute__((noinline)) int bp_pat_eval_sample(const bp_pat_node *root, double ox, double oy, double ux, double uy, double vx,
+                                                        double vy, double root_pstep, double huella, float *out_pm_rgb, float *out_a) {
+    if (root_pstep >= root->cutoff_pstep) { /* no baja: la media, como en la primera vuelta de bp_pat_muestra, sin apartar su pila */
+        for (int k = 0; k < 3; k++) out_pm_rgb[k] = root->mean_rgb[k] * root->mean_a;
+        *out_a = root->mean_a;
+        return root->llano ? 0 : 1;
+    }
+    return root->llano ? bp_pat_muestra_llana(root, ox, oy, ux, uy, vx, vy, root_pstep, huella, out_pm_rgb, out_a)
+                       : bp_pat_muestra_honda(root, ox, oy, ux, uy, vx, vy, root_pstep, huella, out_pm_rgb, out_a);
 }
 
 typedef struct bp_pat_job {
