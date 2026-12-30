@@ -504,12 +504,107 @@ static bool bp_inl_buscar_con(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin, size
     }
 }
 
+/* Dónde acaban las imágenes Flate de un contenido que se lee entero otra vez en cada ventana (kripta_ventana_releido.inc). Lo que da
+ * bp_inl_buscar_con depende solo del contenido, de dónde empiezan los datos, de tam y del saldo: si todo coincide, no se vuelve a inflar.
+ * Solo se apuntan las que han acabado con su flujo, y si sus datos son los bytes seguidos del contenido. */
+#define BP_INL_FINALES 16384u
+typedef struct bp_inl_final {
+    uint32_t desde, hasta; /* dónde empiezan los datos, y lo que sigue a su EI */
+    uint32_t n, pasa, tam;
+    uint32_t antes[4], luego[4]; /* el saldo */
+} bp_inl_final;
+typedef struct bp_inl_finales {
+    const uint8_t *datos;
+    bp_releido_id id;
+    bp_releido *leido;    /* los de otra ventana, en el orden del contenido; NULL: se apuntan */
+    const bp_inl_final *v;
+    bp_inl_final *van;  /* los que se apuntan */
+    size_t n, cap, i;
+} bp_inl_finales;
+
+static bool bp_inl_finales_abrir(bp_inl_finales *f, bp_doc *doc, const bp_val *stm, const uint8_t *datos, size_t n) {
+    memset(f, 0, sizeof(*f));
+    if (n >= UINT32_MAX || !bp_releido_id_de(stm, BP_RELEIDO_FINALES, &f->id)) return false;
+    f->id.len = n;
+    f->datos = datos;
+    f->leido = bp_releido_buscar(doc, &f->id);
+    if (f->leido) {
+        f->v = (const bp_inl_final *)(const void *)f->leido->d;
+        f->n = f->leido->n / sizeof(*f->v);
+    }
+    return true;
+}
+
+static void bp_inl_finales_cerrar(bp_inl_finales *f, bp_doc *doc) {
+    if (f->leido) {
+        bp_releido_soltar(f->leido);
+        return;
+    }
+    bp_releido *const x = f->n > 0 ? bp_releido_nuevo(doc, &f->id, f->n * sizeof(*f->van)) : NULL;
+    if (x) {
+        memcpy(x->d, f->van, x->n);
+        bp_releido_poner(doc, x);
+    }
+    free(f->van);
+}
+
+static bool bp_inl_saldo_en(const bp_inl_saldo *s, uint32_t v[4]) {
+    const size_t c[4] = {s->vano, s->da, s->imagenes, s->inflado};
+    for (int k = 0; k < 4; k++) {
+        if (c[k] > UINT32_MAX) return false;
+        v[k] = (uint32_t)c[k];
+    }
+    return true;
+}
+
+/* La imagen cuyos datos empiezan en r, si ya se sabe dónde acaba: como bp_inl_buscar_con. */
+static bool bp_inl_final_sabido(bp_inl_finales *f, bp_inl_rd *r, bp_inl_buf *pb, size_t tam, size_t *pasa) {
+    const size_t desde = (size_t)(*r->pp - f->datos);
+    while (f->i < f->n && f->v[f->i].desde < desde) f->i++;
+    if (f->i >= f->n) return false;
+    const bp_inl_final *const e = &f->v[f->i];
+    uint32_t antes[4];
+    if (e->desde != desde || e->tam != tam || !bp_inl_saldo_en(r->saldo, antes) || memcmp(antes, e->antes, sizeof(antes)) != 0) return false;
+    bp_inl_poner(pb, *r->pp, e->n);
+    *r->pp = f->datos + e->hasta;
+    *pasa += e->pasa;
+    r->saldo->vano = e->luego[0];
+    r->saldo->da = e->luego[1];
+    r->saldo->imagenes = e->luego[2];
+    r->saldo->inflado = e->luego[3];
+    return true;
+}
+
+static void bp_inl_final_apuntar(bp_inl_finales *f, const bp_inl_rd *r, const bp_inl_saldo *antes, const uint8_t *de, const bp_inl_buf *pb,
+                                 size_t tam, size_t pasa) {
+    bp_inl_final e = {.desde = (uint32_t)(de - f->datos), .hasta = (uint32_t)(*r->pp - f->datos), .n = (uint32_t)pb->n,
+                      .pasa = (uint32_t)pasa, .tam = (uint32_t)tam};
+    if (f->n >= BP_INL_FINALES || pb->n == 0 || pb->n > (size_t)(*r->pp - de) || memcmp(pb->d, de, pb->n) != 0 ||
+        !bp_inl_saldo_en(antes, e.antes) || !bp_inl_saldo_en(r->saldo, e.luego)) return;
+    if (f->n == f->cap) {
+        const size_t cap = f->cap ? f->cap * 2u : 64u;
+        bp_inl_final *const v = (bp_inl_final *)(realloc)(f->van, cap * sizeof(*v)); /* si falla, no se apunta */
+        if (!v) return;
+        f->van = v;
+        f->cap = cap;
+    }
+    f->van[f->n++] = e;
+}
+
 /* tam: los bytes de la imagen sin filtros, si se saben; solo se mira en Flate. */
 static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin, size_t tam, size_t *pasa) {
+    bp_inl_finales *const f = fin == BP_INL_FLATE && !r->cr && pb->n == 0 && !pb->roto && pb->max > 0 ? r->saldo->finales : NULL;
+    if (f && f->leido && bp_inl_final_sabido(f, r, pb, tam, pasa)) return true;
+    const uint8_t *const de = *r->pp;
+    const bp_inl_saldo antes = *r->saldo;
+    const size_t ya = *pasa;
+    const unsigned faltas = bp_releido_faltas();
     bp_inl_inflado x;
     memset(&x, 0, sizeof(x));
     x.tam = tam;
     const bool acaba = bp_inl_buscar_con(r, pb, fin, pasa, &x);
+    if (f && !f->leido && acaba && x.como == BP_INL_ENTERO && !pb->roto && faltas == bp_releido_faltas())
+        bp_inl_final_apuntar(f, r, &antes, de, pb, tam, *pasa - ya);
     bp_inl_dejar(&x);
     return acaba;
 }

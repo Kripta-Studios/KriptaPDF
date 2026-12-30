@@ -1154,10 +1154,10 @@ void kripta_jbig2_glob_soltar(struct kripta_jbig2_glob *g);
 void bp_jb2_vaciar(bp_doc *doc);
 
 /* Lo ya hecho para otra ventana (kripta_ventana_releido.inc). */
-enum { BP_RELEIDO_FLUJO = 1, BP_RELEIDO_MALLA }; /* lo que da un flujo; una malla pintada */
+enum { BP_RELEIDO_FLUJO = 1, BP_RELEIDO_MALLA, BP_RELEIDO_FINALES }; /* lo que da un flujo; una malla pintada; dónde acaban sus imágenes en línea */
 typedef struct bp_releido_id {
     int que, num;
-    size_t off, len; /* en una malla, len es lo que da */
+    size_t off, len; /* en una malla o en unos finales, len es lo que da */
     bp_mat m;        /* lo demás, solo en una malla: dónde y cómo se pinta */
     int w, h, caja[4];
     float muestras;

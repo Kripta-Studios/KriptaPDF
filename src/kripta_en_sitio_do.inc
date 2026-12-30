@@ -48,7 +48,11 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
     if (datos && n > 0) {
         struct bp_adelanto *antes, *const adl = bp_adelanto_empezar(doc, arena, datos, n, res, num_threads, depth == 0, &antes);
         bp_sitio_semilla = depth > 0 ? sitio : NULL;
+        bp_inl_finales finales;
+        const bool ventana = depth == 0 && n_stms == 1 && bp_vt_movida && bp_inl_finales_abrir(&finales, doc, stms[0], datos, n);
+        bp_inl_finales_semilla = ventana ? &finales : NULL;
         bp_exec_content_stream_impl(doc, arena, NULL, datos, n, res, ctm, surf, num_threads, depth);
+        if (ventana) bp_inl_finales_cerrar(&finales, doc);
         bp_adelanto_acabar(adl, antes);
     }
     free(datos);
