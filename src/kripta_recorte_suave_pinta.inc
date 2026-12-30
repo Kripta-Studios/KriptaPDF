@@ -400,13 +400,42 @@ static const uint8_t *bp_rs_orla(bp_rs_marco *m, const bp_rs_entrada *e, const b
     return fila;
 }
 
-/* Hacia dónde crece la cobertura en el píxel x (Sobel; en la orilla, con las filas orla y, a los lados, repitiendo la columna). */
-static void bp_rs_lado(const uint8_t *cob, const uint8_t *const orla[2], int w, int h, bp_rs_px *x) {
+/* En una ventana, la cobertura de la columna de su izquierda o, si derecha, de su derecha, desde la fila de encima hasta la de debajo; NULL
+ * si ahí acaba la página, si ningún píxel de la orilla cubre a medias o sin memoria. */
+static const uint8_t *bp_rs_costado(bp_rs_marco *m, const bp_rs_entrada *e, const bp_path *ruta, bool derecha) {
+    const int w = m->surf->w, h = m->surf->h;
+    const double *g = bp_c1_entera;
+    if (!(g[0] < g[2] && g[1] < g[3]) || (derecha ? g[2] <= w : g[0] >= 0.0)) return NULL;
+    const uint8_t *cob = m->mem->cob + (derecha ? w - 1 : 0);
+    int y = 0;
+    while (y < h && (cob[(size_t)y * (size_t)w] == 0 || cob[(size_t)y * (size_t)w] == 255)) y++;
+    if (y == h) return NULL;
+    const size_t alto = (size_t)h + 2u;
+    if (!m->mem->costado) m->mem->costado = (uint8_t *)malloc(2u * alto);
+    if (!m->mem->costado) {
+        bp_pintura_dudosa();
+        return NULL;
+    }
+    uint8_t *columna = m->mem->costado + (derecha ? alto : 0u);
+    bp_mat a = e->ctm;
+    a.e -= derecha ? (double)w : -1.0;
+    a.f += 1.0;
+    memset(columna, 0, alto);
+    bp_rast_cobertura(ruta, a, e->even_odd, columna, 1, h + 2, m->nt);
+    return columna;
+}
+
+/* Hacia dónde crece la cobertura en el píxel x (Sobel; en la orilla, con las filas orla y, a los lados, con las columnas costado o, donde
+ * acaba la página, repitiendo la suya). */
+static void bp_rs_lado(const uint8_t *cob, const uint8_t *const orla[2], const uint8_t *const costado[2], int w, int h, bp_rs_px *x) {
     const int px = (int)(x->i % (uint32_t)w), py = (int)(x->i / (uint32_t)w);
     const int a = px > 0 ? -1 : 0, b = px + 1 < w ? 1 : 0;
     const uint8_t *q = cob + x->i, *s = py > 0 ? q - w : orla[0] ? orla[0] + px : q, *t = py + 1 < h ? q + w : orla[1] ? orla[1] + px : q;
-    x->lado[0] = (float)(s[b] - s[a] + 2 * (q[b] - q[a]) + t[b] - t[a]) / 1020.0f;
-    x->lado[1] = (float)(t[a] - s[a] + 2 * (t[0] - s[0]) + t[b] - s[b]) / 1020.0f;
+    uint8_t i[3] = {s[a], q[a], t[a]}, d[3] = {s[b], q[b], t[b]};
+    if (px == 0 && costado[0]) memcpy(i, costado[0] + py, sizeof(i));
+    if (px + 1 == w && costado[1]) memcpy(d, costado[1] + py, sizeof(d));
+    x->lado[0] = (float)(d[0] - i[0] + 2 * (d[1] - i[1]) + d[2] - i[2]) / 1020.0f;
+    x->lado[1] = (float)(i[2] - i[0] + 2 * (t[0] - s[0]) + d[2] - d[0]) / 1020.0f;
 }
 
 /* Con un recorte grande, lo de sus píxeles va por trozos de filas, o de su lista, en varios hilos. Cada trozo escribe solo lo suyo y
@@ -419,7 +448,7 @@ typedef struct {
     bp_rs_entrada *e;
     uint8_t *mask;
     const uint8_t *previa; /* la máscara de la que sale, o NULL */
-    const uint8_t *orla[2];
+    const uint8_t *orla[2], *costado[2];
     int c[4], caja[4]; /* lo que cubre algo, y lo vivo de antes */
     int y0, y1, filas; /* las que se reparten, y cuántas van en cada trozo */
     bool apunta, bien;
@@ -530,7 +559,7 @@ static void bp_rs_barrer_trozo(void *arg, int k) {
 static void bp_rs_lado_trozo(void *arg, int k) {
     const bp_rs_tajo *t = (const bp_rs_tajo *)arg;
     const size_t de = (size_t)k * BP_RS_TROZO, hasta = de + BP_RS_TROZO < t->e->n ? de + BP_RS_TROZO : t->e->n;
-    for (size_t j = de; j < hasta; j++) bp_rs_lado(t->m->mem->cob, t->orla, t->m->surf->w, t->m->surf->h, &t->e->px[j]);
+    for (size_t j = de; j < hasta; j++) bp_rs_lado(t->m->mem->cob, t->orla, t->costado, t->m->surf->w, t->m->surf->h, &t->e->px[j]);
 }
 
 /* La máscara, a 0 en lo que no cubre, y la cobertura, limpia para la próxima. */
@@ -647,6 +676,7 @@ static bool bp_rs_barrer(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, 
         t.orla[0] = t.orla[1] = NULL; /* van por filas: los de las orillas, el primero y el último */
         if (apunta && e->n > 0 && e->px[0].i < (uint32_t)w) t.orla[0] = bp_rs_orla(m, e, ruta, false);
         if (apunta && e->n > 0 && (size_t)e->px[e->n - 1].i >= (size_t)(h - 1) * (size_t)w) t.orla[1] = bp_rs_orla(m, e, ruta, true);
+        for (int k = 0; k < 2; k++) t.costado[k] = apunta && e->n > 0 ? bp_rs_costado(m, e, ruta, k == 1) : NULL;
         if (apunta) bp_p_repartir(bp_rs_lado_trozo, &t, (int)((e->n + BP_RS_TROZO - 1u) / BP_RS_TROZO), m->nt);
         memcpy(caja, c, sizeof(c));
     } else {
