@@ -24,10 +24,12 @@ static uint64_t bp_rs_firmar(const bp_path *path, bp_mat m, bool even_odd) {
     return bp_huella(bp_huella(even_odd ? 3u : 5u, &m, sizeof(m)), &s, sizeof(s));
 }
 
-/* ¿Es el mismo trayecto? Si a alguno le faltan vértices porque no se ven, por lo que ha escrito el contenido. */
+/* ¿Es el mismo trayecto? Si a alguno le faltan vértices porque no se ven, por lo que ha escrito el contenido. Si los dos han pasado por el
+ * lote de cajas, también: el mismo puede tener otros vértices, porque allí unas van redondeadas y otras no (bp_caja_huella). */
 static bool bp_rs_mismo_trayecto(const bp_path *a, const bp_path *b) {
     if (a->sub_len != b->sub_len || a->cajas_sin_ver != b->cajas_sin_ver) return false;
     if (a->resumida || b->resumida) return bp_path_sello(a) == bp_path_sello(b);
+    if (a->sello_pts > 0 && b->sello_pts > 0 && bp_path_sello(a) == bp_path_sello(b)) return true;
     return a->pt_len == b->pt_len && (a->pt_len == 0 || memcmp(a->pts, b->pts, (size_t)a->pt_len * sizeof(bp_pt)) == 0) &&
            (a->sub_len == 0 || memcmp(a->subs, b->subs, (size_t)a->sub_len * sizeof(bp_subpath)) == 0);
 }
@@ -392,8 +394,7 @@ static bool bp_rs_mismo(const bp_path *a, const bp_mat *ma, bool ea, const bp_pa
         for (int i = 0; i < 4; i++) cerca = cerca && fabs(p[i] - q[i]) <= 0.5 / 16.0 + 1e-3;
         return cerca;
     }
-    return ea == eb && bp_rs_misma_matriz(ma, mb) && memcmp(a->pts, b->pts, (size_t)a->pt_len * sizeof(bp_pt)) == 0 &&
-           memcmp(a->subs, b->subs, (size_t)a->sub_len * sizeof(bp_subpath)) == 0;
+    return ea == eb && bp_rs_misma_matriz(ma, mb) && bp_rs_mismo_trayecto(a, b);
 }
 
 /* El apuntado a nivel o por debajo que recorta lo mismo que path; NULL si no hay. */

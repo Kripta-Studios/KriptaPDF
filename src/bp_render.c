@@ -7018,6 +7018,7 @@ typedef struct bp_rect_batch {
     bool mixto;        /* hay cajas de los dos sentidos: con la regla no nula, su unión no es el relleno */
     bool ventana;      /* se pinta una ventana: van en f32, con el redondeo que tendrían en la página entera, vt (bp_vt_entera) */
     bool vt_exactas;   /* en ella ya irían sin redondear */
+    uint64_t vt_huella; /* en ella, la de todas las del trayecto que guardaría la página entera, se vean o no (bp_caja_huella) */
     int vt_sentido;    /* en ella, el de la primera del trayecto que guardaría la página entera, se vea o no; 0 si no ha habido ninguna */
     int tirada;        /* la última no cabe en el lote de la ventana: bp_caja_en_pagina, hasta que la cuenta bp_caja_al_lote */
     int vt[4];
@@ -7026,6 +7027,14 @@ typedef struct bp_rect_batch {
 static inline void bp_rect_batch_iniciar(bp_rect_batch *rb, const bp_surface *surf) {
     rb->surf_h = surf->h;
     rb->ventana = rb->use_f32 = bp_vt_entera(surf, rb->vt);
+}
+
+/* Añade a la huella f la caja p, en píxeles de la página entera, con su recorrido. Va en dieciseisavos, se guarde redondeada o no: un
+ * recorte que se repite es el mismo aunque entre los dos una caja que se sale mucho haya quitado el redondeo (bp_rect_batch_promote_f32). */
+static inline uint64_t bp_caja_huella(uint64_t f, const float p[4], int recorrido) {
+    float q[4];
+    for (int i = 0; i < 4; i++) q[i] = floorf((p[i] + BP_RB_BIAS) * BP_RB_SCALE + 0.5f);
+    return bp_huella(f ^ (uint64_t)(recorrido + 8), q, sizeof(q));
 }
 
 /* En una ventana, va a contarse una caja que la página entera guardaría, en ese sentido: si el lote es mixto allí, aquí también, aunque
@@ -7038,6 +7047,7 @@ static inline void bp_caja_sentido(bp_rect_batch *rb, int recorrido) {
 /* Antes de contar una: si es la primera del trayecto, lo de antes no cuenta. */
 static inline void bp_caja_primera(bp_rect_batch *rb, const bp_path *path) {
     if (!rb->ventana || rb->len + path->cajas_fuera > 0) return;
+    rb->vt_huella = 0;
     rb->vt_sentido = 0;
     rb->mixto = false;
 }
@@ -7051,6 +7061,7 @@ static void bp_rect_batch_ventana(bp_rect_batch *rb, const double d[4], int reco
     for (int i = 0; i < 4; i++) c[i] = (float)((double)p[i] + rb->vt[i & 1]);
     if (p[3] < -64.0f || p[1] > (float)rb->vt[3] + 64.0f) return;
     bp_caja_sentido(rb, recorrido);
+    rb->vt_huella = bp_caja_huella(rb->vt_huella, p, recorrido);
     if (p[0] < -63.0f || p[1] < -63.0f || p[2] > 4030.0f || p[3] > 4030.0f) rb->vt_exactas = true;
     if (rb->vt_exactas) return;
     for (int i = 0; i < 4; i++) c[i] = floorf(p[i] * BP_RB_SCALE + 0.5f) * BP_RB_INV_SCALE + ((i & 1) ? dy : dx);
@@ -7384,6 +7395,13 @@ static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_r
                                                                             bool con_recorrido) {
     if (rb->len <= 0) return;
     bp_mat inv;
+    uint64_t f = path->pt_len > 0 ? bp_path_sello(path) : 0u;
+    if (rb->ventana) f = bp_huella(f, &rb->vt_huella, sizeof(rb->vt_huella));
+    else for (int i = 0; i < rb->len; i++) {
+        float c[4];
+        bp_rect_batch_get(rb, i, &c[0], &c[1], &c[2], &c[3]);
+        f = bp_caja_huella(f, c, rb->recorridos[i]);
+    }
     if (bp_mat_invert(rb->ctm, &inv)) {
         for (int i = 0, k = 0; i < rb->len; i++) {
             if (k < rb->degenerados && rb->deg[k].i == i) {
@@ -7403,6 +7421,9 @@ static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_r
             }
         }
         bp_path_sigue_en(path, rb->fin_x, rb->fin_y);
+        path->sello = f;
+        path->sello_pts = path->pt_len;
+        path->sello_subs = path->sub_len;
     }
     rb->len = 0;
     rb->degenerados = 0;
