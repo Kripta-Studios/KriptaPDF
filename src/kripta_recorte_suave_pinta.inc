@@ -211,10 +211,11 @@ static int bp_rs_por_valor(const void *a, const void *b) {
 }
 
 /* Una coordenada en partes de píxel (bp_rs_area). Se mueve con la ventana sin que cambie nada, y con margen: un lado justo entre dos
- * partes no puede depender del último bit. Lo que mide hasta un píxel justo es fino: cada lado puede haberse ido media parte. */
+ * partes no puede depender del último bit. De ocho en ocho partes, que son los dieciseisavos del lote de cajas: después de una que se sale
+ * mucho las demás van sin redondear, y dos recortes a 0,02 px no pueden ser uno solo o dos según lo que haya delante. Un píxel justo es fino. */
 #define BP_RS_UNO 128
 #define BP_RS_FINO (BP_RS_UNO + 1)
-static inline double bp_rs_partes(double v) { return floor(v * BP_RS_UNO + (0.5 + 1e-4)); }
+static inline double bp_rs_partes(double v) { return 8.0 * floor(v * (BP_RS_UNO / 8) + (0.5 + 1e-4 / 8)); }
 
 /* ¿Puede dejar path, de lados de ejes, una figura de un píxel o menos? No, si son cajas de más que no se pisan, ni si no tiene dos lados
  * paralelos a menos de eso. Con muchos trayectos en la página entera no se mira: costaría más que pintar. */
@@ -914,8 +915,9 @@ static bool bp_rs_area(const bp_path *ruta, bp_mat m, bool even_odd, bool tumbad
     return true;
 }
 
-/* bp_rs_barrer para un recorte fino: la máscara de siempre y, con su cobertura, los píxeles a medias de las figuras más finas que un píxel,
- * que son los que van a la lista. Con lados de ejes, los marcados; con otros, los que no tienen al lado ninguno cubierto entero. */
+/* bp_rs_barrer para un recorte fino: la máscara de siempre y, con su cobertura, los píxeles a medias de las figuras más finas que un píxel
+ * donde ella no deja nada, ni en el píxel ni en los cuatro de al lado: son los que van a la lista. Lo que la máscara ya pinta sigue entero:
+ * a medias, dos piezas que se tocan (una foto cortada en tiras) dejarían ver el fondo por la junta. */
 typedef struct { uint32_t i; uint8_t antes; } bp_rs_vivo;
 static bool bp_rs_vivo_mas(bp_rs_vivo **v, size_t *n, size_t *cap, uint32_t i, uint8_t antes) {
     if (*n == *cap) {
@@ -947,6 +949,19 @@ static inline int bp_rs_en_255(unsigned r) {
     return (int)(q >= 16384u ? 255u : q >= 16351u ? 254u : (q * 255u + 8192u) >> 14);
 }
 
+/* Lo que cubre ruta para la máscara, con más de 127, y un píxel más por cada lado: en una ventana, lo de fuera también cuenta. NULL sin memoria. */
+static const uint8_t *bp_rs_dura(bp_rs_marco *m, const bp_rs_entrada *e, const bp_path *ruta, size_t paso) {
+    const int h = m->surf->h + 2;
+    if (!m->mem->marco) m->mem->marco = (uint8_t *)calloc(paso * (size_t)h, 1);
+    if (!m->mem->marco) {
+        bp_pintura_dudosa();
+        return NULL;
+    }
+    memset(m->mem->marco + (size_t)e->caja[1] * paso, 0, (size_t)(e->caja[3] + 2 - e->caja[1]) * paso);
+    bp_rs_cobertura(m, ruta, e->ctm, e->even_odd, m->mem->marco, -1, -1, (int)paso, h, 1);
+    return m->mem->marco + paso + 1u;
+}
+
 /* c, lo que hay que mirar de mask. cob es de paso columnas y empieza un píxel antes, arriba y a la izquierda; a, la matriz con él. */
 static bool bp_rs_fino_ejes(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, bp_mat a, uint16_t *cob, size_t paso, uint8_t *mask,
                             int caja[4], const int c[4], bool apunta) {
@@ -968,20 +983,28 @@ static bool bp_rs_fino_ejes(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *rut
                 const uint16_t *q = f + x;
                 const size_t i = (size_t)y * w + (size_t)x;
                 if (*q < BP_RS_MARCA || !mask[i]) continue;
-                int cerca[9] = {0};
-                cerca[4] = bp_rs_en_255(*q);
-                if (cerca[4] == 0 || cerca[4] == 255) continue;
-                bien = bp_rs_vivo_mas(&v, &n, &cap, (uint32_t)i, mask[i]);
-                if (!bien || !apunta) continue;
-                for (int k = 0; k < 9; k++) cerca[k] = bp_rs_en_255(q[(k / 3 - 1) * (ptrdiff_t)paso + k % 3 - 1]);
-                bien = bp_rs_medio_fino(e, (uint32_t)i, cerca);
+                const int suyo = bp_rs_en_255(*q);
+                if (suyo > 0 && suyo < 255) bien = bp_rs_vivo_mas(&v, &n, &cap, (uint32_t)i, mask[i]);
             }
         }
     }
-    for (int y = z[1]; y < z[3]; y++) memset(cob + (size_t)y * paso + (size_t)z[0], 0, (size_t)(z[2] - z[0]) * sizeof(*cob)); /* para la próxima */
     if (bien) bp_rs_cortar(m, e, ruta, mask, caja);
+    const uint8_t *dura = NULL;
     for (size_t j = 0; bien && j < n; j++) {
+        if (mask[v[j].i]) continue;
+        if (!dura) dura = bp_rs_dura(m, e, ruta, paso);
+        bien = dura != NULL;
+        if (!bien) break;
         const int x = (int)(v[j].i % w), y = (int)(v[j].i / w);
+        const uint8_t *d = dura + (size_t)y * paso + (size_t)x;
+        if (d[-1] > 127 || d[1] > 127 || d[-(ptrdiff_t)paso] > 127 || d[paso] > 127) continue;
+        if (apunta) {
+            const uint16_t *q = cob + ((size_t)y + 1u) * paso + 1u + (size_t)x;
+            int cerca[9];
+            for (int k = 0; k < 9; k++) cerca[k] = bp_rs_en_255(q[(k / 3 - 1) * (ptrdiff_t)paso + k % 3 - 1]);
+            bien = bp_rs_medio_fino(e, v[j].i, cerca);
+            if (!bien) break;
+        }
         mask[v[j].i] = v[j].antes;
         if (caja[0] >= caja[2] || caja[1] >= caja[3]) caja[0] = x, caja[1] = y, caja[2] = x + 1, caja[3] = y + 1;
         if (x < caja[0]) caja[0] = x;
@@ -989,6 +1012,7 @@ static bool bp_rs_fino_ejes(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *rut
         if (x >= caja[2]) caja[2] = x + 1;
         if (y >= caja[3]) caja[3] = y + 1;
     }
+    for (int y = z[1]; y < z[3]; y++) memset(cob + (size_t)y * paso + (size_t)z[0], 0, (size_t)(z[2] - z[0]) * sizeof(*cob)); /* para la próxima */
     free(v);
     return bien;
 }
@@ -1017,11 +1041,11 @@ static bool bp_rs_fino_curvas(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *r
             if (ocho == 0u || ocho == UINT64_MAX) x = fin;
             for (; x < fin; x++) {
                 const uint8_t *q = f + x;
-                if (*q == 255 || !g[x]) continue;
-                bool lleno = *q == 0 || q[-1] == 255 || q[1] == 255;
-                for (int k = -1; k < 2 && !lleno; k++) lleno = q[k - p] == 255 || q[k + p] == 255;
-                if (lleno) {
-                    if (*q < 128) g[x] = 0;
+                if (*q > 127 || !g[x]) continue;
+                bool nada = *q == 0 || q[-1] > 127 || q[1] > 127;
+                for (int k = -1; k < 2 && !nada; k++) nada = q[k - p] > 127 || q[k + p] > 127;
+                if (nada) {
+                    g[x] = 0;
                 } else if (apunta && bien) {
                     const int cerca[9] = {q[-p - 1], q[-p], q[1 - p], q[-1], q[0], q[1], q[p - 1], q[p], q[p + 1]};
                     bien = bp_rs_medio_fino(e, (uint32_t)((size_t)y * w + (size_t)x), cerca);
