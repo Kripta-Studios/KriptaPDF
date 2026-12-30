@@ -1444,13 +1444,14 @@ static bool bp_caja_dentro(const int a[4], const int b[4]) {
  * en el dispositivo, donde compone (con 1 píxel de margen; bp_form_lum_caja lee la máscara con 3), con un margen de
  * 3 píxeles más 1 por cada 1000 del lado mayor, que cubre su ruta de identidad (compone toda la superficie cuando la
  * /BBox la cubre con escala 1 ± 1e-4 y desplazamiento < 0,01). Vacía si no pinta nada; toda la superficie si las
- * esquinas no son finitas. Devuelve si llega a la superficie, como bp_form_bbox_screen_bounds. */
+ * esquinas no son finitas. Devuelve si llega a la superficie, como bp_form_bbox_screen_bounds; en t, si no es NULL, sus esquinas. */
 static bool bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, bp_mat ctm, int w, int h,
-                               int caja[4]) {
-    double sx0, sy0, sx1, sy1;
+                               int caja[4], double t[4]) {
+    double sx0 = INFINITY, sy0 = INFINITY, sx1 = -INFINITY, sy1 = -INFINITY;
     caja[0] = caja[1] = caja[2] = caja[3] = 0;
     if (!form_stm || form_stm->type != BP_VAL_STREAM ||
         !bp_form_bbox_screen_bounds(doc, arena, form_stm->u.stream.dict, ctm, w, h, &sx0, &sy0, &sx1, &sy1)) {
+        if (t) memcpy(t, (double[4]){sx0, sy0, sx1, sy1}, 4 * sizeof(*t));
         return false;
     }
     if (!isfinite(sx0) || !isfinite(sy0) || !isfinite(sx1) || !isfinite(sy1)) {
@@ -3185,7 +3186,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             bp_mat bctm = smask_ctm;
             bctm.f -= (double)by0;
             int cg[4];
-            bp_caja_formulario(doc, arena, g_stm, bctm, w, bh, cg);
+            bp_caja_formulario(doc, arena, g_stm, bctm, w, bh, cg, NULL);
             bool cb_en_cg = bp_caja_dentro(cb, cg); /* si una caja contiene a la otra, basta con prepararla */
             if (pocas) cb_en_cg = true, memset(cg, 0, sizeof(cg)); /* ya está */
             if (!cb_en_cg) bp_caja_poner(mrgba, bpx, w, cb, fondo, num_threads);
@@ -6545,17 +6546,18 @@ static inline __attribute__((always_inline)) void bp_cerrar_trayecto(bp_gstate *
     bp_path_reset(path);
 }
 
-/* El Do del formulario xobj con el estado gs, por su textura o su superficie. llega: si su caja llega a surf (bp_caja_formulario). */
+/* El Do del formulario xobj con el estado gs, por su textura o su superficie. t: su caja en surf, si no llega a ella (bp_caja_formulario); si
+ * no, NULL. */
 static void bp_do_formulario(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *xobj, const bp_val *resources, const bp_gstate *gs,
-                             bp_mat base_ctm, bool hoja, bool llega, bp_surface *surf, int num_threads, int depth) {
-    if (!llega && bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf)) return;
+                             bp_mat base_ctm, bool hoja, const double *t, bp_surface *surf, int num_threads, int depth) {
+    if (t && bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf, t)) return;
     bp_rs_ante_rectos(gs, false); /* un recorte girado también lleva su cobertura */
     float *propia = NULL;
     const float *lum = NULL;
     if (gs->smask_dict) {
         /* La composición del formulario solo lee la máscara en su caja. */
         int caja[4];
-        bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, caja);
+        bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, caja, NULL);
         lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf, caja, num_threads, depth, &propia);
     }
     const bp_her_quien quien = {gs, resources, base_ctm, 0, hoja};
@@ -6937,16 +6939,19 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                 const bool hoja = forma && bp_form_hoja_directa(doc, arena, xobj, gs, surf);
                 bp_ld_mano mano;
                 int zona[4] = {0, 0, 0, 0};
-                const bool llega = forma && bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, zona);
+                double t[4];
+                const bool llega = !forma || bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, zona, t);
+                const double *const lejos = llega ? NULL : t;
+                if (!llega) bp_form_entrar(depth, xobj->u.stream.obj_num); /* bp_form_en_sitio, que solo hace eso */
                 /* un formulario no se guarda con un recorte aplazado */
                 if (gs->aplazado && forma && bp_ld_mano_empezar(&mano, gs, surf, depth, zona)) {
-                    if (hoja || !bp_form_en_sitio(doc, arena, xobj, resources, gs, base_ctm, surf, num_threads, depth))
-                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, llega, surf, num_threads, depth);
+                    if (hoja || lejos || !bp_form_en_sitio(doc, arena, xobj, resources, gs, base_ctm, surf, num_threads, depth))
+                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, lejos, surf, num_threads, depth);
                     bp_ld_mano_acabar(&mano);
                     break;
                 }
                 bp_ld_sin_aplazar(gs, surf, depth);
-                if (!hoja && forma &&
+                if (!hoja && forma && llega &&
                     bp_form_en_sitio(doc, arena, xobj, resources, gs, base_ctm, surf, num_threads, depth)) {
                     break;
                 }
@@ -6957,12 +6962,12 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                 bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
                 if (ld) {
                     if (forma &&
-                        ((!llega && bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf)) ||
+                        ((lejos && bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf, t)) ||
                          bp_ld_meter_formulario(ld, doc, arena, fc, xobj, resources, base_ctm, gs, hoja, num_threads, depth))) {
                         break;
                     }
                     if (forma && bp_ld_mano_empezar(&mano, gs, surf, depth, zona)) {
-                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, llega, surf, num_threads, depth);
+                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, lejos, surf, num_threads, depth);
                         bp_ld_mano_acabar(&mano);
                         break;
                     }
@@ -6973,7 +6978,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                 if (imagen) {
                     return bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc);
                 } else if (forma) {
-                    bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, llega, surf, num_threads, depth);
+                    bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, lejos, surf, num_threads, depth);
                 }
             }
         }
@@ -9107,8 +9112,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                        bp_surface *surf, int num_threads, int depth) {
     bp_contenido suyo = {.res = resources, .datos = stream_data, .n = stream_len, .cr = cr}, *const fuera = bp_contenido_tls;
     bp_contenido_tls = &suyo;
+    bp_vt_quieto.veces = 0;
     const int r = bp_exec_contenido(doc, arena, cr, stream_data, stream_len, resources, base_ctm, surf, num_threads, depth);
     bp_contenido_tls = fuera;
+    bp_vt_quieto.veces = 0;
     return r;
 }
 

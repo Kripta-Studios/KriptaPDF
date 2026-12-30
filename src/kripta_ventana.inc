@@ -38,6 +38,23 @@ static _Thread_local bp_vt_par bp_vt_pares[BP_VT_GRUPOS][4];
 static _Thread_local bp_vt_par bp_vt_base; /* con las que empieza la página */
 static _Thread_local uint64_t bp_vt_reloj;
 
+/* El último que quedó fuera sin que mirarlo hiciera más que gastar. Otra copia con la misma escala, y lo mismo apuntado, gasta igual y
+ * tampoco hace nada: si dos seguidas han gastado lo mismo, las demás del mismo contenido solo pagan. Hay páginas con miles de copias. */
+typedef struct bp_vt_quieto_de {
+    const bp_val *stm, *dic, *res;
+    size_t off;
+    double m[4];
+    int num, e[4], directos;
+    unsigned hereda;
+    bool hoja, imagenes;
+} bp_vt_quieto_de;
+static _Thread_local struct {
+    bp_vt_quieto_de de;
+    size_t mirado; /* lo que gasta: de bp_vt_mirado, y de lo que da la página */
+    int64_t dec;
+    int veces;     /* que ha gastado eso; 0: ninguno */
+} bp_vt_quieto;
+
 /* Empieza una página, o la ventana de ella que diga opts, de w x h píxeles. */
 static void bp_vt_empezar(const bp_render_opts *opts, int w, int h) {
     const bool hay = opts && opts->use_viewport && opts->vx1 > opts->vx0 && opts->vy1 > opts->vy0;
@@ -48,6 +65,7 @@ static void bp_vt_empezar(const bp_render_opts *opts, int w, int h) {
         memset(&bp_vt_base, 0, sizeof(bp_vt_base));
     }
     bp_vt_mirado = 0;
+    bp_vt_quieto.veces = 0;
     bp_vt_trozos = 0;
     bp_vt_n_movidos = 0;
 }
@@ -374,6 +392,7 @@ typedef struct bp_vt_mira {
     const bp_rs_marco *fuera; /* los recortes de quien pinta el que se mira */
     const bp_gstate *gs; /* el estado de quien lo pinta */
     const bp_val *sin_k; /* el knockout que se está mirando como grupo corriente */
+    bool cambia;   /* mirarlo ha hecho más que gastar */
 } bp_vt_mira;
 
 static unsigned bp_her_usa_pagina(bp_doc *doc, bp_arena *arena, const bp_val *stm);
@@ -430,7 +449,9 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
     const double w = hypot(fm.a, fm.b) * fabs(caja[2] - caja[0]), h = hypot(fm.c, fm.d) * fabs(caja[3] - caja[1]);
     const double mayor = fmax(w, h), tope = bp_form_tope_textura(m->doc);
     if ((grupo & BP_GRUPO_KNOCKOUT) && m->sin_k != stm) { /* si la página lo dibuja sin /K, lo apunta (bp_render_form_xobject_ex) */
-        if (tex || !bp_form_sobra_k(m->doc, stm, hondo == 0 ? m->gs : NULL, mayor)) return;
+        if (tex) return;
+        m->cambia = true; /* lo decide también el color de quien lo pinta */
+        if (!bp_form_sobra_k(m->doc, stm, hondo == 0 ? m->gs : NULL, mayor)) return;
         bp_vt_mira s = *m;
         s.imagenes = false; /* bp_rs_sin_imagenes */
         s.sin_k = stm;
@@ -456,6 +477,7 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
         suya[1] = h * suya[2];
         tex = suya;
     } else if (apuntar && !grupo) {
+        m->cambia = true;
         if (igual && !tex && bp_form_de_varias && mayor <= tope && bp_vt_llena(caja, fm, e) != BP_FORM_IGUAL) bp_vt_mover(num);
         if (dos) bp_form_marcar_otra(num);
         else bp_form_marcar_directo(num);
@@ -571,23 +593,56 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
     bp_vt_rec_soltar(rec);
     m->e = e;
     entero = entero && faltas == bp_releido_faltas();
+    m->cambia = m->cambia || !entero || !mudo;
     if (entero && mudo) bp_releido_es_mudo(m->doc, stm, n);
     else if (entero && leido) bp_releido_guardar(m->doc, stm, d, n);
     free(d);
 }
 
-/* ¿Queda el formulario stm, que gs va a pintar en surf, fuera de ella? Si la página entera sí lo dibuja, deja las cosas como ella: qué
+/* ¿Queda el formulario stm, que gs va a pintar en surf, fuera de ella? t: su caja en ella (bp_caja_formulario), que no la toca. Si la página entera sí lo dibuja, deja las cosas como ella: qué
  * formularios han salido ya y qué recortes llevan su cobertura, que se ven en lo que se pinte después. */
 static bool bp_vt_fuera(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_val *resources, const bp_gstate *gs, bool hoja,
-                        const bp_surface *surf) {
-    double t[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
-    if (bp_form_bbox_screen_bounds(doc, arena, stm->u.stream.dict, gs->ctm, surf->w, surf->h, &t[0], &t[1], &t[2], &t[3]) || bp_fj_dentro(surf, t)) return false;
+                        const bp_surface *surf, const double t[4]) {
+    if (bp_fj_dentro(surf, t)) return false;
     int e[4];
     if (!bp_vt_entera(surf, e) || t[2] < e[0] - 1.0 || t[0] > e[0] + e[2] + 1.0 || t[3] < e[1] - 1.0 || t[1] > e[1] + e[3] + 1.0) return true;
     const struct bp_gs_opacidad o = bp_gs_suya(gs);
     const unsigned hereda = (o.ca != 1.0f ? 1u : 0u) | (o.CA != 1.0f ? 2u : 0u) | (o.bm != BP_BM_NORMAL ? 4u : 0u) | (o.smask ? 8u : 0u);
-    bp_vt_mira m = {doc, arena, e, bp_vt_giro(surf), false, bp_rs_tls, gs, NULL};
+    bp_vt_mira m = {doc, arena, e, bp_vt_giro(surf), false, bp_rs_tls, gs, NULL, false};
+    bp_vt_quieto_de q;
+    memset(&q, 0, sizeof(q)); /* se compara entero */
+    q.stm = stm;
+    q.dic = stm->u.stream.dict;
+    q.res = resources;
+    q.off = stm->u.stream.data_off;
+    memcpy(q.m, (double[4]){gs->ctm.a, gs->ctm.b, gs->ctm.c, gs->ctm.d}, sizeof(q.m));
+    q.num = stm->u.stream.obj_num;
+    memcpy(q.e, e, sizeof(q.e));
+    q.directos = bp_form_n_directos;
+    q.hereda = hereda;
+    q.hoja = hoja;
+    q.imagenes = m.imagenes;
+    const bool otra = q.num > 0 && bp_vt_quieto.veces > 0 && memcmp(&q, &bp_vt_quieto.de, sizeof(q)) == 0;
+    if (otra && bp_vt_quieto.veces > 1 && bp_vt_quieto.mirado <= BP_VT_BYTES - bp_vt_mirado &&
+        (bp_vt_quieto.dec == 0 || bp_dec_repetir(doc, (size_t)bp_vt_quieto.dec))) {
+        bp_vt_mirado += bp_vt_quieto.mirado;
+        bp_rs_ante_rectos(gs, false);
+        return true;
+    }
+    const size_t mirado = bp_vt_mirado;
+    const int64_t dec = bp_cuenta_de(doc)->dec_pagina;
+    const unsigned faltas = bp_releido_faltas();
     bp_vt_mirar(&m, stm, resources, gs->ctm, true, hoja, NULL, hereda, 0);
+    if (m.cambia || m.hay || q.num <= 0 || bp_vt_mirado >= BP_VT_BYTES || bp_cuenta_de(doc)->dec_pagina < dec || faltas != bp_releido_faltas()) {
+        bp_vt_quieto.veces = 0;
+    } else {
+        const size_t gasta = bp_vt_mirado - mirado;
+        const int64_t da = bp_cuenta_de(doc)->dec_pagina - dec;
+        bp_vt_quieto.veces = otra && gasta == bp_vt_quieto.mirado && da == bp_vt_quieto.dec ? 2 : 1;
+        memcpy(&bp_vt_quieto.de, &q, sizeof(q));
+        bp_vt_quieto.mirado = gasta;
+        bp_vt_quieto.dec = da;
+    }
     bp_rs_ante_rectos(gs, false);
     /* Objeto a objeto, en la misma superficie, no activa los de quien lo pinta: solo los del grupo en el que esté. */
     if (m.hay && bp_vt_por_objetos(doc, arena, stm, hereda)) bp_rs_tls->mem->imagen = true;

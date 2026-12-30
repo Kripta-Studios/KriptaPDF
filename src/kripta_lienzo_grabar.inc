@@ -464,7 +464,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     if (gs->smask_dict) {
         const int toda[4] = {0, 0, fs.w, fs.h};
         int caja[4];
-        bp_caja_formulario(doc, arena, xobj, gs->ctm, fs.w, fs.h, caja); /* como bp_do_formulario */
+        bp_caja_formulario(doc, arena, xobj, gs->ctm, fs.w, fs.h, caja, NULL); /* como bp_do_formulario */
         entera = bp_mascara_entera(&fs, caja);
         vista = bp_mascara_buscar(fc, gs->smask_dict, &gs->smask_ctm, resources, &fs, depth);
         R->mascara_vista = vista && !vista->grabada;
