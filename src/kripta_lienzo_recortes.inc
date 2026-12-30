@@ -222,7 +222,14 @@ static void bp_relleno_sin_ver(const bp_gstate *gs, const bp_surface *surf, int 
     if (!gs->aplazado) bp_c1_faltan(bp_c1_lote_de(gs), 1, bp_c1_arena_de(path, cajas));
 }
 
-/* Lo mismo, de un polígono con esa caja, en píxeles. Los menudos no van al lote. */
+/* ¿Está abierto el lote de C1 de gs, donde el recorte corta por áreas? */
+static bool bp_relleno_en_lote(const bp_gstate *gs, const bp_surface *surf, int depth) {
+    if (!gs->aplazado) return bp_c1_tls && bp_c1_abierto(bp_c1_tls->lote, NULL, gs->clip_mask);
+    const bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+    return ld && ld->lote_de;
+}
+
+/* Lo mismo que bp_relleno_sin_ver, de un polígono con esa caja, en píxeles. Los menudos no van al lote. */
 static void bp_poli_sin_ver(const bp_gstate *gs, const bp_surface *surf, int depth, double x0, double y0, double x1, double y1) {
     const double c[4] = {x0, y0, x1, y1};
     const bool menudo = x1 - x0 <= 1.2 && y1 - y0 <= 1.2;

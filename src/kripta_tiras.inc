@@ -237,6 +237,151 @@ static bool bp_rellenar_cajas(const bp_rect_batch *rb, const bp_gstate *gs, bp_s
     return ok;
 }
 
+/* t, con el píxel de cada orilla de [lo, hi] estirado: lo que el recorte deja ver de él pasa a ocuparlo entero. */
+static double bp_orilla_estirar(double t, double lo, double hi) {
+    const double p = floor(lo), u = ceil(hi) - 1.0;
+    if (t < p + 1.0) return p + (t - lo) / (fmin(p + 1.0, hi) - lo);
+    return t > u ? u + (t - u) / (hi - u) : t;
+}
+
+/* Al revés: ese píxel, encogido a lo que el recorte deja ver de él. */
+static double bp_orilla_encoger(double t, double lo, double hi) {
+    const double p = floor(lo), u = ceil(hi) - 1.0;
+    if (t < p + 1.0) return lo + (fmax(t, p) - p) * (fmin(p + 1.0, hi) - lo);
+    return t > u ? u + (fmin(t, u + 1.0) - u) * (hi - u) : t;
+}
+
+#define BP_ORILLA_FINA 0.99963f /* una de 1 mide a veces algo menos en una ventana, por el redondeo: que no decida */
+#define BP_ORILLA_CAJAS 64 /* de un trayecto, contando las que la ventana no ve */
+typedef struct bp_orilla {
+    bp_rect_batch *rb;
+    bp_gstate g; /* sin recorte */
+    bp_surface *surf;
+    int nt, depth, n;
+    bp_dev_rect una[4 * BP_ORILLA_CAJAS];
+} bp_orilla;
+
+static bool bp_orilla_pintar(bp_orilla *o, const bp_gstate *gs) {
+    bp_rect_batch lote = *o->rb;
+    lote.use_f32 = true;
+    lote.rects = o->una;
+    lote.len = o->n;
+    o->n = 0;
+    return lote.len == 0 || bp_rellenar_cajas(&lote, gs, o->surf, false, o->nt, o->depth);
+}
+
+/* De la caja i, de menos de un píxel en el eje k, lo que cae en [m0, m1): píxeles de la orilla que no están en la máscara. Sin los tramos
+ * que pisa otra con f*, o con f una del otro sentido: ahí se anulan. */
+static void bp_orilla_muertos(bp_orilla *o, float (*c)[4], int i, int k, double m0, double m1, bool par_impar) {
+    const double *r = o->g.clip_ruta;
+    const double p0 = floor(m0), p1 = ceil(m1);
+    const int e = 1 - k;
+    if (m1 - m0 <= 1e-3 || c[i][k] >= p1 || c[i][k + 2] <= p0) return;
+    for (float x = c[i][e]; x < c[i][e + 2];) {
+        float fin = c[i][e + 2], salta = x;
+        for (int j = 0; j < o->rb->len; j++) {
+            if (j == i || (!par_impar && (o->rb->recorridos[j] < 0) == (o->rb->recorridos[i] < 0)) || c[j][k] >= c[i][k + 2] ||
+                c[j][k + 2] <= c[i][k] || c[j][k] >= p1 || c[j][k + 2] <= p0 || c[j][e + 2] <= x) continue;
+            if (c[j][e] <= x) salta = fmaxf(salta, c[j][e + 2]);
+            else fin = fminf(fin, c[j][e]);
+        }
+        if (salta > x) {
+            x = salta;
+            continue;
+        }
+        double v[4];
+        v[e] = bp_orilla_encoger(x, r[e], r[e + 2]);
+        v[e + 2] = bp_orilla_encoger(fin, r[e], r[e + 2]);
+        v[k] = fmax(m0, bp_orilla_encoger(c[i][k], r[k], r[k + 2]));
+        v[k + 2] = fmin(m1, bp_orilla_encoger(c[i][k + 2], r[k], r[k + 2]));
+        if (k == 0) { /* las esquinas, de las bajas */
+            v[1] = fmax(v[1], o->g.clip_px[1]);
+            v[3] = fmin(v[3], o->g.clip_px[3]);
+        }
+        if (v[2] > v[0] && v[3] > v[1]) {
+            if (o->n == (int)(sizeof(o->una) / sizeof(o->una[0]))) (void)bp_orilla_pintar(o, &o->g);
+            o->una[o->n++] = (bp_dev_rect){(float)v[0], (float)v[1], (float)v[2], (float)v[3]};
+        }
+        x = fin;
+    }
+}
+
+/* ¿Cierra el lote de C1 la única caja de un f*? Como en c1_admite_corta y bp_caja_sin_ver: menuda, o en la orilla de la página, y no baja. */
+static bool bp_orilla_cierra(const bp_rect_batch *rb, const float c[4], const bp_mat *m, const bp_surface *surf) {
+    if (bp_caja_es_baja(c[1], c[3])) return false;
+    const double *u = rb->exacta, *t = bp_c1_entera, toda[4] = {0.0, 0.0, surf->w, surf->h};
+    if (!(t[0] < t[2] && t[1] < t[3])) t = toda;
+    const double x0 = m->a * u[0] + m->c * u[1] + m->e, y0 = m->b * u[0] + m->d * u[1] + m->f;
+    const double x1 = x0 + m->a * u[2] + m->c * u[3], y1 = y0 + m->b * u[2] + m->d * u[3];
+    return (fabs(x1 - x0) <= 2.0 && fabs(y1 - y0) <= 2.0) || fmax(x0, x1) <= t[0] + 1.0 || fmin(x0, x1) >= t[2] - 1.0 ||
+           fmax(y0, y1) <= t[1] + 1.0 || fmin(y0, y1) >= t[3] - 1.0;
+}
+
+/* Cajas de menos de un píxel de alto, o de ancho, en la orilla de un recorte rectangular. En el lote de C1 el recorte corta por áreas, pero
+ * cualquier cosa que lo cierre (un trazo, una foto, un punto, otro recorte) deja solo la máscara, y en ella no están los píxeles que cubre a
+ * menos de medias: ahí la raya de arriba de una tabla desaparecía.
+ * Una caja sola que perdería algo se cambia por lo que deja ver de ella el recorte, como en bp_raya_en_fino, y se pinta sin él. Con el lote
+ * abierto va a él, que no se puede cerrar: una ventana que no la vea no lo cerraría. El lote multiplica lo que cubren la caja y el recorte;
+ * con la orilla estirada, eso es lo que cubren los dos a la vez. true: pintada.
+ * Si hay más en el trayecto, no se saca ninguna, porque la ventana puede no ver a la que la pisa: con el lote cerrado se añade, solo en los
+ * píxeles que no están en la máscara, lo que habría pintado el lote, y el trayecto sigue su camino. false. */
+static bool bp_cajas_de_orilla(bp_rect_batch *rb, const bp_path *path, const bp_gstate *gs, bp_surface *surf, bool par_impar, int nt, int depth) {
+    const int64_t cajas = (int64_t)rb->len + path->cajas_fuera;
+    if ((!gs->clip_mask && !gs->aplazado) || gs->clip_otro || gs->clip_ajeno || bp_mc.oc_mc != 0 || rb->len <= 0 || cajas > BP_ORILLA_CAJAS ||
+        gs->fill_cs == BP_CS_PATTERN || gs->smask_dict || gs->bm != BP_BM_NORMAL || gs->fill_alpha <= 1e-7f) return false;
+    const double *r = gs->clip_ruta;
+    float c[BP_ORILLA_CAJAS][4];
+    bool pierde[2] = {false, false};
+    for (int i = 0; i < rb->len; i++) {
+        bp_rect_batch_get(rb, i, &c[i][0], &c[i][1], &c[i][2], &c[i][3]);
+        for (int k = 0; k < 2; k++) {
+            const double a = fmax(c[i][k], r[k]), b = fmin(c[i][k + 2], r[k + 2]), e = 1e-3;
+            pierde[k] = pierde[k] || (c[i][k + 2] - c[i][k] < BP_ORILLA_FINA && c[i][k + 2] > c[i][k] &&
+                                      (cajas > 1 || (b - a > e && (floor(a + e) < gs->clip_px[k] || ceil(b - e) > gs->clip_px[k + 2]))));
+        }
+    }
+    if (!pierde[0] && !pierde[1]) return false;
+    bool abierto = bp_relleno_en_lote(gs, surf, depth);
+    if (cajas > 1 && abierto) return false;
+    if (abierto && par_impar && bp_orilla_cierra(rb, c[0], &gs->ctm, surf)) { /* la ventana que no la vea lo cierra (bp_paint_fill_fino) */
+        bp_ld_sin_lote(surf, depth);
+        bp_c1_cerrar(gs);
+        abierto = false;
+    }
+    bp_orilla o;
+    o.rb = rb;
+    o.surf = surf;
+    o.nt = nt;
+    o.depth = depth;
+    o.n = 0;
+    o.g = *gs;
+    o.g.clip_mask = NULL;
+    o.g.clip_owned = o.g.clip_fino = o.g.aplazado_suyo = false;
+    o.g.clip_grupo = NULL;
+    o.g.clip_caja_de = NULL;
+    o.g.aplazado = NULL;
+    if (cajas == 1) {
+        double v[4];
+        for (int k = 0; k < 4; k++) {
+            const double lo = r[k & 1], hi = r[(k & 1) + 2], t = fmin(fmax(c[0][k], lo), hi);
+            v[k] = abierto ? bp_orilla_estirar(t, lo, hi) : t;
+        }
+        if (v[2] <= v[0] || v[3] <= v[1]) return false;
+        o.una[o.n++] = (bp_dev_rect){(float)v[0], (float)v[1], (float)v[2], (float)v[3]};
+        return bp_orilla_pintar(&o, abierto ? gs : &o.g);
+    }
+    for (int i = 0; i < rb->len; i++) {
+        for (int k = 1; k >= 0; k--) {
+            if (c[i][k + 2] - c[i][k] >= BP_ORILLA_FINA) continue;
+            const double a = fmin(gs->clip_px[k], r[k + 2]), b = fmax(gs->clip_px[k + 2], a);
+            bp_orilla_muertos(&o, c, i, k, r[k], a, par_impar);
+            bp_orilla_muertos(&o, c, i, k, b, r[k + 2], par_impar);
+        }
+    }
+    (void)bp_orilla_pintar(&o, &o.g);
+    return false;
+}
+
 /* Con más cajas, f* va a K0. n cajas son como mucho 4n² + 4n visitas y n² piezas de bp_union_cajas: con estas no llega a ninguno de sus
  * topes, que la página podría pasar y una ventana, con menos cajas, no. */
 #define BP_PAR_IMPAR_MAX 1000
@@ -248,6 +393,12 @@ static bool bp_rellenar_par_impar(bp_rect_batch *rb, bp_path *path, const bp_gst
                                   int nt, int depth) {
     if (stag_n || pendiente || path->pt_len > 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict || gs->bm != BP_BM_NORMAL) return false;
     if ((int64_t)rb->len + path->cajas_fuera > BP_PAR_IMPAR_MAX) return false;
+    if (bp_cajas_de_orilla(rb, path, gs, surf, true, nt, depth)) {
+        rb->len = 0;
+        rb->degenerados = 0;
+        bp_path_sin_cajas(path);
+        return true;
+    }
     bool baja = path->caja_baja;
     for (int i = 0; i < rb->len && !baja; i++) {
         float x0, y0, x1, y1;

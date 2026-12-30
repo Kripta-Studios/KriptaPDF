@@ -4746,6 +4746,9 @@ static inline bool bp_c1_hay(void) { return false; }
 static inline void bp_relleno_sin_ver(const bp_gstate *gs, const bp_surface *surf, int depth, const bp_path *path, int cajas) {
     (void)gs; (void)surf; (void)depth; (void)path; (void)cajas;
 }
+static inline bool bp_relleno_en_lote(const bp_gstate *gs, const bp_surface *surf, int depth) {
+    return (void)gs, (void)surf, (void)depth, false;
+}
 static inline void bp_poli_sin_ver(const bp_gstate *gs, const bp_surface *surf, int depth, double x0, double y0, double x1, double y1) {
     (void)gs; (void)surf; (void)depth; (void)x0; (void)y0; (void)x1; (void)y1;
 }
@@ -8603,8 +8606,9 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             if (!bp_puntos_pendiente(&puntos) && pending_clip == 0) {
                 bp_piezas_empezar(&puntos, gs, false, stag_n, stag_closed, stag_x, stag_y, &rbatch, &path, surf);
             }
-            if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 && !rbatch.mixto &&
-                (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&rbatch, gs, surf, false, num_threads, depth))) {
+            if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
+                (bp_cajas_de_orilla(&rbatch, &path, gs, surf, false, num_threads, depth) ||
+                 (!rbatch.mixto && (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&rbatch, gs, surf, false, num_threads, depth))))) {
                 rbatch.len = 0;
                 rbatch.degenerados = 0;
                 bp_path_sin_cajas(&path);
@@ -9822,8 +9826,9 @@ static void bp_pbin_h(bp_pbin_ctx *ctx, const bp_gstate *gs) {
 
 static void bp_pbin_f(bp_pbin_ctx *ctx, bp_gstate *gs) {
     bp_pbin_empezar(ctx, gs, false);
-    if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 && !ctx->rbatch.mixto &&
-        (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&ctx->rbatch, gs, ctx->surf, false, 0, ctx->depth))) {
+    if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
+        (bp_cajas_de_orilla(&ctx->rbatch, &ctx->path, gs, ctx->surf, false, 0, ctx->depth) ||
+         (!ctx->rbatch.mixto && (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&ctx->rbatch, gs, ctx->surf, false, 0, ctx->depth))))) {
         ctx->rbatch.len = 0;
         ctx->rbatch.degenerados = 0;
         bp_path_sin_cajas(&ctx->path);

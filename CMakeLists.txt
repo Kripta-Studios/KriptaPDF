@@ -209,7 +209,7 @@ if(PROJECT_IS_TOP_LEVEL)
             grupos_presupuesto fundir_detalle imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado
             anotaciones_muchas recorte_repeticiones formularios_hondos imagen_linea_flate mallas_franjas
             mallas_costuras objstm_desmedido knockout_mosaico patron_ramas patron_vista patron_ventana patron_tapados
-            patron_ventana_coste jpeg_danado relleno_par_impar fila_viva_ventana)
+            patron_ventana_coste jpeg_danado relleno_par_impar fila_viva_ventana raya_en_orilla)
         kripta_prueba(${nombre})
     endforeach()
     set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal
