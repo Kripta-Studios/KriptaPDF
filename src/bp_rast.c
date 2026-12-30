@@ -4040,85 +4040,102 @@ static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
     }
 }
 
+/* Los píxeles [rx0, rx1) de la fila py, con el color entero y en modo Normal. */
+static inline __attribute__((always_inline)) void trazo_tramo_liso(bp_surface *surf, int py, int rx0, int rx1, float r, float g, float b,
+                                                                   float eff_a) {
+    float * restrict dst = &surf->rgba[((size_t)py * (size_t)surf->w + (size_t)rx0) * 4];
+    int n = rx1 - rx0;
+    if (eff_a >= 0.9999f) {
+        for (int i = 0; i < n; i++) {
+            dst[0] = r;
+            dst[1] = g;
+            dst[2] = b;
+            dst[3] = 1.0f;
+            dst += 4;
+        }
+    } else {
+        float sr_a = r * eff_a;
+        float sg_a = g * eff_a;
+        float sb_a = b * eff_a;
+        float inv_sa = 1.0f - eff_a;
+        int i = 0;
+        if (n >= 16) {
+            for (; i + 4 <= n; i += 4) {
+                if (dst[3] >= 0.9999f && dst[7] >= 0.9999f &&
+                    dst[11] >= 0.9999f && dst[15] >= 0.9999f) {
+                    for (int k = 0; k < 4; k++) {
+                        dst[k * 4 + 0] = BP_MASF(dst[k * 4 + 0], inv_sa, sr_a);
+                        dst[k * 4 + 1] = BP_MASF(dst[k * 4 + 1], inv_sa, sg_a);
+                        dst[k * 4 + 2] = BP_MASF(dst[k * 4 + 2], inv_sa, sb_a);
+                    }
+                    dst += 16;
+                    continue;
+                }
+                for (int k = 0; k < 4; k++) {
+                    float ba = dst[3];
+                    if (ba >= 0.9999f) {
+                        dst[0] = BP_MASF(dst[0], inv_sa, sr_a);
+                        dst[1] = BP_MASF(dst[1], inv_sa, sg_a);
+                        dst[2] = BP_MASF(dst[2], inv_sa, sb_a);
+                    } else if (ba <= 1e-7f) {
+                        dst[0] = r;
+                        dst[1] = g;
+                        dst[2] = b;
+                        dst[3] = eff_a;
+                    } else {
+                        float bw = ba * inv_sa;
+                        float ar = eff_a + bw;
+                        float inv_ar = BP_FIJOF(1.0f / ar);
+                        dst[0] = BP_MASF(dst[0], bw, sr_a) * inv_ar;
+                        dst[1] = BP_MASF(dst[1], bw, sg_a) * inv_ar;
+                        dst[2] = BP_MASF(dst[2], bw, sb_a) * inv_ar;
+                        dst[3] = ar;
+                    }
+                    dst += 4;
+                }
+            }
+        }
+        for (; i < n; i++) {
+            float ba = dst[3];
+            if (ba >= 0.9999f) {
+                dst[0] = BP_MASF(dst[0], inv_sa, sr_a);
+                dst[1] = BP_MASF(dst[1], inv_sa, sg_a);
+                dst[2] = BP_MASF(dst[2], inv_sa, sb_a);
+            } else if (ba <= 1e-7f) {
+                dst[0] = r;
+                dst[1] = g;
+                dst[2] = b;
+                dst[3] = eff_a;
+            } else {
+                float bw = ba * inv_sa;
+                float ar = eff_a + bw;
+                float inv_ar = BP_FIJOF(1.0f / ar);
+                dst[0] = BP_MASF(dst[0], bw, sr_a) * inv_ar;
+                dst[1] = BP_MASF(dst[1], bw, sg_a) * inv_ar;
+                dst[2] = BP_MASF(dst[2], bw, sb_a) * inv_ar;
+                dst[3] = ar;
+            }
+            dst += 4;
+        }
+    }
+}
+
 static inline void stroke_span_solid(bp_surface *surf, const uint8_t *clip_mask,
                                      float *cov_buf, int cov_x0, int cov_y0, int cov_w,
                                      int py, int rx0, int rx1,
                                      float r, float g, float b, float eff_a, bp_blend_mode bm) {
-    if (!cov_buf && !clip_mask && !surf->premul && bm == BP_BM_NORMAL) {
-        float * restrict dst = &surf->rgba[((size_t)py * (size_t)surf->w + (size_t)rx0) * 4];
-        int n = rx1 - rx0;
-        if (eff_a >= 0.9999f) {
-            for (int i = 0; i < n; i++) {
-                dst[0] = r;
-                dst[1] = g;
-                dst[2] = b;
-                dst[3] = 1.0f;
-                dst += 4;
-            }
-        } else {
-            float sr_a = r * eff_a;
-            float sg_a = g * eff_a;
-            float sb_a = b * eff_a;
-            float inv_sa = 1.0f - eff_a;
-            int i = 0;
-            if (n >= 16) {
-                for (; i + 4 <= n; i += 4) {
-                    if (dst[3] >= 0.9999f && dst[7] >= 0.9999f &&
-                        dst[11] >= 0.9999f && dst[15] >= 0.9999f) {
-                        for (int k = 0; k < 4; k++) {
-                            dst[k * 4 + 0] = BP_MASF(dst[k * 4 + 0], inv_sa, sr_a);
-                            dst[k * 4 + 1] = BP_MASF(dst[k * 4 + 1], inv_sa, sg_a);
-                            dst[k * 4 + 2] = BP_MASF(dst[k * 4 + 2], inv_sa, sb_a);
-                        }
-                        dst += 16;
-                        continue;
-                    }
-                    for (int k = 0; k < 4; k++) {
-                        float ba = dst[3];
-                        if (ba >= 0.9999f) {
-                            dst[0] = BP_MASF(dst[0], inv_sa, sr_a);
-                            dst[1] = BP_MASF(dst[1], inv_sa, sg_a);
-                            dst[2] = BP_MASF(dst[2], inv_sa, sb_a);
-                        } else if (ba <= 1e-7f) {
-                            dst[0] = r;
-                            dst[1] = g;
-                            dst[2] = b;
-                            dst[3] = eff_a;
-                        } else {
-                            float bw = ba * inv_sa;
-                            float ar = eff_a + bw;
-                            float inv_ar = BP_FIJOF(1.0f / ar);
-                            dst[0] = BP_MASF(dst[0], bw, sr_a) * inv_ar;
-                            dst[1] = BP_MASF(dst[1], bw, sg_a) * inv_ar;
-                            dst[2] = BP_MASF(dst[2], bw, sb_a) * inv_ar;
-                            dst[3] = ar;
-                        }
-                        dst += 4;
-                    }
-                }
-            }
-            for (; i < n; i++) {
-                float ba = dst[3];
-                if (ba >= 0.9999f) {
-                    dst[0] = BP_MASF(dst[0], inv_sa, sr_a);
-                    dst[1] = BP_MASF(dst[1], inv_sa, sg_a);
-                    dst[2] = BP_MASF(dst[2], inv_sa, sb_a);
-                } else if (ba <= 1e-7f) {
-                    dst[0] = r;
-                    dst[1] = g;
-                    dst[2] = b;
-                    dst[3] = eff_a;
-                } else {
-                    float bw = ba * inv_sa;
-                    float ar = eff_a + bw;
-                    float inv_ar = BP_FIJOF(1.0f / ar);
-                    dst[0] = BP_MASF(dst[0], bw, sr_a) * inv_ar;
-                    dst[1] = BP_MASF(dst[1], bw, sg_a) * inv_ar;
-                    dst[2] = BP_MASF(dst[2], bw, sb_a) * inv_ar;
-                    dst[3] = ar;
-                }
-                dst += 4;
-            }
+    if (!cov_buf && !surf->premul && bm == BP_BM_NORMAL) {
+        if (!clip_mask) {
+            trazo_tramo_liso(surf, py, rx0, rx1, r, g, b, eff_a);
+            return;
+        }
+        /* Lo que deja la máscara, con la misma cuenta que sin ella: según los hilos, un recorte rectangular va con máscara o sin ella. */
+        const uint8_t *const m = clip_mask + (size_t)py * (size_t)surf->w;
+        for (int x = rx0; x < rx1;) {
+            while (x < rx1 && !m[x]) x++;
+            const int de = x;
+            while (x < rx1 && m[x]) x++;
+            if (x > de) trazo_tramo_liso(surf, py, de, x, r, g, b, eff_a);
         }
         return;
     }
