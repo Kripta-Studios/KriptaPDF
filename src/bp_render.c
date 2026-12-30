@@ -6157,8 +6157,9 @@ static bool bp_gs_mismos(const bp_gstate *a, const bp_gstate *b) {
 }
 
 /* ¿Sigue gs como lo guardó el último q, sin nada que quitar al cerrarlo? El de la máscara es quien la guardó. */
-static bool bp_gs_hondos_igual(const bp_gs_hondos *h, const bp_gstate *gs) {
+static bool bp_gs_hondos_igual(const bp_gs_hondos *h, const bp_gstate *gs, bool seguido) {
     if (h->n == 0 || h->sobran > 0 || gs->clip_owned || bp_rs_en_nivel(gs)) return false;
+    if (seguido) return true;
     bp_gstate *const v = &h->v[h->n - 1].gs;
     const bool suya = v->clip_owned;
     v->clip_owned = false;
@@ -6167,10 +6168,11 @@ static bool bp_gs_hondos_igual(const bp_gs_hondos *h, const bp_gstate *gs) {
     return igual;
 }
 
-static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
+/* seguido: lo último que se ha ejecutado es otro q, así que gs no ha cambiado y no hace falta compararlo. */
+static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs, bool seguido) {
     if (h->n == 0 && h->sobran == 0) h->cierres = bp_mc.cierres;
     bp_mc.hondos++;
-    if (bp_gs_hondos_igual(h, gs)) {
+    if (bp_gs_hondos_igual(h, gs, seguido)) {
         h->v[h->n - 1].veces++;
         return;
     }
@@ -6229,12 +6231,12 @@ static bool bp_gs_cabe(const bp_gstate *pila, int tope, int niveles) {
 }
 
 /* q, con una pila de tantos niveles. */
-static inline void bp_gs_q(bp_gstate *pila, int *tope, int niveles, bp_gs_hondos *h) {
+static inline void bp_gs_q(bp_gstate *pila, int *tope, int niveles, bp_gs_hondos *h, bool seguido) {
     bp_gs_hondos_podar(h); /* antes de mirar si hay: tras el EMC se vuelve a la pila */
     const bool hay = h->n > 0 || h->sobran > 0;
     if (hay || !bp_gs_cabe(pila, *tope, niveles)) {
         if (!hay) h->nivel = *tope;
-        bp_gs_hondos_q(h, &pila[*tope]);
+        bp_gs_hondos_q(h, &pila[*tope], seguido);
         return;
     }
     pila[*tope + 1] = pila[*tope];
@@ -8023,6 +8025,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
     int gs_top = 0;
     bp_inl_saldo saldo_inl = {0};
     bp_gs_hondos hondos = {0};
+    unsigned n_orden = 1, q_orden = 0; /* las órdenes que van, y la del último q que se ha ejecutado */
     bp_gstate_init_default(&gs_stack[0], base_ctm);
     if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_fuente_type3.inc) */
         gs_stack[0] = *bp_t3_semilla;
@@ -8349,6 +8352,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             op_code = BP_OP1('n');
         }
         bp_tiras_op(&fc.tiras, op_code);
+        n_orden++;
         if (bp_mc.tapa && (op_code = bp_oc_op(op_code)) == 0) {
             n_ops = 0;
             bp_tok_buf_reset(&tb);
@@ -8746,7 +8750,8 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
 
         /* ---- Hot GState Operators ---- */
         case BP_OP1('q'):
-            bp_gs_q(gs_stack, &gs_top, niveles, &hondos);
+            bp_gs_q(gs_stack, &gs_top, niveles, &hondos, n_orden == q_orden + 1u);
+            q_orden = n_orden;
             break;
         case BP_OP1('Q'):
             if (bp_gs_hondos_Q(&hondos, gs)) break;
@@ -10026,7 +10031,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         bp_pbin_trazar(ctx);
         return;
     case BP_OP1('q'):
-        bp_gs_q(ctx->gs_stack, &ctx->gs_top, BP_PAGINA_GSTATE, &ctx->hondos);
+        bp_gs_q(ctx->gs_stack, &ctx->gs_top, BP_PAGINA_GSTATE, &ctx->hondos, false);
         return;
     case BP_OP1('Q'):
         if (bp_gs_hondos_Q(&ctx->hondos, gs)) return;
@@ -11335,7 +11340,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_pbin_trazar(ctx);
             break;
         case BP_OP1('q'):
-            bp_gs_q(ctx->gs_stack, &ctx->gs_top, BP_PAGINA_GSTATE, &ctx->hondos);
+            bp_gs_q(ctx->gs_stack, &ctx->gs_top, BP_PAGINA_GSTATE, &ctx->hondos, false);
             break;
         case BP_OP1('Q'):
             if (bp_gs_hondos_Q(&ctx->hondos, gs)) break;
@@ -12735,7 +12740,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
 
         if (strcmp(op, "q") == 0) {
             if (gs_top + 1 < BP_MAX_GSTATE) { gs_stack[gs_top + 1] = *gs; gs_top++; }
-            else bp_gs_hondos_q(&hondos, gs);
+            else bp_gs_hondos_q(&hondos, gs, false);
         } else if (strcmp(op, "Q") == 0) {
             if (!bp_gs_hondos_Q(&hondos, gs) && gs_top > 0) gs_top--;
         } else if (strcmp(op, "cm") == 0 && n_ops >= 6) {
