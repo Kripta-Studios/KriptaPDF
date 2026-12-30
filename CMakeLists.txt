@@ -208,6 +208,7 @@ if(PROJECT_IS_TOP_LEVEL)
             grupo_primero aparte_mascara xref_cadena jpeg_barridos combinados jpx_ordenes paginas_crecen grupo_vacio
             grupos_presupuesto fundir_detalle imagen_repetida perfil_icc_parte imagen_cuatro_bits knockout_anidado
             anotaciones_muchas recorte_repeticiones formularios_hondos imagen_linea_flate mallas_franjas
+            mallas_costuras
             objstm_desmedido knockout_mosaico patron_ramas patron_vista patron_ventana)
         kripta_prueba(${nombre})
     endforeach()
