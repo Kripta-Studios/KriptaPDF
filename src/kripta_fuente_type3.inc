@@ -427,26 +427,6 @@ static bp_t3_fuente *bp_t3_fuente_de(bp_doc *doc, bp_arena *arena, const bp_rell
     return rel->fc->t3 = f;
 }
 
-/* bp_tk_empezar con la caja de un glifo: la /FontBBox b de su fuente, que muchas ponen a ojo, con otro tanto por cada lado; sin ella, toda la
- * superficie, y solo en unas cuantas letras de la página. */
-static bool bp_tk_glifo(bp_tk_obra *o, const bp_gstate *gs, const double b[4], bp_mat m, bp_surface *surf) {
-    int c[4] = {0, 0, surf->w, surf->h};
-    const double w = fabs(b[2] - b[0]), h = fabs(b[3] - b[1]);
-    if (w > 0.0 && h > 0.0 && isfinite(w + h)) {
-        const double x = fmin(b[0], b[2]), y = fmin(b[1], b[3]);
-        double t[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
-        for (int k = 0; k < 4; k++) {
-            double p[2];
-            bp_mat_apply(m, k & 1 ? x + 2.0 * w : x - w, k & 2 ? y + 2.0 * h : y - h, &p[0], &p[1]);
-            for (int i = 0; i < 2; i++) t[i] = fmin(t[i], p[i]), t[i + 2] = fmax(t[i + 2], p[i]);
-        }
-        for (int i = 0; i < 4; i++) c[i] = (int)bp_clampd(i < 2 ? floor(t[i]) - 2.0 : ceil(t[i]) + 2.0, 0.0, i % 2 ? surf->h : surf->w);
-    } else if (++bp_tk_enteras > BP_TK_ENTERAS) {
-        return false;
-    }
-    return bp_tk_empezar(o, gs, surf, gs->t3_depth, c, bp_tk_translucido(gs, true, true));
-}
-
 /* Pinta una cadena con la fuente Type3 de gs ejecutando el CharProc de cada código en el espacio del glifo:
  *   glifo -> dispositivo = FontMatrix * escala(Tfs) * traslación(pluma, 0) * [Th 0 0 1 0 Trise] * Tm * CTM.
  * El CharProc hereda todo el estado del texto salvo la CTM (color, alfa, fusión, máscara suave, recorte) y
@@ -485,6 +465,7 @@ static void bp_t3_cadena(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, 
     bp_t3_cupo *prev_budget = bp_t3_presupuesto;
     bp_t3_cupo *budget = prev_budget ? prev_budget : &local_budget;
     bp_t3_presupuesto = budget;
+    bp_tk_tls.vivo = false; /* sus letras no se quitan unas a otras (kripta_texto_junto.inc) */
     bool may_paint = bp_t3_nivel < BP_T3_ANIDA && gs->t3_depth < 46 &&
                      gs->render_mode != 3;
     if (bp_t3_nivel >= BP_T3_ANIDA) bp_form_cortar(doc);
@@ -498,14 +479,6 @@ static void bp_t3_cadena(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, 
     a70_reg *a70r = may_paint ? a70_tls : NULL;
     if (a70r) a70_direct_begin(a70r);
 #endif
-
-    bp_tk *const tk = &bp_tk_tls;
-    double tk_caja[4] = {0.0, 0.0, 0.0, 0.0};
-    const bool tk_mira = may_paint && bp_tk_mira(tk, gs, true, true);
-    if (tk_mira) {
-        const bp_val *b = bp_dict_get_resolved(doc, &arena, font, "FontBBox");
-        for (int k = 0; b && b->type == BP_VAL_ARRAY && b->u.arr.len == 4 && k < 4; k++) tk_caja[k] = bp_val_num(bp_resolve(doc, &arena, b->u.arr.items[k]), 0.0);
-    }
 
     const double fs = gs->font_size;
     double pen = 0.0;
@@ -578,24 +551,9 @@ static void bp_t3_cadena(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, 
                     const bool tomando = apunta > 0 && bp_t3_toma_abrir(&toma, clen);
                     bp_t3_prog_semilla = prog;
                     bp_t3_toma_semilla = tomando ? &toma : NULL;
-                    bp_tk_obra obra;
-                    const bool junta = tk_mira && !(tk->sola && !tk->vivo && len == 1) && bp_tk_glifo(&obra, gs, tk_caja, seed.ctm, surf);
                     bp_exec_content_stream_impl(doc, &arena, NULL, cdata, clen, gres, seed.ctm, surf, 1,
                                                 gs->t3_depth + 1);
                     if (tomando) bp_t3_toma_cerrar(doc, apunta, &toma, clen);
-                    if (junta && obra.forma) { /* otra vez, por su forma; no cuenta en lo que puede gastar la página */
-                        bp_gstate g = seed;
-                        bp_surface forma = bp_tk_forma(&obra, surf, &g);
-                        const bp_ko_gasto gasto = bp_ko_gastado(doc);
-                        const double ancho = d_w;
-                        bp_t3_sin_color = false;
-                        bp_t3_semilla = &g;
-                        bp_t3_prog_semilla = prog;
-                        bp_exec_content_stream_impl(doc, &arena, NULL, cdata, clen, gres, g.ctm, &forma, 1, gs->t3_depth + 1);
-                        bp_ko_gasto_poner(doc, &gasto);
-                        d_w = ancho;
-                    }
-                    if (junta) bp_tk_acabar(&obra, surf);
                     bp_t3_nivel--;
                     bp_t3_semilla = NULL;
                     bp_t3_ancho = prev_w;

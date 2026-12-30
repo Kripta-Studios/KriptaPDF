@@ -1,14 +1,16 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* /TK (ISO 32000-1, 9.3.8; Kripta Studios, src/kripta_texto_junto.inc): las letras translúcidas de un BT...ET que se pisan se componen como
  * un grupo knockout no aislado. Contra colores calculados a mano, con cuadrados en píxeles enteros; contra ese grupo escrito en el PDF con una
- * letra por BT...ET; y donde no tiene que cambiar nada (/TK false, todo opaco, letras separadas), contra las letras sueltas, byte a
- * byte. Todo, igual con 1, 2, 4 y 8 hilos, y por ventanas; y si falla una reserva la página lo dice o sale bien. */
+ * letra por BT...ET; y donde no tiene que cambiar nada (/TK false, todo opaco, letras separadas, Type3, letras con un patrón), contra las
+ * letras sueltas, byte a byte. Las que no se pisan no vacían la lista de la página. Todo, igual con 1, 2, 4 y 8 hilos, y por ventanas; y si falla una reserva la página lo dice o sale bien. */
 #include "kripta_profile.h"
 #include "bp_internal.h"
-#include "prueba.h"
+#include "cara.h"
 #include "falla_memoria.h"
 
-enum { LADO = 240, BYTES = LADO * LADO * 4, LETRAS = 6 };
+extern unsigned bp_ld_vaciados; /* kripta_lienzo.inc: veces que la lista de la página se pinta antes de acabar */
+
+enum { LADO = 720 /* tres por punto, y bastante para que con hilos la página use su lista */, BYTES = LADO * LADO * 4, LETRAS = 6 };
 
 static uint32_t semilla = 30122026u;
 static uint32_t azar(uint32_t n) {
@@ -17,9 +19,9 @@ static uint32_t azar(uint32_t n) {
 }
 
 #define RECURSOS \
-    "/Resources << /Font << /H 3 0 R /T 4 0 R >> /ExtGState << /F << /TK false >> /V << /TK true >> /A << /ca .5 /CA .5 >> /B << /ca .3 /CA .7 >>" \
+    "/Resources << /Font << /H 3 0 R /T 8 0 R /E 4 0 R >> /ExtGState << /F << /TK false >> /V << /TK true >> /A << /ca .5 /CA .5 >> /B << /ca .3 /CA .7 >>" \
     " /O << /ca 1 /CA 1 /BM /Normal >> /M << /BM /Multiply /ca .6 >> /N << /BM /Normal >> /S << /SMask << /S /Luminosity /G 6 0 R >> >>" \
-    " /Z << /SMask /None >> >> /XObject << /X %d 0 R >> /Shading << /D 7 0 R >> >>"
+    " /Z << /SMask /None >> >> /XObject << /X %d 0 R >> /Shading << /D 7 0 R >> /Pattern << /P 9 0 R >> >>"
 
 /* Una página por contenido; el formulario /X de cada una es un grupo knockout no aislado con el contenido que sigue, si no es NULL. */
 static void documento(pdf *p, const char *const (*c)[2], int n) {
@@ -33,8 +35,10 @@ static void documento(pdf *p, const char *const (*c)[2], int n) {
                              " /Resources << /Shading << /D 7 0 R >> >>");
     pdf_objeto(p, "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 240 0] /Extend [true true]"
                   " /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [.2] /C1 [1] >> >>");
-    pdf_objeto(p, "null");
-    pdf_objeto(p, "null");
+    pdf_objeto(p, "<< /Type /Font /Subtype /TrueType /BaseFont /Cuadrada /FirstChar 65 /LastChar 65 /Widths [1000]"
+                  " /FontDescriptor << /Type /FontDescriptor /FontName /Cuadrada /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 1000"
+                  " /Descent 0 /CapHeight 1000 /StemV 80 /FontFile2 %d 0 R >> /Encoding /WinAnsiEncoding >>", 10 + 3 * n);
+    pdf_flujo(p, ".8 .2 .1 rg 0 0 5 5 re f", 24, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>");
     for (int i = 0; i < n; i++) {
         const int num = 10 + 3 * i;
         pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 240] /Contents %d 0 R " RECURSOS " >>", num + 1, num + 2);
@@ -42,6 +46,10 @@ static void documento(pdf *p, const char *const (*c)[2], int n) {
         const char *g = c[i][1] ? c[i][1] : "";
         pdf_flujo(p, g, strlen(g), "/Type /XObject /Subtype /Form /BBox [0 0 240 240] /Group << /S /Transparency /K true >> " RECURSOS, num + 2);
     }
+    static const int caja[1][4][2] = {{{0, 0}, {1000, 0}, {1000, 1000}, {0, 1000}}};
+    texto cara = cara_con(caja, 1);
+    pdf_flujo(p, cara.b, cara.n, "/Length1 %zu", cara.n);
+    free(cara.b);
     pdf_acabar(p);
 }
 
@@ -57,7 +65,7 @@ static int peor(const uint8_t *a, const uint8_t *b) {
 
 /* La página, pedida por franjas: a un nivel como mucho, que es lo que un color a medio camino entre dos puede cambiar al redondearse. */
 static void por_ventanas(const char *que, bp_doc *d, int pagina, const uint8_t *entera) {
-    enum { ALTO = 48 };
+    enum { ALTO = 144 };
     static uint8_t px[LADO * ALTO * 4];
     int m = 0;
     for (int y = 0; y < LADO; y += ALTO) {
@@ -110,9 +118,9 @@ static void a_mano(void) {
         poner(u, "%.4f %.4f %.4f rg 0 0 240 240 re f BT ", f[0], f[1], f[2]);
         poner(v, "%.4f %.4f %.4f rg 0 0 240 240 re f ", f[0], f[1], f[2]);
         for (int i = 0; i < LETRAS; i++) {
-            const int lado = 30 + (int)azar(90), x = (int)azar(130), y = (int)azar(130), q = k % 3 == 0 ? 0 : (int)azar(4);
+            const int lado = 30 + (int)azar(90), x = (int)azar(130), y = (int)azar(130), q = k % 3 == 0 ? 0 : (int)azar(i == 0 ? 3 : 4); /* la primera, translúcida */
             const double g[3] = {.1 * azar(11), .1 * azar(11), .1 * azar(11)}, ca = q == 0 ? .5 : q == 1 ? .3 : q == 2 ? .6 : 1.0;
-            poner(u, "/N gs /%c gs %.3f %.3f %.3f rg /T %d Tf 1 0 0 1 %d %d Tm (a) Tj ", "ABMO"[q], g[0], g[1], g[2], lado, x, y);
+            poner(u, "/N gs /%c gs %.3f %.3f %.3f rg /T %d Tf 1 0 0 1 %d %d Tm (A) Tj ", "ABMO"[q], g[0], g[1], g[2], lado, x, y);
             for (int j = 0; j < 3; j++) poner(v, "%.5f ", f[j] * (1.0 - ca) + ca * (q == 2 ? g[j] * f[j] : g[j]));
             poner(v, "rg %d %d %d %d re f ", x, y, lado, lado);
         }
@@ -169,16 +177,66 @@ static void como_antes(void) {
     parejas("como antes", c, 4, 0);
     parejas("gs dentro", c + 8, 1, 2);
     static const char *const tk[][2] = {
-        {"/F gs /A gs BT /T 60 Tf -30 Tc 20 50 Td (aaaa) Tj ET", NULL},
-        {"/A gs BT /T 60 Tf 20 50 Td (a) Tj ET BT /T 60 Tf 50 50 Td (a) Tj ET BT /T 60 Tf 80 50 Td (a) Tj ET BT /T 60 Tf 110 50 Td (a) Tj ET", NULL},
-        {"/A gs BT /T 60 Tf -30 Tc 20 50 Td (aaaa) Tj ET", NULL}, {"/A gs 20 50 150 60 re f", NULL},
+        {"/F gs /A gs BT /T 60 Tf -30 Tc 20 50 Td (AAAA) Tj ET", NULL},
+        {"/A gs BT /T 60 Tf 20 50 Td (A) Tj ET BT /T 60 Tf 50 50 Td (A) Tj ET BT /T 60 Tf 80 50 Td (A) Tj ET BT /T 60 Tf 110 50 Td (A) Tj ET", NULL},
+        {"/A gs BT /T 60 Tf -30 Tc 20 50 Td (AAAA) Tj ET", NULL}, {"/A gs 20 50 150 60 re f", NULL},
         {"/F gs /A gs BT /H 90 Tf -40 Tc 20 50 Td (HOH) Tj ET", NULL},
         {"/F gs /A gs BT /H 90 Tf -40 Tc 20 50 Td (H) Tj (O) Tj (H) Tj ET", NULL},
     };
     parejas("cadenas", tk, 3, 1);
+#define FUERA(a, b) a " BT" b " 1 0 0 1 20 40 Tm (a) Tj 1 0 0 1 60 60 Tm (a) Tj 1 0 0 1 90 30 Tm (a) Tj ET"
+#define FUERA1(a, b) a " BT" b " 1 0 0 1 20 40 Tm (a) Tj ET BT" b " 1 0 0 1 60 60 Tm (a) Tj ET BT" b " 1 0 0 1 90 30 Tm (a) Tj ET"
+    static const char *const fuera[][2] = {
+        {FUERA("/A gs .7 .2 .1 rg", " /E 80 Tf"), NULL}, {FUERA1("/A gs .7 .2 .1 rg", " /E 80 Tf"), NULL},
+        {FUERA("/A gs /Pattern cs /P scn", " /H 130 Tf"), NULL}, {FUERA1("/A gs /Pattern cs /P scn", " /H 130 Tf"), NULL},
+        {FUERA("/A gs 1 Tr 9 w /Pattern CS /P SCN", " /H 130 Tf"), NULL}, {FUERA1("/A gs 1 Tr 9 w /Pattern CS /P SCN", " /H 130 Tf"), NULL},
+    };
+    parejas("Type3 y patrones", fuera, 3, 0);
 }
 
-/* 4. Lo que no debería estar entre BT y ET: igual con cualquier número de hilos y por ventanas. */
+/* 4. Muchas cadenas translúcidas que no se pisan, y luego dos encima: hasta esas, la página no se pinta antes de acabar. Y una cadena girada
+ * con dos letras en esquinas opuestas, contra el grupo. */
+static void separadas(void) {
+    static uint8_t a[BYTES];
+    texto t[6] = {{0}};
+    const char *c[6][2] = {{0}};
+    for (int k = 0; k < 4; k++) {
+        const char *const abre = k == 1 ? "/A gs " : "/A gs BT ", *const entre = k == 1 ? "BT " : "", *const cierra = k == 1 ? "ET " : "";
+        poner(&t[k], ".9 .8 .3 rg 0 0 240 120 re f .1 .2 .6 rg %s", abre);
+        for (int i = 0; i < 60; i++) poner(&t[k], "%s/H 12 Tf 1 0 0 1 %d %d Tm (R) Tj %s", entre, 5 + 22 * (i % 10), 10 + 30 * (i / 10), cierra);
+        if (k > 1) poner(&t[k], "/T 60 Tf 1 0 0 1 100 90 Tm (A) Tj ");
+        if (k != 1) poner(&t[k], "ET");
+    }
+    poner(&t[4], ".9 .8 .3 rg 0 0 240 120 re f BT /A gs /H 90 Tf .7 .7 -.7 .7 60 5 Tm ");
+    poner(&t[5], "/A gs ");
+    for (int i = 0; i < 3; i++) {
+        poner(&t[4], ".%d .2 .6 rg .7 .7 -.7 .7 %d 5 Tm [(R) -900 (S)] TJ ", 9 - 4 * i, 70 + 12 * i);
+        poner(&t[5], ".%d .2 .6 rg BT /H 90 Tf .7 .7 -.7 .7 %d 5 Tm [(R) -900 (S)] TJ ET ", 9 - 4 * i, 70 + 12 * i);
+    }
+    poner(&t[4], "ET");
+    for (int k = 0; k < 4; k++) c[k][0] = t[k].b;
+    c[4][0] = t[4].b;
+    c[5][0] = ".9 .8 .3 rg 0 0 240 120 re f /X Do";
+    c[5][1] = t[5].b;
+    parejas("separadas", (const char *const (*)[2])c, 1, 0);
+    parejas("dos encima", (const char *const (*)[2])c + 2, 1, 0);
+    parejas("girada", (const char *const (*)[2])c + 4, 1, 2);
+#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+    pdf p;
+    documento(&p, (const char *const (*)[2])c, 4);
+    bp_doc *d = pdf_abrir(&p);
+    for (int k = 0; k < 3; k++) {
+        const unsigned antes = bp_ld_vaciados;
+        dibujar(d, k, LADO, LADO, 4, a);
+        COMPROBAR(bp_ld_vaciados - antes == (k == 2), "separadas %d: la lista se vacía %u veces", k, bp_ld_vaciados - antes);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+#endif
+    for (int k = 0; k < 6; k++) free(t[k].b);
+}
+
+/* 5. Lo que no debería estar entre BT y ET: igual con cualquier número de hilos y por ventanas. */
 static void mal_hechos(void) {
     static const char *const c[][2] = {
         {"/A gs BT /H 90 Tf 20 50 Td (AB) Tj 40 40 120 120 re f -40 9 Td (C) Tj ET", NULL}, {"", NULL},
@@ -187,25 +245,31 @@ static void mal_hechos(void) {
         {"/A gs BT /H 90 Tf 5 Tr 20 50 Td (AB) Tj -40 9 Td 7 Tr (C) Tj ET .1 .1 .9 rg 0 0 240 240 re f", NULL}, {"", NULL},
     };
     parejas("mal hechos", c, 4, 255);
+    static const char *const mezcla[][2] = {
+        {"/A gs BT /H 90 Tf 20 50 Td (AB) Tj /E 90 Tf -30 20 Td (a) Tj /H 90 Tf -20 9 Td (CD) Tj 30 -20 Td (E) Tj ET", NULL}, {"", NULL},
+        {"/A gs BT /H 90 Tf 20 50 Td (AB) Tj /Pattern cs /P scn -30 20 Td (O) Tj 1 0 0 rg -20 9 Td (CD) Tj 30 -20 Td (E) Tj ET", NULL}, {"", NULL},
+    };
+    parejas("mezcla", mezcla, 2, 255);
 }
 
-/* 5. Si falla una reserva, o la página lo dice o sale bien; y la siguiente, bien. */
+/* 6. Si falla una reserva, o la página lo dice o sale bien; y la siguiente, bien. */
 static void sin_memoria(void) {
 #if FALLA_MEMORIA
     static uint8_t a[BYTES], b[BYTES];
-    static const char *const c[][2] = {{"/A gs BT /T 90 Tf 20 40 Td (a) Tj 40 30 Td (a) Tj 2 Tr 6 w /H 90 Tf -60 9 Td (RS) Tj ET", NULL}};
+    static const char *const c[][2] = {{"/A gs BT /T 90 Tf 20 40 Td (A) Tj 40 30 Td (A) Tj 2 Tr 6 w /H 90 Tf -60 9 Td (RS) Tj 1 0 0 1 5 200 Tm 0 Tr /H 20 Tf (O) Tj ET", NULL}};
     pdf p;
     documento(&p, c, 1);
     bp_doc *d = pdf_abrir(&p);
     dibujar(d, 0, LADO, LADO, 1, a);
     bp_close(d);
     int mal = 0, hechas = 0;
-    for (seguidas = 0; seguidas < 2; seguidas++) {
+    for (int k = 0; k < 4; k++) { /* con cuatro hilos, por la lista de la página */
+        seguidas = k % 2;
         for (cual = cuenta = 0; cuenta >= cual; cual++, hechas++) {
             d = pdf_abrir(&p);
             bp_render_opts o;
             memset(&o, 0, sizeof o);
-            o.num_threads = 1;
+            o.num_threads = k < 2 ? 1 : 4;
             memset(b, 0, sizeof b);
             cuenta = 0;
             activo = 1;
@@ -227,6 +291,7 @@ int main(void) {
     a_mano();
     contra_grupo();
     como_antes();
+    separadas();
     mal_hechos();
     sin_memoria();
     return resultado("texto_junto");

@@ -276,6 +276,8 @@ static void bp_ld_vaciar_para(bp_bg1_lienzo *ld, const bp_gstate *gs);
 static void bp_ld_cerrar_lote(bp_bg1_lienzo *ld);
 static void bp_ld_sombra_quitada(bp_bg1_lienzo *ld);
 static bool bp_bg1_vaciar_filas(bp_bg1_lienzo *ld, int f0, int f1);
+static bool bp_ld_hasta(bp_bg1_lienzo *ld, int n, int f0, int f1);
+static void bp_tk_rescatar(const bp_bg1_lienzo *ld); /* kripta_texto_junto.inc: se va a pintar algo de la lista */
 
 /* El lienzo aplazado que llena en surf lo que está a profundidad de lo sigue llenando lo que está a profundidad a; con a
  * negativa, se vacía. false si no lo hay. */
@@ -725,6 +727,19 @@ static void bp_ld_ante_mascara(void) {
 static void bp_ld_leer(const bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
     if (ld) bp_bg1_vaciar(ld, false);
+}
+
+/* El lienzo pendiente de surf, para guardar en él un texto de gs, y cuántas operaciones tiene; NULL si no lo hay. Con un lote de C1 de por
+ * medio, que pinta aparte de la lista, se vacía. */
+static bp_bg1_lienzo *bp_ld_para_texto(const bp_gstate *gs, const bp_surface *surf, int depth, int *n) {
+    bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+    if (!ld) return NULL;
+    if (ld->lote_de) {
+        bp_ld_vaciar_para(ld, gs);
+        return NULL;
+    }
+    *n = ld->n;
+    return ld;
 }
 
 /* El lienzo que espera mientras K0 pinta en unas filas suyas (bp_ld_mano_empezar, bp_ld_apartar): bp_bg1_ld es NULL. */

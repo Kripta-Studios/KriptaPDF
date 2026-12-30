@@ -4558,10 +4558,12 @@ static inline void *bp_bandas_apartar(void) {
 static inline void bp_bandas_volver(void *r) {
     if (r) a70_direct_end((a70_reg *)r);
 }
+static inline bool bp_bandas_hay(void) { return a70_tls != NULL; }
 #else
 static inline void a70_saldar(void) {}
 static inline void *bp_bandas_apartar(void) { return NULL; }
 static inline void bp_bandas_volver(void *r) { (void)r; }
+static inline bool bp_bandas_hay(void) { return false; }
 static inline void a70_recorte_aparte(bp_gstate *gs, int w, int h) { (void)gs, (void)w, (void)h; }
 #endif /* A70 */
 /* ==================== Path & Paint Helpers ==================== */
@@ -4657,6 +4659,10 @@ static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *r
     (void)gs; (void)ruta; (void)rellena; (void)traza; (void)grosor; (void)recorta; (void)surf; (void)depth;
 }
 static inline void bp_ld_leer(const bp_surface *surf, int depth) { (void)surf; (void)depth; }
+static inline struct bp_bg1_lienzo *bp_ld_para_texto(const bp_gstate *gs, const bp_surface *surf, int depth, int *n) {
+    return (void)gs, (void)surf, (void)depth, (void)n, NULL;
+}
+static inline bool bp_ld_hasta(struct bp_bg1_lienzo *ld, int n, int f0, int f1) { return (void)ld, (void)n, (void)f0, (void)f1, true; }
 static inline bool bp_ld_leer_filas(const bp_surface *surf, int depth, int f0, int f1) { return (void)surf, (void)depth, (void)f0, (void)f1, true; }
 static inline bool bp_ld_lote_suyo(const bp_gstate *gs) { return (void)gs, false; }
 /* Ni hay lienzo suelto que abrir: el formulario va a su superficie. */
@@ -6808,7 +6814,6 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                     gs->alfa_forma = v->u.b;
                 if ((v = bp_dict_get_resolved(doc, arena, gsd, "TK")) != NULL && v->type == BP_VAL_BOOL)
                     gs->tk_no = !v->u.b;
-                bp_tk_gs(doc, arena, resources);
                 if ((v = bp_dict_get_resolved(doc, arena, gsd, "SMask")) != NULL) {
                     if (bp_val_is_name(v, "None")) {
                         gs->smask_dict = NULL;
@@ -13325,7 +13330,6 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     const bp_reserva reserva = bp_reserva_pagina();
     const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
     const bp_tk tk_fuera = bp_tk_apartar();
-    bp_tk_enteras = 0;
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina();

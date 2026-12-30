@@ -1277,6 +1277,7 @@ static bool bp_bg1_volcar(bp_bg1_lienzo *ld, bool final, const int parte[2]) {
 
 /* bp_bg1_vaciar_filas, cuando ya se sabe que puede ser. */
 static void bp_bg1_filas(bp_bg1_lienzo *ld, int f0, int f1) {
+    bp_tk_rescatar(ld);
     bp_ld_escribir(ld);
     ld->corta = true;
     if (f0 < 0) f0 = 0;
@@ -1288,24 +1289,39 @@ static void bp_bg1_filas(bp_bg1_lienzo *ld, int f0, int f1) {
     (void)bp_bg1_volcar(ld, false, (const int[2]){f0, f1});
 }
 
+/* Prepara hechas. false: sin memoria. */
+static bool bp_ld_por_partes(bp_bg1_lienzo *ld) {
+    if (ld->hechas) return true;
+    const int nb = (ld->surf->h + KRIPTA_BG1_FILAS - 1) / KRIPTA_BG1_FILAS;
+    ld->hechas = (int *)malloc((size_t)nb * sizeof(int));
+    for (int b = 0; ld->hechas && b < nb; b++) ld->hechas[b] = -1;
+    return ld->hechas != NULL;
+}
+
+/* Las n primeras operaciones de ld, en las franjas de las filas [f0, f1), donde aún no se ha pintado ninguna de las otras. false: sin memoria. */
+static bool bp_ld_hasta(bp_bg1_lienzo *ld, int n, int f0, int f1) {
+    if (n == 0 && !ld->fondo && !ld->hijo) return true;
+    if (!bp_ld_por_partes(ld)) return false;
+    const int todas = ld->n;
+    ld->n = n;
+    bp_bg1_filas(ld, f0, f1);
+    ld->n = todas;
+    return true;
+}
+
 /* Lo guardado, en las franjas de las filas [f0, f1): quien llama va a pintar en ellas, y solo en ellas, y lo que venga después sigue
  * yendo a la lista. Cada franja recuerda por dónde va; al vaciar el lienzo sigue desde ahí. false, sin hacer nada, si no puede ser:
  * con el lote de C1 abierto, que pintaría más tarde, y cuando ya van muchas veces y sale más barato vaciarlo. */
 enum { BP_LD_PARTES_MAX = 64, BP_LD_REPASO_MAX = 65536 };
 static bool bp_bg1_vaciar_filas(bp_bg1_lienzo *ld, int f0, int f1) {
     if (ld->partes >= BP_LD_PARTES_MAX || ld->repaso > BP_LD_REPASO_MAX ||
-        bp_ld_lote_abierto(ld) || ld->lote_de) return false;
-    const int nb = (ld->surf->h + KRIPTA_BG1_FILAS - 1) / KRIPTA_BG1_FILAS;
-    if (!ld->hechas) {
-        ld->hechas = (int *)malloc((size_t)nb * sizeof(int));
-        if (!ld->hechas) return false;
-        for (int b = 0; b < nb; b++) ld->hechas[b] = -1;
-    }
+        bp_ld_lote_abierto(ld) || ld->lote_de || !bp_ld_por_partes(ld)) return false;
     bp_bg1_filas(ld, f0, f1);
     return true;
 }
 
 static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
+    if (!final) bp_tk_rescatar(ld);
     if (!final && ld->pendiente) __atomic_add_fetch(ld->hijo ? &bp_ld_vaciados_hijos : &bp_ld_vaciados, 1u, __ATOMIC_RELAXED);
     bp_ld_escribir(ld);
     if (!ld->fondo && !ld->hijo) bp_ld_compensa(ld, !(bp_ld_menudo(ld) || bp_ld_ligero(ld)) || bp_ld_ahorra(ld));

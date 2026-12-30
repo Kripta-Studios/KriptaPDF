@@ -251,24 +251,12 @@ static bool bp_kf_toca(const bp_path *ruta, const bp_subpath *sp, bp_mat m, cons
     return x1 >= c[0] - 1.0 && x0 <= c[2] + 1.0 && y1 >= c[1] - 1.0 && y0 <= c[3] + 1.0;
 }
 
-/* bp_tk_empezar con la caja de una cadena. */
+/* bp_tk_empezar con lo que sale el trazo de una cadena. */
 static bool bp_tk_cadena(bp_tk_obra *o, const bp_gstate *gs, const bp_path *ruta, bool traza, double grosor, bp_surface *surf, int depth, bool translucida) {
-    int c[4];
-    if (traza) {
-        const bp_mat m = gs->ctm;
-        const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
-        const double medio = 0.5 * fmax(1.0, grosor * sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d));
-        bp_caja_ruta_margen(ruta, m, medio * fmax(1.5, inglete) + 2.0, surf->w, surf->h, c);
-    } else {
-        bp_caja_ruta(ruta, gs->ctm, surf->w, surf->h, c);
-    }
-    if (gs->clip_mask && gs->clip_caja_de == gs->clip_mask) {
-        for (int i = 0; i < 2; i++) {
-            if (c[i] < gs->clip_caja[i]) c[i] = gs->clip_caja[i];
-            if (c[i + 2] > gs->clip_caja[i + 2]) c[i + 2] = gs->clip_caja[i + 2];
-        }
-    }
-    return bp_tk_empezar(o, gs, surf, depth, c, translucida);
+    const bp_mat m = gs->ctm;
+    const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
+    const double medio = 0.5 * fmax(1.0, grosor * sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d));
+    return bp_tk_empezar(o, gs, ruta, traza ? medio * fmax(1.5, inglete) + 2.0 : 0.0, surf, depth, translucida);
 }
 
 /* ¿Se cortan las cajas de dos letras de la cadena, con grosor de margen? Sin mirar qué cae en la superficie: en una ventana, lo mismo que en la
@@ -315,9 +303,13 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
     bool lienzo = surf && surf->rgba && surf->w > 0 && surf->h > 0;
     bp_tk *const tk = &bp_tk_tls;
     const bool translucida = bp_tk_translucido(gs, rellena, traza);
-    if (translucida && lienzo && (gs->tk_no || (tk->abierto && rellena && traza))) { /* cada letra, un elemento (9.3.8) */
+    /* Con un patrón, o dentro de una letra Type3, como si no hubiera /TK. */
+    const bool lisa = bp_t3_nivel == 0 && !(rellena && gs->fill_cs == BP_CS_PATTERN) && !(traza && gs->stroke_cs == BP_CS_PATTERN);
+    if (!lisa) tk->vivo = false;
+    else if (translucida) tk->empezado = true;
+    if (translucida && lisa && lienzo && (gs->tk_no || (tk->abierto && rellena && traza))) { /* cada letra, un elemento (9.3.8) */
         const size_t una = bp_kf_primer_codigo(gs->kf, bytes, len);
-        if (una < len && (gs->fill_cs != BP_CS_PATTERN || bp_kf_sueltas(doc, len / una)) && bp_kf_se_pisan(gs, bytes, len, traza ? fabs(gs->line_width) : 0.0)) {
+        if (una < len && bp_kf_se_pisan(gs, bytes, len, traza ? fabs(gs->line_width) : 0.0)) {
             tk->sola = false;
             for (size_t n = una; len > 0; bytes += n, len -= n) {
                 n = bp_kf_primer_codigo(gs->kf, bytes, len);
@@ -396,7 +388,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
 
     if (ruta.pt_len > 0 && rellena) {
         const size_t una = bp_kf_primer_codigo(gs->kf, bytes, len);
-        if (una < len && ((!gs->smask_dict && gs->bm == BP_BM_NORMAL) || tk->abierto) && !(traza && bp_rt_aparte(gs)) && bp_kf_del_reves(&ruta, &res) &&
+        if (una < len && ((!gs->smask_dict && gs->bm == BP_BM_NORMAL) || (tk->abierto && lisa)) && !(traza && bp_rt_aparte(gs)) && bp_kf_del_reves(&ruta, &res) &&
             (gs->fill_cs != BP_CS_PATTERN || bp_kf_sueltas(doc, len / una))) { /* letra a letra */
             bp_kf_ruta_soltar(prestada, &ruta);
             tk->sola = false;
@@ -421,15 +413,12 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
             const bool entera = parte.sub_len == ruta.sub_len && res.puntos == ruta.pt_len && !res.suelto && isfinite(res.area);
             bp_pt extremos[2] = {{res.x0, res.y0}, {res.x1, res.y1}};
             bp_tk_obra obra;
-            const bool junta = bp_tk_mira(tk, gs, rellena, traza) && !(tk->sola && !tk->vivo) && bp_tk_cadena(&obra, gs, &parte, traza, grosor, surf, depth, translucida);
+            const bool junta = lisa && bp_tk_mira(tk, gs, rellena, traza) && !(tk->sola && !tk->vivo) && bp_tk_cadena(&obra, gs, &parte, traza, grosor, surf, depth, translucida);
             bp_kf_pintar(doc, gs, rel, &parte, rellena, traza, grosor, surf, depth, recta && entera ? extremos : NULL);
-            if (junta && obra.forma) {
+            if (junta && obra.malas > 0) {
                 bp_gstate g = *gs;
-                bp_surface forma = bp_tk_forma(&obra, surf, &g);
-                bp_relleno_ctx r = *rel;
-                r.base_ctm.e -= obra.caja[0];
-                r.base_ctm.f -= obra.caja[1];
-                bp_kf_pintar(doc, &g, &r, &parte, rellena, traza, grosor, &forma, depth, NULL);
+                bp_surface forma = bp_tk_forma(surf, &g);
+                bp_kf_pintar(doc, &g, rel, &parte, rellena, traza, grosor, &forma, depth, NULL);
             }
             if (junta) bp_tk_acabar(&obra, surf);
         }
