@@ -31,7 +31,7 @@ typedef struct bp_tk {
     int w, h, tw;     /* de la superficie; teselas por fila */
     const bp_surface *surf;
     float *fondo;     /* B, del tamaño de la superficie: solo vale en las teselas guardadas de este objeto */
-    float *forma;     /* del mismo tamaño y a ceros: para la fs de la cadena que se pinta */
+    float *forma;     /* del mismo tamaño, para la fs de la cadena que se pinta: solo vale, y se pone a ceros, donde la cadena toca */
     uint32_t *tesela; /* de cada una: 2 * objeto, si tiene algo suyo y falta guardarla; 2 * objeto + 1, si ya está */
     uint32_t *vista;  /* la última cadena que la tocó */
     int *lista;       /* las que toca la que se pinta: primero las `malas`, donde el objeto ya había cambiado algo */
@@ -293,12 +293,16 @@ static bool bp_tk_empezar(bp_tk_obra *o, const bp_gstate *gs, const bp_path *rut
         t->lista[o->malas++] = i;
     }
     if (o->malas == 0) return true;
-    if (!t->forma) t->forma = (float *)calloc((size_t)surf->w * (size_t)surf->h, 4u * sizeof(float));
+    if (!t->forma) t->forma = (float *)malloc((size_t)surf->w * (size_t)surf->h * 4u * sizeof(float));
     if (t->forma) o->antes = (float *)malloc((size_t)o->malas * BP_TK_TESELA * BP_TK_TESELA * 4u * sizeof(float));
     if (!o->antes) {
         o->malas = 0;
         bp_pintura_dudosa();
         return true;
+    }
+    for (int k = 0; k < o->todas; k++) {
+        const bp_tk_trozo z = bp_tk_trozo_de(t, t->lista[k]);
+        for (size_t y = 0; y < (size_t)z.h; y++) memset(t->forma + z.p + y * z.salto, 0, z.n * sizeof(float));
     }
     for (int k = 0; k < o->malas; k++) {
         const bp_tk_trozo z = bp_tk_trozo_de(t, t->lista[k]);
@@ -351,10 +355,6 @@ static void bp_tk_acabar(bp_tk_obra *o, bp_surface *surf) {
                 p[3] = a;
             }
         }
-    }
-    for (int k = 0; k < o->todas && o->malas > 0; k++) { /* la forma, otra vez a ceros */
-        const bp_tk_trozo z = bp_tk_trozo_de(t, t->lista[k]);
-        for (size_t y = 0; y < (size_t)z.h; y++) memset(t->forma + z.p + y * z.salto, 0, z.n * sizeof(float));
     }
     free(o->antes);
     bp_tk_pinta = false;
