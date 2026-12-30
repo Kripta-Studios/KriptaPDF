@@ -225,7 +225,7 @@ static int bp_pz_repartir(bp_pz_obra *B, const bp_pa_pol *q, const double (*l)[4
     if (n <= 256) B->trabajo += n * n / 16;
     /* en un bloque, para no llenar la pila: los dos trozos, los lados de cada uno y sitio para ordenarlos */
     bp_pa_pol *trozo = (bp_pa_pol *)malloc(2 * sizeof(*trozo) + (size_t)n * (2 * sizeof(double[4]) + sizeof(int)));
-    double (*parte)[4] = (double (*)[4])(trozo + 2);
+    double (*parte)[4] = trozo ? (double (*)[4])(trozo + 2) : NULL;
     if (!trozo || B->trabajo > BP_PZ_TRABAJO || prof > BP_PZ_PROF) {
         free(trozo);
         B->mal = true;
