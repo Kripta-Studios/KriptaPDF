@@ -5917,12 +5917,14 @@ static bool bp_pat_ancla(bp_mat page_ctm, int ix0, int iy0, int ix1, int iy1, bp
     return true;
 }
 
+#include "kripta_patron_arbol_ventana.inc"
+
 #define BP_PAT_ARENA ((size_t)16 << 10)
 static int bp_pat_pintar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                          bp_mat page_ctm, bp_mat fill_ctm,
                          double rx0, double ry0, double rx1, double ry1,
                          const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
-                         bp_surface *surf, int num_threads) {
+                         bp_surface *surf, int num_threads, bp_pat_arbol **arbol) {
     (void)fill_ctm;
     if (!doc || !arena || !pat_stm || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) {
         return -1;
@@ -5943,7 +5945,7 @@ static int bp_pat_pintar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, co
 
     bp_pat_cache cache;
     memset(&cache, 0, sizeof(cache));
-    bp_pat_node *root = bp_parse_pattern_node(doc, arena, pat_stm, color, &cache, 0);
+    bp_pat_node *root = bp_pat_leer(doc, arena, pat_stm, color, &cache, arbol);
     if (cache.rechazado) return 1;
     if (!root || !root->has_inv) return -1;
 
@@ -6118,13 +6120,21 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
                                   double rx0, double ry0, double rx1, double ry1,
                                   const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
                                   bp_surface *surf, int num_threads) {
-    bp_arena a, sueltos;
-    bp_arena_init(&a, BP_PAT_ARENA);
+    bp_arena propia, sueltos, *a = bp_vt_en_ventana() ? (bp_arena *)(malloc)(sizeof(*a)) : &propia;
+    if (!a) a = &propia;
+    bp_arena_init(a, BP_PAT_ARENA);
     bp_arena_init(&sueltos, BP_PAT_ARENA);
-    a.lee = arena;
-    a.sueltos = &sueltos;
-    const int r = bp_pat_pintar(doc, &a, pat_stm, color, page_ctm, fill_ctm, rx0, ry0, rx1, ry1, clip_mask, alpha, bm, surf, num_threads);
-    bp_arena_free(&a);
+    a->lee = arena;
+    a->sueltos = &sueltos;
+    bp_pat_arbol *arbol = NULL;
+    const int r = bp_pat_pintar(doc, a, pat_stm, color, page_ctm, fill_ctm, rx0, ry0, rx1, ry1, clip_mask, alpha, bm, surf, num_threads,
+                                a != &propia ? &arbol : NULL);
+    const bool guardada = arbol && arbol->viva == a;
+    if (arbol) bp_arbol_devolver(doc, arbol);
+    if (!guardada) {
+        bp_arena_free(a);
+        if (a != &propia) free(a);
+    }
     bp_arena_free(&sueltos);
     return r;
 }

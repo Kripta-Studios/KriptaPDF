@@ -839,6 +839,7 @@ struct bp_doc {
     uint64_t her_usa[BP_HER_VISTOS];
 
     bp_lienzo lienzo;          /* el que dejó la última página (bajo cache_mu); px NULL si no hay */
+    void *arboles;             /* kripta_patron_arbol_ventana.inc, bajo cache_mu; los últimos que se han usado, delante */
     struct bp_releidos *releidos;  /* kripta_ventana_releido.inc, bajo cache_mu; NULL si no hay */
     struct bp_jb2_glob *jb2;   /* los /JBIG2Globals ya descodificados (bp_jbig2), bajo cache_mu; NULL si no hay */
 
@@ -1155,7 +1156,7 @@ void kripta_jbig2_glob_soltar(struct kripta_jbig2_glob *g);
 void bp_jb2_vaciar(bp_doc *doc);
 
 /* Lo ya hecho para otra ventana (kripta_ventana_releido.inc). */
-enum { BP_RELEIDO_FLUJO = 1, BP_RELEIDO_MALLA, BP_RELEIDO_FINALES }; /* lo que da un flujo; una malla pintada; dónde acaban sus imágenes en línea */
+enum { BP_RELEIDO_FLUJO = 1, BP_RELEIDO_MALLA, BP_RELEIDO_FINALES, BP_RELEIDO_ARBOL }; /* lo que da un flujo; una malla pintada; dónde acaban sus imágenes en línea; el árbol de un mosaico */
 typedef struct bp_releido_id {
     int que, num;
     size_t off, len; /* en una malla o en unos finales, len es lo que da */
@@ -1181,6 +1182,7 @@ bool bp_releido_mudo(bp_doc *doc, const bp_val *stm, size_t *n); /* ¿se sabe qu
 void bp_releido_es_mudo(bp_doc *doc, const bp_val *stm, size_t n);
 bool bp_releido_cara(bp_doc *doc, const bp_releido_id *k, bool apuntar); /* ¿está entre las mallas que han costado? */
 void bp_releido_vaciar(bp_doc *doc);
+void bp_arboles_vaciar(bp_doc *doc);
 /* Las reservas que le han fallado a este hilo y a la página: si cambia, lo hecho entre medias puede estar incompleto y no se guarda. */
 static inline unsigned bp_releido_faltas(void) { return bp_faltas + bp_reserva_faltas(); }
 

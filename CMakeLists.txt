@@ -224,7 +224,7 @@ if(PROJECT_IS_TOP_LEVEL)
             jbig2_filas jpx_nucleos cifrado_flujos imagen_guardada ventanas_imagenes jbig2_globales imagen_adelantada
             papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso cuenta_heredada
             formularios_repetidos recorte_ventana recorte_bordes cajas_sentidos recorte_costado textura_cajas
-            ventanas_letras ventanas_releidas orden_paralelo franja_filas tipo4_recta formularios_pintado formularios_guardados
+            ventanas_letras ventanas_mosaicos ventanas_releidas orden_paralelo franja_filas tipo4_recta formularios_pintado formularios_guardados
             lienzo_cajas formularios_envueltos mascara_caja imagen_girada lote_fuera_vano texto_mascara
             mosaico_sin_memoria fondo_tramos caja_letras primera_descompresion repeticiones_baratas imagen_aplastada
             sombreado_bordes type3_leido textura_lista jpx_repetido formularios_adelantados contenido_partido
