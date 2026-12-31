@@ -1278,7 +1278,7 @@ static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, in
 
     if (nt > 64) nt = 64;
 #if defined(KRIPTA_P6)
-    bp_p_comp_surf c = {{dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h, clip}, h, bp_p_trozos(h, nt)};
+    bp_p_comp_surf c = {{dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h, clip}, h, bp_p_trozos_finos(h, nt)};
     bp_p_repartir(bp_p_comp_surf_trozo, &c, c.m, nt);
 #else
     pthread_t threads[64];
@@ -2135,7 +2135,7 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src, bp_mat 
 
     if (nt > 64) nt = 64;
 #if defined(KRIPTA_P6)
-    bp_p_comp_aff c = {{dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1, solo}, y0, bh, bp_p_trozos(bh, nt)};
+    bp_p_comp_aff c = {{dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1, solo}, y0, bh, bp_p_trozos_finos(bh, nt)};
     bp_p_repartir(bp_p_comp_aff_trozo, &c, c.m, nt);
 #else
     pthread_t threads[64];

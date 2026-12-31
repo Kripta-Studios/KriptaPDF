@@ -4,6 +4,7 @@
  * la vez y con repartos dentro de una tarea, que van por hilos nuevos. Y tras un fork, donde los hilos del grupo no están, el
  * hijo reparte y acaba. Sale con 0 si todo va bien. */
 #include "bp_internal.h"
+#include "kripta_hilos_trozos.h"
 #include <stdio.h>
 #include <string.h>
 #if !defined(_WIN32)
@@ -59,8 +60,27 @@ static void *uno_de_varios(void *arg) {
     return NULL;
 }
 
+/* Los trozos que cubren las filas [a, a + len), sin huecos ni repetir. */
+static int bandas(void) {
+    int mal = 0;
+    for (int len = 1; len < 300; len++) {
+        for (int nt = 1; nt <= 64; nt++) {
+            const int m = bp_p_trozos_finos(len, nt);
+            int sigue = 5, y0, y1;
+            for (int k = 0; k < m; k++) {
+                bp_p_banda(5, len, m, k, &y0, &y1);
+                mal += y0 != sigue || y1 <= y0;
+                sigue = y1;
+            }
+            mal += sigue != 5 + len || m > 2 * nt;
+        }
+    }
+    return mal;
+}
+
 int main(void) {
     int mal = 0, k;
+    if ((k = bandas())) { printf("FALLO: %d trozos mal partidos\n", k); mal++; }
     if ((k = repartos(1u, 20000, 0))) { printf("FALLO: %d repartos seguidos\n", k); mal++; }
     if ((k = repartos(2u, 300, 1))) { printf("FALLO: %d repartos con otros dentro\n", k); mal++; }
     varios q[4];

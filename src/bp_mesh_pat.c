@@ -885,7 +885,7 @@ static int bp_sh23_pintar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         BP_X86_FN(bp_sh23_worker)(&base_job);
     } else {
 #if defined(KRIPTA_P6)
-        bp_p_sh23 c = {base_job, alto, bp_p_trozos(alto, nt)};
+        bp_p_sh23 c = {base_job, alto, bp_p_trozos_finos(alto, nt)};
         bp_p_repartir(bp_p_sh23_trozo, &c, c.m, nt);
 #else
         bp_sh23_job jobs[64];
