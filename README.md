@@ -72,7 +72,7 @@ Las cabeceras que se quedan en la raíz de `src/` son comunes a todo el motor o 
 - El motor puede preparar formularios grandes por adelantado y descomprimir en paralelo las partes de una página.
 - Miles de órdenes que guardan el mismo estado comparten una copia. Al cerrar una capa oculta se recuperan el color y el recorte de fuera.
 - Los mosaicos pequeños toman el color de la parte visible. Si dos figuras se solapan y usan el mismo patrón, se calcula una sola vez por punto.
-- En grupos de borrado (`knockout`), la silueta de mosaicos y letras Type 3 se calcula aparte de la opacidad. Las ventanas comparten la escala de la página para calcular el coste.
+- En grupos de borrado (`knockout`), la silueta de mosaicos y letras Type 3 se calcula aparte de la opacidad, y cada objeto se compone solo en su caja. Las ventanas comparten la escala de la página para calcular el coste. Antes, con dieciséis objetos del tamaño de la página, el grupo se pintaba como uno corriente. El tope de ahora está en los límites.
 - Las rayas muy finas rellenas con `f*` ya no suelen desaparecer según dónde caigan dentro del píxel. Tampoco desaparecen las que tocan el borde de un recorte rectangular. Quedan excepciones, en los límites.
 - Una página sale igual con cualquier número de hilos en los PDF de prueba donde antes cambiaba, y una máscara suave grande ya no depende de lo dibujado antes.
 - Los trazos, plantillas y rellenos con patrón bajo un recorte se parecen más entre una ventana y la página completa. Los mosaicos de menos de un píxel se pintan con la parte del píxel que cubren. Los recortes también, si no hay nada pintado al lado.
@@ -82,7 +82,6 @@ Las cabeceras que se quedan en la raíz de `src/` son comunes a todo el motor o 
 - Donde se pisan las letras de un mismo bloque de texto y alguna es translúcida, solo queda la última, salvo que el PDF pida otra cosa (`/TK false`). Solo en letras de contorno con color liso.
 - Una línea de grosor 0 mide un píxel de la página también dentro de un formulario y con escala desigual o inclinada.
 - En los mosaicos de celda muy estrecha y larga se ven las bandas, en vez de su color medio.
-- Un grupo de borrado admite unos 250 objetos del tamaño de la página, y muchos más si son pequeños: cada uno se compone solo en su caja. Antes, con dieciséis del tamaño de la página, se pintaba como uno corriente.
 - Los blancos y comentarios de un contenido no gastan el tope de lo que se descomprime, 512 MiB o 32 veces lo que ocupa, sin pasar de 2 GiB en total.
 
 Al superponer transparencias finas, el motor estima la mezcla punto a punto antes de promediar. A partir de cuatro niveles útiles, lo intenta con todos los grupos candidatos de la página o con ninguno. Comprueba geometría, muestras y coste. Supone que los detalles de las capas son independientes y puede perder coincidencias locales. El fractal, el infinito y el ovillo tardan más. Fuera de la arena no hemos encontrado un documento real que use esta vía.
@@ -93,7 +92,7 @@ El ovillo usa el presupuesto entero de los rellenos muy densos. Conserva más de
 
 ## Límites conocidos
 
-- Fallamos `type3_modo` a propósito. Con `3 Tr` el texto Type 3 es invisible según [ISO 32000-1:2008, §9.3.6 y tabla 106](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=254). También lo ocultan MuPDF, PDFium y Poppler. PDFKit lo muestra. Pintarlo empeora `issue5421` y `type3_advance`. Lo hemos planteado en la [issue 186](https://github.com/devruso-php-caca/pdf-arena/issues/186) de la arena.
+- Con `3 Tr` el texto Type 3 es invisible, según [ISO 32000-1:2008, §9.3.6 y tabla 106](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=254). PDFKit lo muestra.
 - Un objeto comprimido de más de 8 MiB de texto que supera 512 MiB al analizarlo se trata como nulo. El límite es por objeto. Doce objetos enormes consumieron entre 3 y 6 GB. Muchos objetos menores pueden sumar más.
 - Con 63 o más estados ya abiertos, una capa oculta puede verse. Más allá de 48 niveles de formularios pueden faltar letras Type 3 y máscaras suaves. La mezcla de grupos profundos es aproximada.
 - En los detalles finos empeoraron dos rosetas y una zona de `f_8_4` a 400 píxeles. En 6 de 96 anillos el error local aumentó hasta 16 niveles. Los 168 MiB previstos por grupo son una estimación.
@@ -102,7 +101,9 @@ El ovillo usa el presupuesto entero de los rellenos muy densos. Conserva más de
 - Una raya muy fina que cae justo fuera de un recorte rectangular puede verse tenue si el trazado tiene más figuras.
 - Una raya de puntos hecha con imágenes de menos de un píxel y medio transparentes puede no verse a algunos tamaños.
 - Las letras Type 3 y las rellenas con un mosaico o un sombreado aún se oscurecen donde se pisan si son translúcidas.
-- Un grupo de borrado con cientos de objetos del tamaño de la página tarda más. Pasados unos 250, se pinta como uno corriente.
+- El tope de los grupos de borrado es por página, y cada objeto gasta como si ocupara el grupo entero, por pequeño que sea. Si ocupa la página, a partir de unos 250 objetos se pinta como uno corriente, y una ventana puede salir distinta de la página. Con cientos de objetos grandes tarda más: algunos PDF fabricados gastan hasta el doble de instrucciones que en `235fad5`.
+- Una línea de grosor 0 que cruza la celda de un mosaico de hasta 8 píxeles de ancho y más de 4.096 de largo sale entre 1,1 y 3,9 veces más gruesa.
+- Si antes del `BT` se ponen `/AIS true` y una máscara suave con opacidad 1, y dentro un `gs` solo pone `/AIS false`, una letra opaca no se quita de debajo de la siguiente: se mezclan.
 - En mosaicos más pequeños que un píxel pueden fallar el color y la opacidad. Las cadenas largas con muchos rellenos pueden tardar más.
 - Un JPEG con marcas de reinicio puede perder el resto de la imagen si falta una marca o hay un byte cambiado.
 - Una malla muy grande puede quedar cortada, con aviso. Unir los bordes cuesta más tiempo, sobre todo en mallas muy onduladas. Un formulario puede perder el color heredado sin aviso. Una ventana puede diferir de la página completa.
