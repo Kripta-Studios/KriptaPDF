@@ -3805,6 +3805,8 @@ static inline int bp_hex_val(uint8_t c) {
     return -1;
 }
 
+#include "kripta_lectura_adelantada.inc"
+
 /* ==================== Streaming Content Reader (Zero-Copy Double-Buffer) ==================== */
 
 #define BP_CR_PROD_SIZE     (1024u * 1024u)
@@ -3812,6 +3814,8 @@ static inline int bp_hex_val(uint8_t c) {
 #define BP_CR_BUF_SIZE      (BP_CR_REFILL_THRESH + BP_CR_PROD_SIZE)
 /* El primer trozo es corto, para empezar enseguida, y el segundo acaba el que sería el primero: nunca se espera más que con él. */
 #define BP_CR_PRIMERO       (2u * BP_CR_REFILL_THRESH)
+/* Los demás, también cortos: el hilo que infla lee cada uno por adelantado (kripta_lectura_adelantada.inc) antes de entregarlo. */
+#define BP_CR_TROZO         (4u * BP_CR_REFILL_THRESH)
 
 typedef enum bp_cr_mode {
     BP_CR_NONE = 0,
@@ -3863,6 +3867,13 @@ typedef struct bp_content_reader {
     pthread_mutex_t mu;
     pthread_cond_t cv_prod;
     pthread_cond_t cv_cons;
+
+    /* Lectura adelantada: el hilo que infla deja la del trozo b en la[b % 3]; el intérprete tiene dos, la que acaba y la que empieza. */
+    bp_la la[3];
+    unsigned leidos; /* trozos ya en manos del intérprete */
+    bp_la_cola cola;
+    bool cola_nueva; /* ha cambiado la cola: hay que volver a mirarla */
+    bool rota;       /* los búferes ya no van a la par de los trozos */
 } bp_content_reader;
 
 
@@ -3976,7 +3987,7 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
 
 static void *bp_cr_producer_worker(void *arg) {
     bp_content_reader *cr = (bp_content_reader *)arg;
-    size_t hecho = 0; /* de lo que mide un trozo entero, hasta llegar a él */
+    unsigned turno = 0;
     for (;;) {
         pthread_mutex_lock(&cr->mu);
         while (cr->prod_ready && !cr->prod_stop) {
@@ -3990,9 +4001,13 @@ static void *bp_cr_producer_worker(void *arg) {
         pthread_mutex_unlock(&cr->mu);
 
         bool eof = false;
-        const size_t pide = hecho == 0 ? BP_CR_PRIMERO : hecho < BP_CR_PROD_SIZE ? BP_CR_PROD_SIZE - hecho : BP_CR_PROD_SIZE;
+        const size_t pide = turno == 0 ? BP_CR_PRIMERO : BP_CR_TROZO;
         size_t got = bp_cr_fill_chunk(cr, cr->bufs[target_idx] + BP_CR_REFILL_THRESH, pide, &eof);
-        hecho += pide;
+        bp_la *const l = &cr->la[turno % 3u];
+        l->n_tirada = 0;
+        if (got >= BP_LA_TROZO && bp_la_compensa(cr->bufs[target_idx] + BP_CR_REFILL_THRESH, got) && bp_la_reservar(l, BP_CR_TROZO))
+            bp_la_leer(l, cr->bufs[target_idx], BP_CR_REFILL_THRESH, BP_CR_REFILL_THRESH + got, turno == 0);
+        turno++;
 
         pthread_mutex_lock(&cr->mu);
         cr->prod_len = got;
@@ -4127,6 +4142,7 @@ static void bp_cr_destroy(bp_content_reader *cr) {
         pthread_mutex_destroy(&cr->mu);
         cr->has_thread = false;
     }
+    for (int i = 0; i < 3; i++) bp_la_liberar(&cr->la[i]);
     bp_cr_close_cur(cr);
     if (cr->segs) {
         for (int i = 0; i < cr->n_segs; i++) free(cr->segs[i].mem_buf);
@@ -4154,6 +4170,18 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
 
         if (rem <= BP_CR_REFILL_THRESH) {
             uint8_t *dst_start = cr->bufs[new_idx] + BP_CR_REFILL_THRESH - rem;
+            if (!cr->rota) { /* lo que queda del trozo anterior se muda, y con ello su base */
+                bp_la_cola *c = &cr->cola;
+                c->n = c->i = 0;
+                c->t = 0;
+                if (rem > 0 && cr->leidos > 0) {
+                    c->l[0] = &cr->la[(cr->leidos - 1u) % 3u];
+                    c->base[c->n++] = dst_start - (*pp - cr->buf);
+                }
+                c->l[c->n] = &cr->la[cr->leidos++ % 3u];
+                c->base[c->n++] = cr->bufs[new_idx];
+                cr->cola_nueva = true;
+            }
             if (rem > 0) memcpy(dst_start, *pp, rem);
             cr->active_idx = new_idx;
             cr->buf = cr->bufs[new_idx];
@@ -4169,6 +4197,8 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
             return;
         }
         /* Rare case: rem > BP_CR_REFILL_THRESH (e.g. inside huge token) */
+        cr->cola.n = 0; /* hasta el final lee el intérprete */
+        cr->cola_nueva = cr->rota = true;
         if (rem > 0 && *pp != cr->buf) memmove(cr->buf, *pp, rem);
         size_t space = cr->cap - rem;
         size_t take = got < space ? got : space;
@@ -8249,15 +8279,55 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
         const uint8_t *safe_end = (cr && !cr->eof && (size_t)(end - p) > BP_CR_REFILL_THRESH)            \
                                   ? (end - BP_CR_REFILL_THRESH) : end;                                   \
         fast_end = ((size_t)(safe_end - p) > 64u) ? (safe_end - 64u) : p;                                \
+        if (cr && cr->cola_nueva) {                                                                      \
+            cr->cola_nueva = false;                                                                      \
+            la_sig = bp_la_siguiente(&cr->cola, p);                                                      \
+        }                                                                                                \
     } while (0)
     const uint8_t *fast_end;
+    /* Lectura adelantada: la tirada en curso (de la_o a la_fin) y dónde empieza la siguiente. */
+    const uint8_t *la_sig = BP_LA_NUNCA, *la_base = NULL;
+    const bp_la_orden *la_o = NULL, *la_fin = NULL;
+    const double *la_num = NULL;
+    uint64_t la_van = 0;
+    bp_la_cola la_cola, *const la_c = cr ? &cr->cola : &la_cola;
+    bp_la *const la_mem = cr || prog ? NULL : bp_la_contenido(&la_cola, stream_data, stream_len, num_threads);
+    if (la_mem) la_sig = bp_la_siguiente(&la_cola, stream_data);
     BP_TOPES();
     char op[32];
 
     for (;;) {
         uint32_t op_code = 0;
+        if (la_o != la_fin) {
+        tirada:
+            p = la_base + la_o->fin;
+            op_code = la_o->op & 0xffffffu;
+            n_ops = (int)(la_o++->op >> 24);
+            for (int k = 0; k < n_ops; k++) {
+                ops[k].kind = TOK_NUM;
+                ops[k].u.num = *la_num++;
+            }
+            goto dispatch_op;
+        }
         if (p < fast_end && (*p == ' ' || *p == '\n')) p++;
         while (p < fast_end && (bp_cc[*p] & BP_CC_WS)) p++;
+        if (p >= la_sig) {
+            la_sig = bp_la_siguiente(la_c, p);
+            if (p == la_sig) {
+                if (n_ops == 0) {
+                    const bp_la *l = la_c->l[la_c->i];
+                    const bp_la_tirada *t = &l->tirada[la_c->t];
+                    la_base = la_c->base[la_c->i];
+                    la_o = l->orden + t->orden;
+                    la_fin = la_o + t->n;
+                    la_num = l->num + t->num;
+                    la_van += t->n;
+                }
+                la_c->t++;
+                la_sig = bp_la_siguiente(la_c, p + 1);
+                if (la_o != la_fin) goto tirada;
+            }
+        }
         if (p < fast_end) {
             uint8_t c = *p;
             if (bp_cc[c] & BP_CC_NUM0) {
@@ -9136,6 +9206,8 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
     bp_kf_recorte_volver(recorte_fuera);
     bp_tk_volver(tk_fuera);
 
+    if (la_mem) bp_la_soltar(la_mem, la_cola.n);
+    if (la_van) __atomic_add_fetch(&doc->leidas_antes, la_van, __ATOMIC_RELAXED);
     bp_func_cache_destroy(&fc);
     free(rbatch.rects);
     free(rbatch.rects16);

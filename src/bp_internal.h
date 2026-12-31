@@ -801,6 +801,7 @@ struct bp_doc {
     pthread_cond_t adl_cv;
     uint64_t adl_cogidas[3], adl_tiradas[3]; /* con __atomic; lo leído por adelantado que se usa, y lo que no: de la página, de dentro y formularios */
     uint64_t adl_vivos; /* bytes apartados para lo que nadie ha cogido aún; con __atomic */
+    uint64_t leidas_antes; /* órdenes leídas por adelantado que se han usado (kripta_lectura_adelantada.inc); con __atomic, para las pruebas */
     int adl_hilos; /* los de kripta_imagen_adelantada.inc que aún leen del documento */
 
     bp_objstm_slot objstm_cache[BP_OBJSTM_CACHE_SLOTS];
