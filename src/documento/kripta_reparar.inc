@@ -96,6 +96,7 @@ static size_t bp_rep_fin_flujo(const uint8_t *buf, size_t len, size_t dic, size_
 
 /* La pasada por el fichero: apunta en la tabla los objetos sueltos y en r lo demás. false: sin memoria. */
 static bool bp_rep_recorrer(bp_doc *doc, bp_rep *r) {
+    bp_trozos_todo(doc->data);
     const uint8_t *buf = doc->data;
     const size_t len = doc->data_len;
     int num = 0;          /* el objeto en que estamos */
@@ -338,11 +339,13 @@ static size_t bp_rep_sin_eol(const uint8_t *buf, size_t datos, size_t f) {
  * se mete en más de BP_REP_TRAGADOS objetos del documento acaba donde empieza el primero: con miles, cada uno se
  * llevaría el resto del fichero. Al abrir, sin la tabla entera, eso último no se mira. */
 static size_t bp_rep_largo(bp_doc *doc, const uint8_t *buf, size_t len, size_t datos, bool dado, size_t n) {
+    if (dado && datos < len && n < len - datos) bp_trozos_pedir(buf + datos, n + BP_TROZOS_COLA);
     if (datos >= len || (dado && bp_rep_largo_bien(buf, len, datos, n))) return n;
     if (bp_lee != BP_LEE_TODO) {
         bp_lee = BP_LEE_FALTA;
         return n;
     }
+    bp_trozos_todo(buf + datos);
     size_t fin = bp_rep_marca(doc, buf, len, datos, !dado);
     if (dado && (fin == len || buf[fin + 3] == 'o')) {
         fin = n < len - datos ? datos + n : len;

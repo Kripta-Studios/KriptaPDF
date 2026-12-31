@@ -1288,6 +1288,9 @@ static inline bp_xref_entry bp_xref_get(const bp_doc *doc, int obj_num) {
 }
 
 #include "documento/kripta_objetos_grandes.inc"
+#if defined(BP_TROZOS)
+#include "documento/kripta_trozos.inc"
+#endif
 
 /* Lee «n g obj» en off, sin pasar de fin; en *pos, lo que sigue. false si no lo hay. */
 static bool cabecera_objeto(const bp_doc *doc, size_t off, size_t fin, size_t *pos, int64_t *num, int64_t *gen) {
@@ -1316,6 +1319,7 @@ static bp_val *cargar_objeto_en(bp_doc *doc, bp_arena *arena, int obj_num, bool 
 
     if (type == 1) {
         size_t off = (size_t)BP_XREF_HIGH(e), pos = 0;
+        const size_t tope = bp_trozos_objeto(doc, off);
         int64_t onum = 0, ogen = 0;
         const bool hay = cabecera_objeto(doc, off, doc->data_len, &pos, &onum, &ogen);
         if ((!hay || onum != obj_num) && bp_lee != BP_LEE_TODO) {
@@ -1334,6 +1338,7 @@ static bp_val *cargar_objeto_en(bp_doc *doc, bp_arena *arena, int obj_num, bool 
             return alloc_val(arena, BP_VAL_NULL);
         }
         if (numero && pos < doc->data_len && (doc->data[pos] == '<' || doc->data[pos] == '[')) return NULL;
+        bp_trozos_cabe(doc, pos, tope);
         bp_val *v = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
         if (doc->cifra) bp_cifra_cadenas(doc->cifra, v, obj_num, (int)ogen);
         *largo = (v && v->type == BP_VAL_STREAM ? v->u.stream.data_off : pos) - off;
@@ -1356,6 +1361,7 @@ static size_t bp_a_mano(bp_doc *doc, int num) {
     pthread_mutex_unlock(&doc->cache_mu);
     size_t p = 0;
     int64_t n = 0, gen = 0;
+    if (BP_XREF_TYPE(e) == 1) (void)bp_trozos_objeto(doc, (size_t)BP_XREF_HIGH(e));
     if (BP_XREF_TYPE(e) != 1 || !cabecera_objeto(doc, (size_t)BP_XREF_HIGH(e), doc->data_len, &p, &n, &gen) || n != num) return 0;
     skip_ws_comments(doc->data, doc->data_len, &p);
     return p;
@@ -1431,6 +1437,7 @@ static bool enlace_a_secas(bp_doc *doc, int num, bp_objstm_slot **s) {
     if (BP_XREF_TYPE(e) == 1) {
         const size_t off = (size_t)BP_XREF_HIGH(e);
         if (off >= doc->data_len) return false;
+        (void)bp_trozos_objeto(doc, off);
         const size_t fin = doc->data_len - off > 4096u ? off + 4096u : doc->data_len; /* que no lea medio fichero con el cerrojo cogido */
         size_t p = 0;
         int64_t n = 0, gen = 0;
@@ -2163,6 +2170,7 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
     size_t pos = off + 4; /* past "xref" */
+    bp_trozos_hasta(buf + off, "startxref");
     const bool ultima = !st->has_entries;
     int *libres = NULL; /* si no es la última sección, los objetos que libera esta tabla y ninguna más nueva nombra */
     int n_libres = 0, cap_libres = 0;
@@ -2296,6 +2304,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
     size_t pos = off;
+    bp_trozos_hasta(buf + off, "endstream");
     skip_ws_comments(buf, len, &pos);
 
     int64_t onum = 0, ogen = 0;
@@ -2826,6 +2835,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
     size_t search_start = (len > 16384) ? (len - 16384) : 0;
+    bp_trozos_pedir(buf + search_start, len - search_start);
 
     /* Find LAST occurrence of "startxref" in tail */
     size_t sx_pos = SIZE_MAX;
@@ -2872,6 +2882,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
         }
 
         size_t p = (size_t)cur_off;
+        bp_trozos_pedir(buf + p, 4096);
         skip_ws_comments(buf, len, &p);
         int64_t prev = -1;
         if (p + 4 <= len && memcmp(buf + p, "xref", 4) == 0 &&
@@ -2887,6 +2898,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     free(st.seen);
     free(st.ht_keys);
     free(st.ht_vals);
+    if (ok) bp_trozos_tabla(doc);
     return ok;
 }
 
@@ -3176,6 +3188,7 @@ static bp_doc *bp_abrir(bp_doc *doc, char *err_buf, size_t err_cap) {
     /* Verify %PDF- header within first 1024 bytes */
     size_t hdr_limit = doc->data_len < 1024 ? doc->data_len : 1024;
     bool has_hdr = false;
+    bp_trozos_pedir(doc->data, hdr_limit);
     for (size_t i = 0; i + 5 <= hdr_limit; i++) {
         if (memcmp(doc->data + i, "%PDF-", 5) == 0) {
             has_hdr = true;

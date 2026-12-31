@@ -508,6 +508,7 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
 /* Tras load_xref: si el documento va cifrado y sabemos abrirlo, pasa a leerse de la copia en claro. */
 static void bp_cifra_abrir(bp_doc *doc) {
     if (!doc->cifra_tr || doc->cifra_tr > doc->data_len) return;
+    bp_trozos_todo(doc->data);
     bp_arena ar;
     bp_arena_init(&ar, 4096);
     size_t pos = doc->cifra_tr - 1;

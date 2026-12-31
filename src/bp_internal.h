@@ -2113,4 +2113,26 @@ void bp_fijo_explorar_fin(void *ex);
 /* Bytes que puede guardar la lista de dibujo de una página (kripta_lienzo.inc). */
 extern size_t bp_ld_copias_max;
 
+/* El PDF que aún se está bajando (kripta_trozos.inc): se piden los bytes antes de leerlos. En los demás sistemas no hay nada que pedir. */
+#if defined(BP_TROZOS)
+enum { BP_TROZOS_COLA = 64 }; /* lo que se mira detrás del final de un objeto */
+typedef void (*bp_traer_fn)(size_t off, size_t n); /* con n = 0, el fichero entero */
+void bp_trozos_poner(const uint8_t *datos, size_t n, bp_traer_fn traer);
+void bp_trozos_pedir(const uint8_t *p, size_t n);
+void bp_trozos_hasta(const uint8_t *p, const char *fin);
+void bp_trozos_todo(const uint8_t *p);
+void bp_trozos_tabla(const bp_doc *doc);
+size_t bp_trozos_objeto(const bp_doc *doc, size_t off);
+void bp_trozos_cabe(bp_doc *doc, size_t pos, size_t tope);
+bool bp_trozos_quedan(const uint8_t *p); /* ¿es p de un PDF al que aún le pueden faltar? */
+#else
+#define bp_trozos_quedan(p) false
+#define bp_trozos_pedir(p, n) ((void)0)
+#define bp_trozos_hasta(p, fin) ((void)0)
+#define bp_trozos_todo(p) ((void)0)
+#define bp_trozos_tabla(doc) ((void)0)
+#define bp_trozos_objeto(doc, off) SIZE_MAX
+#define bp_trozos_cabe(doc, pos, tope) ((void)(tope))
+#endif
+
 #endif /* BP_INTERNAL_H */

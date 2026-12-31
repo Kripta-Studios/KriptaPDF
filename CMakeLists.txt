@@ -55,6 +55,11 @@ target_include_directories(kret_pdf_engine
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 
+option(BP_TROZOS "PDF de memoria que aún se está bajando (la web)" ${EMSCRIPTEN})
+if(BP_TROZOS)
+    target_compile_definitions(kret_pdf_engine PUBLIC BP_TROZOS)
+endif()
+
 if(APPLE)
     target_compile_definitions(kret_pdf_engine PRIVATE _DARWIN_C_SOURCE)
 elseif(UNIX)
