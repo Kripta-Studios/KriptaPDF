@@ -272,7 +272,7 @@ static inline void bp_ld_lote_antes_op(bp_bg1_lienzo *ld, uint32_t op, const bp_
 
 /* ¿Es de este nivel el recorte sobre el que K0 tendría abierto el lote de C1? El siguiente se corta con él por áreas. */
 static inline bool bp_ld_lote_suyo(const bp_gstate *gs) {
-    const bp_bg1_lienzo *ld = bp_bg1_ld;
+    const bp_bg1_lienzo *ld = BP_BG1_LD;
     return gs->aplazado && gs->aplazado_suyo && ld && ld->lote_de == gs->aplazado;
 }
 
@@ -300,7 +300,7 @@ static void bp_ld_volver(void) {
 /* Recorte de gs con path. true si queda apuntado; si no puede ser y el lienzo está pendiente, antes lo aparta o lo vacía. oculta:
  * dentro de una capa que no se ve. */
 static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, int w, int h, bool oculta) {
-    bp_bg1_lienzo *ld = bp_bg1_ld;
+    bp_bg1_lienzo *ld = BP_BG1_LD;
     const bp_ld_marco *m = bp_ld_marco_tls;
     if (!ld || !m || !ld->pendiente || ld->prof != m->depth || ld->surf != m->surf || w != m->surf->w || h != m->surf->h) return false;
     if (!oculta && gs == &m->pila[*m->tope] && !gs->clip_mask) /* uno que ya está (bp_rs_repite) */
@@ -557,13 +557,13 @@ static void bp_ld_mano_acabar(const bp_ld_mano *a) {
 
 /* Vuelve a abrir el lienzo de la página, sobre lo ya pintado, si el estado gs no recorta y C1 no tiene nada sin pintar. */
 static void bp_ld_reabrir(const bp_gstate *gs, const bp_surface *surf, int depth) {
-    bp_bg1_lienzo *ld = bp_bg1_ld;
+    bp_bg1_lienzo *ld = BP_BG1_LD;
     if (!ld || ld->pendiente || ld->hijo || depth != ld->prof || surf != ld->surf || gs->clip_mask || a70_tls || bp_kf_rec_tls.activo ||
         (bp_c1_tls && bp_c1_abierto(bp_c1_tls->lote, NULL, NULL))) return;
     (void)bp_ld_reabre(ld);
 }
 
-static inline bool bp_ld_pendiente(void) { return bp_bg1_ld && bp_bg1_ld->pendiente; }
+static inline bool bp_ld_pendiente(void) { return BP_BG1_LD && bp_bg1_ld->pendiente; }
 
 /* Si el lienzo de surf está pendiente, cierra su lote de C1. */
 static inline void bp_ld_sin_lote(const bp_surface *surf, int depth) {

@@ -229,11 +229,12 @@ static inline void bp_ld_escribir(struct bp_bg1_lienzo *ld) {
 
 /* El lienzo que está llenando el intérprete de este hilo (lo fijan bp_render_page y la captura de un grupo). */
 static _Thread_local bp_bg1_lienzo *bp_bg1_ld;
+#define BP_BG1_LD (KRIPTA_WEB ? NULL : bp_bg1_ld) /* sin hilos no hay lienzo */
 static _Thread_local bp_bg1_lienzo *bp_bg1_pagina; /* el de la página que dibuja este hilo, esté pendiente o no */
 
 /* El lienzo pendiente de esta superficie, si el intérprete es el que lo llena. */
 static inline bp_bg1_lienzo *bp_bg1_activo(const bp_surface *surf, int depth) {
-    bp_bg1_lienzo *ld = bp_bg1_ld;
+    bp_bg1_lienzo *ld = BP_BG1_LD;
     return (ld && depth == ld->prof && ld->pendiente && ld->surf == surf) ? ld : NULL;
 }
 
@@ -295,7 +296,7 @@ static bool bp_sitio_lienzo(const bp_surface *surf, int de, int a) {
 /* Aparta el lienzo de surf, ya vacío, mientras un contenido pinta en ella directamente: si un texto o un formulario suyo lo volviera a
  * abrir, lo que guardara quedaría encima de lo que se pinta después. Lo devuelve para bp_sitio_con_lienzo; NULL, si no hay. */
 static bp_bg1_lienzo *bp_sitio_sin_lienzo(const bp_surface *surf) {
-    bp_bg1_lienzo *ld = bp_bg1_ld;
+    bp_bg1_lienzo *ld = BP_BG1_LD;
     if (!ld || ld->surf != surf) return NULL;
     bp_bg1_ld = NULL;
     return ld;
@@ -431,7 +432,7 @@ static bool bp_ld_meter_pixel(bp_bg1_lienzo *ld, int idx, float r, float g, floa
 /* Se ha leído el contenido de la página, que con anotaciones sigue con ellas. true: lo pintado, con su papel si hace falta, está en la
  * lista del lienzo o ya en la salida; false: en la superficie, sin el papel. */
 static bool bp_ld_contenido_leido(bool anotaciones) {
-    bp_bg1_lienzo *ld = bp_bg1_ld;
+    bp_bg1_lienzo *ld = BP_BG1_LD;
     if (!ld) return false;
     ld->sigue = false;
     if (ld->pendiente) {
@@ -669,7 +670,7 @@ static bool bp_ld_meter_linea(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_p
  * bp_ld_ante_mascara. Mientras tanto a la lista solo va texto (bp_ld_pinta_figura). */
 static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
                         bool recorta, bp_surface *surf, int depth, const bp_pt *extremos) {
-    bp_bg1_lienzo *ld = bp_bg1_ld;
+    bp_bg1_lienzo *ld = BP_BG1_LD;
     if (!ld || depth != ld->prof || surf != ld->surf) return;
     if (!ld->pendiente) {
         if (recorta || ld->hijo || gs->smask_dict || ruta->pt_len == 0 || bp_tk_pinta) return;
@@ -692,7 +693,7 @@ static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena,
 
 /* Lo mismo con el Do de un formulario, que puede llegar a los píxeles de c. */
 static void bp_ld_reabrir_formulario(const bp_gstate *gs, const bp_surface *surf, int depth, const int c[4]) {
-    bp_bg1_lienzo *ld = bp_bg1_ld;
+    bp_bg1_lienzo *ld = BP_BG1_LD;
     if (!ld || depth != ld->prof || surf != ld->surf || ld->pendiente || ld->hijo || gs->clip_mask || gs->smask_dict) return;
     if (c[2] > c[0] && c[3] > c[1] && (int64_t)(c[2] - c[0]) * (c[3] - c[1]) >= BP_LD_REABRIR_PX) ld->pendiente = true;
 }
@@ -720,7 +721,7 @@ static inline bool bp_ld_pinta_figura(uint32_t op) {
 }
 
 static void bp_ld_ante_mascara(void) {
-    if (bp_bg1_ld) bp_bg1_vaciar(bp_bg1_ld, false);
+    if (BP_BG1_LD) bp_bg1_vaciar(bp_bg1_ld, false);
 }
 
 /* Pinta lo pendiente en surf: lo que sigue la lee. */

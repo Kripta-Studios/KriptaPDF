@@ -133,27 +133,34 @@
 #if (defined(__APPLE__) && defined(__aarch64__)) || \
     (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__) || defined(__arm__))) || \
     (defined(_WIN32) && defined(__x86_64__) && defined(__GNUC__)) || KRIPTA_WEB
-/* Deflate paralelo: buscador de comienzos de bloque (K8) y CONSUME por filas (K25, cambia la ABI de
- * bp_par_flate_opts) */
+/* CONSUME por filas del Deflate paralelo (K25, cambia la ABI de bp_par_flate_opts) */
 #define KRIPTA_KX 1
-#define KRIPTA_K8 1
 #define KRIPTA_K25 1
-/* Apertura y flujos: XRef grande por la tubería de G60 (I60_XREF), árbol de páginas indexado al abrir (H1_IDX),
- * object streams por adelantado (FIJO_OBJSTM) y FlateDecode de una pasada con libdeflate (OF1_LD) */
-#define KRIPTA_I60_XREF 1
+/* Apertura y flujos: árbol de páginas indexado al abrir (H1_IDX), object streams por adelantado (FIJO_OBJSTM) y FlateDecode de una
+ * pasada con libdeflate (OF1_LD) */
 #define KRIPTA_H1_IDX 1
 #define KRIPTA_FIJO_OBJSTM 1
 #define KRIPTA_OF1_LD 1
-/* Imagen gigante (gigapíxel): carriles dobles (K4) con prólogo de marcadores, suma NEON (K40), ola de
- * 15/16 (K28) y tubería Deflate continua (G60) con su núcleo NEON (G63_NUCLEO) */
-#define KRIPTA_K4 1
+/* Imagen gigante (gigapíxel): suma NEON (K40) */
 #define KRIPTA_K40 1
+/* Pintado de la página por bandas (A70) */
+#define KRIPTA_A70 1
+#define KRIPTA_A70_MAXT 4
+#define KRIPTA_A70_MAX_MIB 96
+#define KRIPTA_A70_MIN_COMP_MIB 16
+#if !KRIPTA_WEB /* solo hacen algo con más de un hilo */
+/* Deflate paralelo: buscador de comienzos de bloque (K8), y XRef grande por la tubería de G60 (I60_XREF) */
+#define KRIPTA_K8 1
+#define KRIPTA_I60_XREF 1
+/* Imagen gigante: carriles dobles (K4) con prólogo de marcadores, ola de 15/16 (K28) y tubería Deflate continua (G60) con su
+ * núcleo NEON (G63_NUCLEO) */
+#define KRIPTA_K4 1
 #define KRIPTA_K28 15
 #define KRIPTA_G60 1
 #define KRIPTA_G60_ZONA_KIB 1024
 #define KRIPTA_G63_NUCLEO 1
 /* Contenido de la página: ruta pbin con Flate paralelo para /Contents (K5, K5C, K5B_*), tope de costuras corruptas
- * (K5_TOPE), sus segmentos Flate por la tubería de G60 (AO_TUB, AO_VENT, BAO_SLOTS) y pintado por bandas (A70) */
+ * (K5_TOPE) y sus segmentos Flate por la tubería de G60 (AO_TUB, AO_VENT, BAO_SLOTS) */
 #define KRIPTA_K5 1
 #define KRIPTA_K5C 1
 #define KRIPTA_K5B_SLOTS 10
@@ -162,10 +169,7 @@
 #define KRIPTA_AO_TUB 1
 #define KRIPTA_AO_VENT 64
 #define KRIPTA_BAO_SLOTS 64
-#define KRIPTA_A70 1
-#define KRIPTA_A70_MAXT 4
-#define KRIPTA_A70_MAX_MIB 96
-#define KRIPTA_A70_MIN_COMP_MIB 16
+#endif
 /* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), grupo de hilos persistente (V4P) y reparto por
  * trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido con patrones (B1, B2), lote de recortes (C1, KP2_CEB) y
  * formularios por franjas (FIJO_FRANJAS) */
@@ -210,20 +214,22 @@
 #define KRIPTA_KR_MIN_ACT 8192
 #define KRIPTA_KR_LS 8
 #define KRIPTA_Q1_TEXBIL 1
-/* Funciones PostScript tipo 4 (miran la forma del programa, no el documento): compilador y ejecución por lotes (F1,
- * F2_BLOQUE), núcleos E1 y cadena perezosa (KP_CADENA, en carriles de 16 bits cuando el módulo cabe en 15),
- * memoria del AST (OF1_PS, Q1_PSMEM), sombreado tipo 1 repartido (OF1_SH1P), JIT (R2_JIT,
- * R2_P1) y núcleo en flujo (KP2_FIRM) */
+/* Funciones PostScript tipo 4 (miran la forma del programa, no el documento): memoria del AST (OF1_PS, Q1_PSMEM) y, menos en la web,
+ * donde ocupan más de lo que valen, compilador y ejecución por lotes (F1, F2_BLOQUE), núcleos E1 y cadena perezosa (KP_CADENA, en
+ * carriles de 16 bits cuando el módulo cabe en 15), sombreado tipo 1 repartido (OF1_SH1P), JIT (R2_JIT, R2_P1) y núcleo en flujo
+ * (KP2_FIRM) */
+#define KRIPTA_OF1_PS 1
+#define KRIPTA_Q1_PSMEM 1
+#if !KRIPTA_WEB
 #define KRIPTA_F1 1
 #define KRIPTA_F2_BLOQUE 16
 #define KRIPTA_E1 1
 #define KRIPTA_KP_CADENA 1
-#define KRIPTA_OF1_PS 1
-#define KRIPTA_Q1_PSMEM 1
 #define KRIPTA_OF1_SH1P 1
 #define KRIPTA_R2_JIT 1
 #define KRIPTA_R2_P1 1
 #define KRIPTA_KP2_FIRM 1
+#endif
 #endif
 #endif
 #endif

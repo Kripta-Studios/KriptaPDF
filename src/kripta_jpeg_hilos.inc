@@ -380,7 +380,7 @@ static int stbi__barrido_hilos(stbi__jpeg *z)
    stbi_uc *o;
    int i, k, x, y, bien = 0, vistas = 0;
    size_t caben;
-   if (z->hilos < 2 || z->progressive || !z->rapida || z->s->io.read || fin - p < 2 * JH_TROZO ||
+   if (KRIPTA_WEB || z->hilos < 2 || z->progressive || !z->rapida || z->s->io.read || fin - p < 2 * JH_TROZO ||
        fin - p > (1 << 28)) return 0;
    for (k=0; k < z->scan_n; ++k) { /* la misma dos veces: a otra no le llegarían datos, y dos hilos escribirían en el mismo sitio */
       if (vistas >> z->order[k] & 1) return 0;

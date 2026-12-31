@@ -189,7 +189,7 @@ static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it) {
  * cerrada): su contenido va a la lista y se compone en dst por franjas, cada una en su tesela, sin estrenar ni poner a cero su
  * superficie entera. NULL: como siempre. Entre abrir y cerrar solo se ejecuta su contenido, que pinta en bp_ld_suelto_surf. */
 static bp_bg1_lienzo *bp_ld_suelto_abrir(bp_doc *doc, const bp_surface *dst, int w, int h, float muestras, int num_threads, int depth) {
-    if (!bp_bg1_pagina || !dst->rgba || bp_fj_r || (size_t)w * (size_t)h < BP_LD_REABRIR_PX || depth + 1 >= BP_LD_NIVELES) return NULL;
+    if (KRIPTA_WEB || !bp_bg1_pagina || !dst->rgba || bp_fj_r || (size_t)w * (size_t)h < BP_LD_REABRIR_PX || depth + 1 >= BP_LD_NIVELES) return NULL;
     bp_bg1_lienzo *c = (bp_bg1_lienzo *)calloc(1, sizeof(*c));
     if (!c) return NULL;
     bp_bg1_lienzo *p = bp_bg1_pagina;
@@ -208,7 +208,7 @@ static bp_bg1_lienzo *bp_ld_suelto_abrir(bp_doc *doc, const bp_surface *dst, int
     c->prof = depth + 1;
     c->hijo = true;
     c->pagina = bp_bg1_pagina;
-    c->antes = bp_bg1_ld;
+    c->antes = BP_BG1_LD;
     c->copias = c->pagina->copias; /* al soltarlo se devuelve lo que gasten sus listas */
     bp_bg1_ld = c;
     return c;
@@ -269,7 +269,7 @@ static bool bp_ld_suelto_cerrar(bp_bg1_lienzo *c, bp_surface *dst, int x0, int y
 #define BP_LD_TEXTURA_PX (256u * 256u)
 #define BP_LD_TEXTURA_BYTES 16384u
 static bp_bg1_lienzo *bp_ld_textura_abrir(bp_doc *doc, const bp_surface *textura, size_t contenido, int num_threads, int prof) {
-    if (num_threads < 2 || !bp_bg1_pagina || contenido < BP_LD_TEXTURA_BYTES || prof >= BP_LD_NIVELES ||
+    if (KRIPTA_WEB || num_threads < 2 || !bp_bg1_pagina || contenido < BP_LD_TEXTURA_BYTES || prof >= BP_LD_NIVELES ||
         (size_t)textura->w * (size_t)textura->h < BP_LD_TEXTURA_PX) return NULL;
     bp_bg1_lienzo *c = (bp_bg1_lienzo *)(calloc)(1, sizeof(*c));
     if (!c) return NULL;
@@ -281,7 +281,7 @@ static bp_bg1_lienzo *bp_ld_textura_abrir(bp_doc *doc, const bp_surface *textura
     c->prof = prof;
     c->hijo = true;
     c->pagina = bp_bg1_pagina;
-    c->antes = bp_bg1_ld;
+    c->antes = BP_BG1_LD;
     c->graba_antes = bp_fj_r;
     c->textura = true;
     c->copias = c->pagina->copias;
@@ -341,7 +341,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
     if (flen > 0) {
         bp_form_marcar_directo(form_stm->u.stream.obj_num);
         if (R->cobrar) bp_her_cobrar(BP_HER_COSTE(flen), (double)tw * th); /* como K0 */
-        bp_bg1_lienzo *ld_antes = bp_bg1_ld;
+        bp_bg1_lienzo *ld_antes = BP_BG1_LD;
         bp_bg1_ld = c;
         bp_rs_prestada = &bordes;
         bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, c->surf, padre->surf, ix0, iy0, num_threads, depth + 1);
@@ -452,7 +452,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     const int64_t rt_antes = bp_rt_cupo.pintura;
     const bp_form_cuenta cuenta = bp_form_cuenta_abrir();
     bp_fj_rec *rec_antes = bp_fj_r;
-    bp_bg1_lienzo *ld_antes = bp_bg1_ld;
+    bp_bg1_lienzo *ld_antes = BP_BG1_LD;
     bp_fj_r = R;
     bp_bg1_ld = NULL;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);

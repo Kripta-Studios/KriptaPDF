@@ -2269,7 +2269,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     int nthreads = opts->num_threads;
     if (nthreads > PF_MAX_THREADS) nthreads = PF_MAX_THREADS;
-    if (nthreads < 2) return 1;
+    if (KRIPTA_WEB || nthreads < 2) return 1;
 
     uint8_t hdr[2];
     if (opts->use_pread) {

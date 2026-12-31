@@ -311,7 +311,7 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
 /* Empieza con las n imágenes de v, que las pinta quien llama, con hilos hilos; las de dentro se leen en mira. NULL si no compensa. En
  * *antes, lo que hay que dar a bp_adelanto_acabar. */
 static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *de, bp_arena *mira, const bp_img_do *v, int n, int hilos) {
-    if (n == 0 || !bp_adl_puede(doc, hilos)) return NULL;
+    if (KRIPTA_WEB || n == 0 || !bp_adl_puede(doc, hilos)) return NULL;
     struct bp_adelanto t = {.padre = bp_adl_tls, .doc = doc, .quedan = 1}, *a = &t; /* casi nunca compensa: aún sin pedir memoria */
     for (int i = 0; i < n && a->n < BP_ADL_MAX; i++) {
         const int antes = a->n;

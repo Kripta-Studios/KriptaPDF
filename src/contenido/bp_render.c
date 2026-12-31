@@ -11956,7 +11956,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
 
     int nt = num_threads;
     if (nt > 14) nt = 14;
-    if (nt < 4) return 1;
+    if (KRIPTA_WEB || nt < 4) return 1;
 
     bp_pbin_ctx *ctx = (bp_pbin_ctx *)calloc(1, sizeof(bp_pbin_ctx));
     if (!ctx) return 1;
@@ -12252,7 +12252,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
 #  error "Unsupported K5b scheduling limits"
 # endif
     int nt = num_threads > KRIPTA_K5B_SLOTS ? KRIPTA_K5B_SLOTS : num_threads;
-    if (nt < 4) return 1;
+    if (KRIPTA_WEB || nt < 4) return 1;
     size_t chunk = (doc->mem_budget_bytes >= 512u * 1024u * 1024u) ? (320u * 1024u) : (256u * 1024u);
 
     bp_cr_seg *segs = (bp_cr_seg *)calloc((size_t)n_stms, sizeof(bp_cr_seg));
@@ -12751,7 +12751,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
      * se escribe ahora. */
     bp_bg1_lienzo bg1ld;
     memset(&bg1ld, 0, sizeof(bg1ld));
-    bool bg1_on = (n_stms > 0 && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
+    bool bg1_on = (!KRIPTA_WEB && n_stms > 0 && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
                    npx >= 262144u &&
                    (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u));
     if (!bg1_on) bp_lienzo_estrenar(&lienzo); /* se escribe ya */
@@ -13420,7 +13420,7 @@ static void bp_fj_conv_filas(const float *src, uint8_t *dst, size_t i0, size_t i
 static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_render_opts *opts, uint8_t *rgba_out) {
     int num_threads = bp_get_num_threads(doc, opts);
     size_t npx = (size_t)wpx * (size_t)hpx;
-    if (num_threads < 2 || npx < 262144u ||
+    if (KRIPTA_WEB || num_threads < 2 || npx < 262144u ||
         !(doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) return 1;
     bp_arena arena;
     bp_arena_init(&arena, 64 * 1024);

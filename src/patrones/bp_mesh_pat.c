@@ -2770,7 +2770,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
         if (n_blks < 1) n_blks = 1;
         size_t chunk_bytes = (size_t)chunk_rows * row_bytes;
         size_t buf_bytes = (size_t)(chunk_rows + 1) * row_bytes;
-        int ring_slots = (num_threads <= 1 || tight_mem) ? 1 : BP_SH5_RING_SLOTS;
+        int ring_slots = (KRIPTA_WEB || num_threads <= 1 || tight_mem) ? 1 : BP_SH5_RING_SLOTS;
 
         uint8_t *ring_mem = (uint8_t *)malloc((size_t)ring_slots * buf_bytes);
         uint8_t *prev_row = (uint8_t *)malloc(row_bytes);
@@ -2798,7 +2798,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
             ctx.blk_xmax = blk_xmax;
             ctx.n_blks = n_blks;
 
-            int nt = num_threads > 0 ? num_threads : 1;
+            int nt = !KRIPTA_WEB && num_threads > 0 ? num_threads : 1;
             if (nt > surf->h) nt = surf->h;
             if (nt > 64) nt = 64;
 

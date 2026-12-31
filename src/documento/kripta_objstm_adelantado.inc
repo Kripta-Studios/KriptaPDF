@@ -209,7 +209,7 @@ static bool bp_fijo_hay_objstm(bp_doc *doc, const bp_val *v, int prof) {
 }
 
 void *bp_fijo_explorar_ini(bp_doc *doc, const bp_val *resources, int num_threads) {
-    if (!doc || !resources || num_threads < 2) return NULL;
+    if (KRIPTA_WEB || !doc || !resources || num_threads < 2) return NULL;
     pthread_mutex_lock(&doc->cache_mu); /* como el explorador al leer la xref */
     bool hay = bp_fijo_hay_objstm(doc, resources, 0);
     pthread_mutex_unlock(&doc->cache_mu);

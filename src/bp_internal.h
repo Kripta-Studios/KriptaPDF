@@ -902,6 +902,7 @@ struct bp_doc {
 };
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {
+    if (KRIPTA_WEB) return EAGAIN;
     pthread_attr_t attr;
     if (pthread_attr_init(&attr) == 0) {
         (void)pthread_attr_setstacksize(&attr, 512u * 1024u);
