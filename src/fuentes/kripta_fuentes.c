@@ -1123,6 +1123,10 @@ static bool kf_cmap_predefinido(bp_kf_fuente *f, const char *nombre, size_t n) {
     return false;
 }
 
+/* Quien da letras: bp_set_font_source, más abajo. */
+static _Atomic(bp_font_source_fn) kf_dar;
+static inline bool kf_hay_quien_de(void) { return atomic_load_explicit(&kf_dar, memory_order_acquire) != NULL; }
+
 /* Para la cara sustituta de una fuente sin /ToUnicode: el Unicode de los CID de la colección `orden` de Adobe (9.7.3),
  * que es el CMap que va de UTF-16 a CID al revés; el vertical, que parte del horizontal y trae además los CID de las formas
  * verticales. Los de media anchura (letras latinas, cifras y silabario) no están en él: son los códigos de un byte del CMap de
@@ -1633,7 +1637,7 @@ static void kf_cargar_compuesta(struct bp_kf_cache *c, bp_doc *doc, bp_arena *ar
         if (f->unicode.n == 0)
             kf_unicode_de_cid(c->de_cid, f, bp_dict_get_resolved(doc, arena, bp_dict_get_resolved(doc, arena, cidf, "CIDSystemInfo"), "Ordering"));
         if (!f->unicode_por_cid) kf_rangos_ordenar(&f->unicode, false);
-        if (f->vertical && !f->unicode_por_cid && f->unicode.n > 0) { /* /ToUnicode dice la letra, pero no que el CID es el de su forma vertical */
+        if (f->vertical && !f->unicode_por_cid && f->unicode.n > 0 && kf_hay_quien_de()) { /* /ToUnicode dice la letra, pero no que el CID es el de su forma vertical */
             bp_kf_fuente *g = (bp_kf_fuente *)calloc(1, sizeof(*g));
             if (g) kf_unicode_de_cid(c->de_cid, g, bp_dict_get_resolved(doc, arena, bp_dict_get_resolved(doc, arena, cidf, "CIDSystemInfo"), "Ordering"));
             if (g && g->unicode_prestado) f->giro = g->unicode;
@@ -2194,13 +2198,11 @@ static bool kf_letra_visible(uint32_t u) {
 
 /* --- quien da letras: bp_set_font_source --- */
 static void *kf_dar_ctx;
-static _Atomic(bp_font_source_fn) kf_dar;
 
 void bp_set_font_source(bp_font_source_fn fn, void *ctx) {
     kf_dar_ctx = ctx;
     atomic_store_explicit(&kf_dar, fn, memory_order_release);
 }
-static inline bool kf_hay_quien_de(void) { return atomic_load_explicit(&kf_dar, memory_order_acquire) != NULL; }
 
 /* La fuente que ha dado, abierta una vez por documento: por su ruta o por sus bytes. */
 static kf_prog *kf_prog_dado(struct bp_kf_cache *c, const bp_font_source *s) {
@@ -2247,6 +2249,7 @@ static kf_prog *kf_prog_pedido(struct bp_kf_cache *c, int escritura, int estilo,
         if (hay < 0) *luego = true;
         if (s) s->path[sizeof(s->path) - 1] = '\0';
         const kf_prog *const p = hay > 0 ? kf_prog_dado(c, s) : NULL;
+        if (hay > 0 && s->owned) free((void *)(uintptr_t)s->data);
         free(s);
         v = p && kf_tt_por_unicode(p->fp, u) > 0 ? c->n_progs : 0;
         while (v > 0 && c->progs[v - 1] != p) v--;
@@ -2293,6 +2296,9 @@ static kf_prog *kf_buscar_letra(struct bp_kf_cache *c, int escritura, int estilo
     }
     if (!sin_asia && *gid <= 0 && !(falta && *falta)) p = kf_prog_pedido(c, escritura, estilo, u, gid, falta, luego);
     if (*gid <= 0) p = NULL, *gid = 0;
+    /* los puntos suspensivos verticales y la virgulilla de los CID, que casi ninguna fuente tiene con ese número */
+    const uint32_t otro = !kf_hay_quien_de() ? 0 : u == 0x205D || u == 0x22EE ? 0xFE19 : u == 0x223C ? 0xFF5E : 0;
+    if (!p && otro && !*luego && !(falta && *falta)) return kf_buscar_letra(c, escritura, estilo_asia, sin_asia, otro, gid, falta, luego);
     if (!p && !*luego && !(falta && *falta) && u >= 0x1100 && bp_reserva_faltas() == reservas) c->sin_letra |= 1u << escritura;
     return p;
 }
@@ -3224,7 +3230,8 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
             } else if (f->sustituta) {
                 gid = kf_rango_buscar(&f->unicode, cod, n, &u) ? kf_tt_por_unicode(fp, u) : 0;
                 uint32_t gira = 0;
-                if (f->giro.n > 0 && kf_rango_buscar(&f->giro, cid, 4, &gira) && (gira & KF_GIRA)) {
+                if (f->giro.n > 0 && kf_rango_buscar(&f->giro, cid, 4, &gira) &&
+                    ((gira & KF_GIRA) || (gira >= 0xFE10 && gira < 0xFE20) || (gira >= 0xFE30 && gira < 0xFE50))) { /* o ya con el número de la forma */
                     gid = kfp_vertical(fp, gid);
                     u |= KF_GIRA;
                 }

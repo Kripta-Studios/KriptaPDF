@@ -107,6 +107,7 @@ typedef struct bp_font_source {
     const uint8_t *data;
     size_t len;
     int face;
+    int owned;           /* 1 if data came from malloc and is for the engine to free */
 } bp_font_source;
 typedef int (*bp_font_source_fn)(void *ctx, int script, int style, uint32_t character, bp_font_source *out);
 void bp_set_font_source(bp_font_source_fn fn, void *ctx);
