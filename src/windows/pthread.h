@@ -66,5 +66,6 @@ static inline int pthread_cond_destroy(pthread_cond_t *c) { (void)c; return 0; }
 static inline int pthread_attr_init(pthread_attr_t *a) { a->pila = 0; return 0; }
 static inline int pthread_attr_destroy(pthread_attr_t *a) { (void)a; return 0; }
 static inline int pthread_attr_setstacksize(pthread_attr_t *a, size_t n) { a->pila = n; return 0; }
+static inline int pthread_atfork(void (*antes)(void), void (*padre)(void), void (*hijo)(void)) { (void)antes; (void)padre; (void)hijo; return 0; } /* no hay fork */
 
 #endif

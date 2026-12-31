@@ -260,6 +260,15 @@ static int bp_v4p_asegurar(int quiero) {
     return bp_v4p_hilos;
 }
 
+/* En el hijo de un fork no están los trabajadores, y avisar a una condición en la que esperaban puede no volver nunca: todo de nuevo. */
+static void bp_v4p_hijo(void) {
+    pthread_mutex_init(&bp_v4p_uso, NULL);
+    pthread_mutex_init(&bp_v4p_mu, NULL);
+    pthread_cond_init(&bp_v4p_cv_hay, NULL);
+    pthread_cond_init(&bp_v4p_cv_fin, NULL);
+    bp_v4p_hilos = bp_v4p_quiero = bp_v4p_dormidos = bp_v4p_n = bp_v4p_sig = bp_v4p_pend = 0;
+}
+
 void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
     char *b = (char *)base;
     if (n <= 0) return;
@@ -273,6 +282,8 @@ void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
         bp_v4p_k0(fn, b, tam, n);
         return;
     }
+    static bool avisado; /* con bp_v4p_uso tomado */
+    if (!avisado) avisado = pthread_atfork(NULL, NULL, bp_v4p_hijo) == 0;
     pthread_mutex_lock(&bp_v4p_mu);
     if (bp_v4p_asegurar(n - 1) <= 0) {
         pthread_mutex_unlock(&bp_v4p_mu);
