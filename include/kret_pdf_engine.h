@@ -92,6 +92,28 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
  * come out either way. */
 void bp_hide_field_values(bp_doc *doc, int hide);
 
+/* Letters for the fonts of East Asia that a document names but does not carry. The engine looks for a face among those each system is known to
+ * have; an application that can find others, or has its own, sets a source, which is asked for one character at a time: when no face for that
+ * script was found, and when the ones found do not have the character. By default there is none, and nothing changes.
+ * style: BP_FONT_SERIF and BP_FONT_BOLD, added. It returns 1 and fills `out` with an OpenType or TrueType font that has the character in its
+ * Unicode cmap (the path of a file, or its bytes, which the engine copies before calling again; face, its number in a collection); 0 if there
+ * is none, and it is not asked again in that document; or -1 if there is none yet: the character is left out of this page, and asked for again
+ * the next time it is drawn. It can be called from several threads at once, and must not call the engine.
+ * Set it before opening any document. */
+enum { BP_SCRIPT_JAPANESE = 0, BP_SCRIPT_CHINESE_SIMPLIFIED = 1, BP_SCRIPT_CHINESE_TRADITIONAL = 2, BP_SCRIPT_KOREAN = 3 };
+enum { BP_FONT_BOLD = 1, BP_FONT_SERIF = 4 };
+typedef struct bp_font_source {
+    char path[1024];     /* UTF-8; empty if it is in data */
+    const uint8_t *data;
+    size_t len;
+    int face;
+} bp_font_source;
+typedef int (*bp_font_source_fn)(void *ctx, int script, int style, uint32_t character, bp_font_source *out);
+void bp_set_font_source(bp_font_source_fn fn, void *ctx);
+/* The scripts (1 << BP_SCRIPT_…) of the characters that have been left out of the pages rendered so far because no face has them. Those a
+ * source is still to bring do not count. */
+unsigned bp_missing_scripts(bp_doc *doc);
+
 /* 1 if the last bp_render_page of the calling thread ran out of memory and its page may not be as it should, whether it returned
  * 0 or an error, or if a mesh shading (types 4, 6 and 7) went over the engine's limits and part of it is missing; 0 otherwise. After
  * running out of memory, drawing the page again later, with more, may give a better result. */

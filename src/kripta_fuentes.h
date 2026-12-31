@@ -83,6 +83,10 @@ double bp_kf_coste(bp_mat ctm, const bp_path *ruta, const bp_kf_resumen *res, do
  * en el mismo sitio se ve igual con los primeros. */
 int bp_kf_gastar_ruta(bp_doc *doc, bp_mat ctm, const bp_path *ruta, const bp_kf_resumen *res, double margen, int w, int h);
 
+/* ¿Hay de dónde sacar esa letra para una fuente sin incrustar de esa escritura (BP_SCRIPT_…) y ese estilo (BP_FONT_…)? También si aún está por
+ * llegar (bp_set_font_source). */
+bool bp_kf_tiene(bp_doc *doc, int escritura, int estilo, uint32_t u);
+
 /* Libera la caché de fuentes del documento (bp_close) o solo los contornos guardados (bp_trim_caches). */
 void bp_kf_cache_liberar(struct bp_kf_cache *c);
 void bp_kf_cache_recortar(struct bp_kf_cache *c);
