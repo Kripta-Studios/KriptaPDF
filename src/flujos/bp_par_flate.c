@@ -37,8 +37,8 @@
 #if defined(__x86_64__)
 #include <immintrin.h>
 #include "sistema/kripta_x86.h"
-#elif defined(__aarch64__)
-#include <arm_neon.h>
+#elif KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
 #endif
 
 #include "flujos/kripta_inflado.h"
@@ -1936,7 +1936,7 @@ PF_INLINE void pf_cargar_ventana(uint8_t *map, const pf_chunk_state *c) {
 PF_SIN_MARCAS(pf_sin_marcas_sse2, , __m128i, 8u, _mm_loadu_si128, _mm_storeu_si128, PF_LIMPIO_SSE2, _mm_packus_epi16)
 PF_SIN_MARCAS(pf_sin_marcas_avx2, BP_X86_AVX2, __m256i, 16u, _mm256_loadu_si256, _mm256_storeu_si256, PF_LIMPIO_AVX2, PF_JUNTA_AVX2)
 #define pf_sin_marcas(src, dst, n, map) (bp_x86_v3() ? pf_sin_marcas_avx2 : pf_sin_marcas_sse2)((src), (dst), (n), (map))
-#elif defined(__aarch64__)
+#elif KRIPTA_NEON
 static size_t pf_sin_marcas(const uint16_t *src, uint8_t *dst, size_t n, const uint8_t *map) {
     /* Sample head to see if markers are dense (avoid doomed SIMD branch on large streams) */
     uint16_t sample_or = 0;

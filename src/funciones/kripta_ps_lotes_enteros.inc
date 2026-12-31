@@ -59,8 +59,8 @@
 #define KP16_G (8 * KP16_NV)
 #define KP_GL KP16_G        /* bloque que fija lotes y trozos; múltiplo de E1_CB */
 #define KP_MIN_PASOS 16
-#if defined(__aarch64__)
-#include <arm_neon.h>
+#if KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
 #elif defined(__x86_64__)
 #include <immintrin.h>
 #endif
@@ -1224,7 +1224,7 @@ static int kp16_prueba(const e1_paso *ps, int np, int16_t *c_out, uint32_t *par_
  * dan la vuelta (anillo Z/2^16Z) y rdmulh(a, b) = floor((2ab + 2^15) / 2^16), o sea, a*b/2^15 redondeado. rdmla(c, a, b)
  * es c + rdmulh(a, b) en una instrucción (FEAT_RDM, ARMv8.1) o en dos: solo difieren si c + rdmulh(a, b) no cabe en
  * int16, y los planes no lo permiten. Fuera de arm64, las mismas operaciones en C y de carril en carril. */
-#if defined(__aarch64__)
+#if KRIPTA_NEON
 typedef int16x8_t kp16_v;
 enum { KP16M_CARR = 8 };
 static inline kp16_v kp16_v_dup(int16_t a) { return vdupq_n_s16(a); }
@@ -1990,14 +1990,14 @@ BP_X86_APARTE static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E
         int cnt = (n - i0 < KP_G) ? n - i0 : KP_G;
         int32_t a[KP_G], b[KP_G];       /* a = l, b = r */
         for (int j = 0; j < KP_G; j++) { int s = i0 + (j < cnt ? j : 0); a[j] = l0[s]; b[j] = r0[s]; }
-#if defined(__aarch64__)
+#if KRIPTA_NEON
         int32x4_t ax[KP_NV], by[KP_NV];
         for (int j = 0; j < KP_NV; j++) { ax[j] = vld1q_s32(a + j * 4); by[j] = vld1q_s32(b + j * 4); }
         uint32_t sa[KP_ESC], sb[KP_ESC];
         for (int s = 0; s < KP_ESC; s++) { sa[s] = (uint32_t)a[4 * KP_NV + s]; sb[s] = (uint32_t)b[4 * KP_NV + s]; }
         int32x4_t inv = vdupq_n_s32(inv0);
         int32x4_t mod = vdupq_n_s32((int32_t)Du);
-        __asm__ volatile("" : "+w"(inv), "+w"(mod));
+        __asm__ volatile("" : "+" KRIPTA_REG_V(inv), "+" KRIPTA_REG_V(mod));
         /* (x, y) -> x = t mod D (perezoso), con C = {k, a2, a1, b1} */
 #define KP_RONDA(x, y, C, kk, a1) do { int32x4_t w_ = vmlaq_laneq_s32((kk), (x), (C), 3); \
         int32x4_t t_ = vmlaq_s32(w_, vmlaq_laneq_s32((a1), (y), (C), 1), (y)); \
@@ -2228,11 +2228,11 @@ BP_X86_APARTE static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l
             int s = i0 + (j < cnt ? j : 0);
             a[j] = (int16_t)kp16_canon(l0[s], p); b[j] = (int16_t)kp16_canon(r0[s], p);
         }
-#if defined(__aarch64__)
+#if KRIPTA_NEON
         int16x8_t X[KP16_NV], Y[KP16_NV];
         for (int j = 0; j < KP16_NV; j++) { X[j] = vld1q_s16(a + 8 * j); Y[j] = vld1q_s16(b + 8 * j); }
         int16x8_t vR = vdupq_n_s16(R), vM = vdupq_n_s16(nM), vP = vdupq_n_s16((int16_t)p);
-        __asm__ volatile("" : "+w"(vR), "+w"(vM), "+w"(vP));
+        __asm__ volatile("" : "+" KRIPTA_REG_V(vR), "+" KRIPTA_REG_V(vM), "+" KRIPTA_REG_V(vP));
 #define KP16_T(c, s) (modo == 3 ? kp16_v_rdmla((c), (s), vM) : vaddq_s16((c), vqrdmulhq_s16((s), vM)))
 #define KP16_RONDA(x, y, c) do { int16x8_t h_ = vqrdmulhq_s16((y), (y)); (x) = vmlaq_s16((x), (y), (y)); \
         (x) = vmlsq_s16((x), h_, vR); int16x8_t t_ = KP16_T((c), (x)); (x) = vmlaq_s16((x), t_, vP); } while (0)
@@ -2326,7 +2326,7 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
         const uint32_t sk = (q->k < 0) ? 0xFFFFFFFFu : 0u;
 #define LOOP for (int i = 0; i < n; i++)
 #define U(x) ((uint32_t)(x))
-#if defined(__aarch64__)
+#if KRIPTA_NEON
         const uint32_t m = q->m;    /* parte alta de 32x32: umull/umull2 + uzp2 */
 #define MAGQ(t) (((uint32_t)(((uint64_t)(uint32_t)(t) * m) >> 32)) >> sh)
 #else

@@ -26,6 +26,8 @@
 #ifndef KRIPTA_X86_H
 #define KRIPTA_X86_H
 
+#include "kripta_profile.h"
+
 #define BP_X86_FIRMA __attribute__((noinline))
 
 #if defined(__x86_64__) && defined(__GNUC__)
@@ -79,7 +81,13 @@ static inline int bp_x86_v3(void) { return bp_x86_nivel >= 2; }
 #define BP_X86_FN_512(f) (bp_x86_v4() ? f##_v4 : BP_X86_FN(f))
 #endif
 #else
-#define bp_fmaf __builtin_fmaf
+/* WebAssembly no tiene sumas fundidas, y las de libm salen caras. En double el producto de dos float es exacto. */
+static inline float bp_fmaf_en_double(float a, float b, float c) {
+    float r = (float)((double)a * (double)b + (double)c);
+    __asm__("" : "+" KRIPTA_REG_V(r));
+    return r;
+}
+#define bp_fmaf(a, b, c) (KRIPTA_WEB ? bp_fmaf_en_double(a, b, c) : __builtin_fmaf(a, b, c))
 #define bp_fma __builtin_fma
 #define BP_EN_ORDEN
 #define BP_X86_VERSION_512(tipo, f, params, args)
@@ -95,7 +103,7 @@ static inline int bp_x86_v3(void) { return bp_x86_nivel >= 2; }
 #define BP_MAS4(s, p, w) ((s) += (p) * (w))
 
 #define BP_CLANG_A64 0 /* 1: clang en arm64 */
-#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__GNUC__)
+#if (defined(__x86_64__) || defined(__aarch64__) || KRIPTA_WEB) && defined(__GNUC__)
 /* El valor ya redondeado: el compilador no puede reasociarlo ni fundirlo con lo que sigue. */
 #if defined(__x86_64__)
 #define BP_FIJARF(x) __asm__("" : "+x"(x))
@@ -104,7 +112,7 @@ static inline int bp_x86_v3(void) { return bp_x86_nivel >= 2; }
 #define BP_INVERSO(d) (d)
 #define BP_ENTRE(n, d, inv) ((void)(inv), (n) / (d))
 #else
-#define BP_FIJARF(x) __asm__("" : "+w"(x))
+#define BP_FIJARF(x) __asm__("" : "+" KRIPTA_REG_V(x))
 #define BP_SUMA4_ORDEN 3
 #define BP_PRODUCTO_SUELTO(v) BP_FIJARF(v)
 static inline double bp_fijo_d(double x) { BP_FIJARF(x); return x; }

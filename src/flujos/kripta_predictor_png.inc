@@ -58,8 +58,8 @@ static inline __attribute__((always_inline)) bp_png_i16 bp_png_abrir(bp_png_8 v)
     const bp_png_16 cero = {0}, x = (bp_png_16)(bp_png_u64){(uint64_t)v, 0};
     return (bp_png_i16)__builtin_shuffle(x, cero, (bp_png_16){0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23});
 }
-#if defined(__aarch64__)
-#include <arm_neon.h>
+#if KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
 #define bp_png_elegir(m, x, y) ((bp_png_i16)vbslq_s16((uint16x8_t)(m), (int16x8_t)(x), (int16x8_t)(y)))
 #define bp_png_mitad(a, b) ((bp_png_8)vhadd_u8((uint8x8_t)(a), (uint8x8_t)(b)))
 #endif

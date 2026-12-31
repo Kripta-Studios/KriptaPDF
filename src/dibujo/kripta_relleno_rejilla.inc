@@ -40,7 +40,7 @@
 #if defined(__x86_64__)
 #include <immintrin.h>
 #else
-#include <arm_neon.h>
+#include "sistema/kripta_neon_wasm.h"
 #endif
 
 #define KR_BLQ 256                /* parejas por bloque (múltiplo de 16) */
@@ -602,7 +602,7 @@ static void kr_tabla(uint8_t (*lut)[16]) {
         memset(lut[m], 0, 16);
         for (int i = 0; i < 8; i++) {
             if (!(m >> i & 1)) continue;
-#if defined(__aarch64__)
+#if KRIPTA_NEON
             for (int b = 0; i < 4 && b < 4; b++) lut[m][n++] = (uint8_t)(4 * i + b);
 #else
             lut[m][n++] = (uint8_t)i;

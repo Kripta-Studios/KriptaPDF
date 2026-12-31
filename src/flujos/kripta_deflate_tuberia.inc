@@ -58,9 +58,9 @@
 
 #include "sistema/kripta_x86.h"
 
-#if defined(__aarch64__) && !defined(__AVX2__)
+#if KRIPTA_NEON && !defined(__AVX2__)
 #define G60_NEON 1
-#include <arm_neon.h>
+#include "sistema/kripta_neon_wasm.h"
 #else
 #define G60_NEON 0
 #endif

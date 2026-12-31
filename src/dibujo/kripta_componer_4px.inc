@@ -12,13 +12,13 @@
 #ifndef KRIPTA_COMP4_INC
 #define KRIPTA_COMP4_INC
 #define KRIPTA_COMP4 1
-#if defined(__aarch64__)
-#include <arm_neon.h>
+#if KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
 #define C4_ALGUNO(m) vmaxvq_u32(m)
-#define BP_FIJAR_D2(x) __asm__("" : "+w"(x))
+#define BP_FIJAR_D2(x) __asm__("" : "+" KRIPTA_REG_V(x))
 #define C4_CORRER(v, n) vextq_u32(vdupq_n_u32(0), (v), 4 - (n)) /* n carriles hacia arriba, y ceros */
 #define C4_TODOS(m) vminvq_u32(m)
-static inline float32x4_t c4_fijo(float32x4_t v) { __asm__("" : "+w"(v)); return v; }
+static inline float32x4_t c4_fijo(float32x4_t v) { __asm__("" : "+" KRIPTA_REG_V(v)); return v; }
 #else
 #include "sistema/kripta_neon_x86.h"
 #define C4_ALGUNO(m) nx_alguno(m)

@@ -253,7 +253,7 @@ static kr8_tramo_fn kr8_tramo_elegir(void) { return kr8_tramo_neon; }
  * vectorial. */
 static inline void kr8_celdas(kr_cortes_fn cortes, const kr_bloque *restrict b, float t, float ws, uint32_t masc, uint8_t (*lut)[16],
                               kr_corte *restrict o) {
-#if defined(__aarch64__)
+#if KRIPTA_NEON
     if (cortes == kr_cortes_neon) {
         for (int s = 0; s < KR_NSUB; s++) {
             const float ts = t + (float)s;

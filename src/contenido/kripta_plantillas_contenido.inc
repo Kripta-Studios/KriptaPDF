@@ -245,7 +245,7 @@ BP_X86_AVX2 static void bp_plant_numeros_avx2(const bp_plant_num *u, const uint8
 /* Los n números desde el de del registro p, que encaja en t, con el valor de bp_num_corto: el numerador y el denominador son
  * exactos y el cociente es el double más cercano. En v sobra sitio para uno. */
 static inline void bp_plant_numeros(const bp_plantilla *t, const uint8_t *p, size_t de, size_t n, double *v) {
-#if defined(__aarch64__)
+#if KRIPTA_NEON
     const uint8x16_t valor = vdupq_n_u8(0x0F), diez = vreinterpretq_u8_u16(vdupq_n_u16(10 + 256));
     const uint16x8_t cien = vreinterpretq_u16_u32(vdupq_n_u32(100 + 65536));
     for (size_t k = 0; k < n; k += 2) {

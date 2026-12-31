@@ -42,9 +42,9 @@ typedef struct kp2_mesa {
  * más, el intérprete tarda demasiado en los tramos con trampa de senos. */
 #define KP2_PRUEBA_LARGA 401
 
-#if defined(__aarch64__)
-#include <arm_neon.h>
-#define KP2_BV(v) __asm__("" : "+w"(v))
+#if KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
+#define KP2_BV(v) __asm__("" : "+" KRIPTA_REG_V(v))
 #else
 #include <immintrin.h>
 #define KP2_BV(v) __asm__("" : "+v"(v))    /* admite los 32 registros de AVX-512 */
@@ -466,7 +466,7 @@ typedef struct kp2_io {
 #define kp3_factor KP2_(kp3_factor)
 #define kp3_fijo_v KP2_(kp3_fijo_v)
 
-#if defined(__aarch64__)
+#if KRIPTA_NEON
 #define KP2_PARIDAD(a, b) (__builtin_convertvector((a), kp2_m) ^ __builtin_convertvector((b), kp2_m))
 #define KP2_L 2
 #define KP2_(n) n

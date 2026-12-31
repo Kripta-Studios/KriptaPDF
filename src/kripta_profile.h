@@ -76,6 +76,7 @@
     defined(KRIPTA_KR_LS) || \
     defined(KRIPTA_KR_MIN_ACT) || \
     defined(KRIPTA_KX) || \
+    defined(KRIPTA_NEON) || \
     defined(KRIPTA_OF1_LD) || \
     defined(KRIPTA_OF1_PS) || \
     defined(KRIPTA_OF1_SH1P) || \
@@ -87,8 +88,10 @@
     defined(KRIPTA_R2_BRENT) || \
     defined(KRIPTA_R2_JIT) || \
     defined(KRIPTA_R2_P1) || \
+    defined(KRIPTA_REG_V) || \
     defined(KRIPTA_V4G) || \
     defined(KRIPTA_V4P) || \
+    defined(KRIPTA_WEB) || \
     defined(KRIPTA_INFLADO)
 #error "KX: estas macros las fija src/kripta_profile.h; use solo -DKRIPTA_BASELINE"
 #endif
@@ -99,6 +102,23 @@
 #if __has_include(<kripta_kx_build.h>)
 #include <kripta_kx_build.h>
 #endif
+#endif
+
+/* No son capas, sino la plataforma. KRIPTA_WEB: WebAssembly con Emscripten y sin memoria compartida, donde no hay hilos y las
+ * letras de reserva se piden aparte. KRIPTA_NEON: hay operaciones de NEON de 64 bits, las de arm64 o, en la web, las de
+ * kripta_neon_wasm.h. KRIPTA_REG_V: la letra de un registro vectorial de esas dos en el ensamblador en línea. */
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#define KRIPTA_WEB 1
+#define KRIPTA_NEON 1
+#define KRIPTA_REG_V "r"
+#elif defined(__aarch64__)
+#define KRIPTA_WEB 0
+#define KRIPTA_NEON 1
+#define KRIPTA_REG_V "w"
+#else
+#define KRIPTA_WEB 0
+#define KRIPTA_NEON 0
+#define KRIPTA_REG_V "r"
 #endif
 
 #if !defined(KRIPTA_BASELINE)
@@ -112,7 +132,7 @@
 /* Con KRIPTA_BASELINE, o en otra plataforma, K0: intervención desactivada. */
 #if (defined(__APPLE__) && defined(__aarch64__)) || \
     (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__) || defined(__arm__))) || \
-    (defined(_WIN32) && defined(__x86_64__) && defined(__GNUC__))
+    (defined(_WIN32) && defined(__x86_64__) && defined(__GNUC__)) || KRIPTA_WEB
 /* Deflate paralelo: buscador de comienzos de bloque (K8) y CONSUME por filas (K25, cambia la ABI de
  * bp_par_flate_opts) */
 #define KRIPTA_KX 1
@@ -184,7 +204,7 @@
 #define KRIPTA_G4_OCLU_TESELA_LOG2 3
 
 /* Las que usan vectores de 128 bits con double o las operaciones de NEON de AArch64: en ARM de 32 bits, sin ellas. */
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__) || KRIPTA_WEB
 /* Relleno de los paths caros por rejilla de vueltas (KR_MIN_ACT: aristas activas de media por fila desde las que un path
  * es caro; KR_LS: log2 de las subcolumnas por píxel) y texturas (Q1_TEXBIL) */
 #define KRIPTA_KR_MIN_ACT 8192

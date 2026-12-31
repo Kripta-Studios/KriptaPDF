@@ -858,7 +858,7 @@ static inline c1_v4 c1_v4_de_d2(c1_d2 a, c1_d2 b) {
     return (c1_v4){(float)a[0], (float)a[1], (float)b[0], (float)b[1]};
 }
 static inline c1_v4 c1_v4_sumar(c1_v4 v, c1_v4 dif, float k) { return v + dif * k; }
-#if defined(__aarch64__)
+#if KRIPTA_NEON
 static inline float c1_v4_min(c1_v4 v) { return vminnmvq_f32((float32x4_t)v); }
 static inline float c1_v4_max(c1_v4 v) { return vmaxnmvq_f32((float32x4_t)v); }
 static inline bool c1_m4_alguno(c1_m4 m) { return vmaxvq_u32((uint32x4_t)m) != 0; }

@@ -7,8 +7,8 @@
  * 0 y en bp_canal8 255); devuelve cuántos hizo (0 donde no hay versión vectorial). bp_conv_premul_bloques: lo mismo con
  * los de bp_p6_k_u8, que además multiplica el color por el alfa. En arm64 no hace falta acotar a [0, 1]: la conversión a
  * entero sin signo satura (negativos y NaN dan 0) y los estrechamientos dejan en 255 lo que pasa. */
-#if defined(__aarch64__)
-#include <arm_neon.h>
+#if KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
 static inline uint16x8_t bp_conv_2px(const float *s) {
     const float32x4_t medio = vdupq_n_f32(0.5f), escala = vdupq_n_f32(255.0f);
     uint32x4_t a = vcvtq_u32_f32(vfmaq_f32(medio, vld1q_f32(s), escala));

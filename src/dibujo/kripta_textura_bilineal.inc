@@ -23,7 +23,7 @@ typedef struct q1_tex {
     int64_t u0, u1, v0, v1; /* dónde caen las muestras con los cuatro vecinos, y la huella, dentro */
 } q1_tex;
 
-#if defined(__aarch64__)
+#if KRIPTA_NEON
 COMP4_INLINE uint32x4_t q1t_pesar(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_t fv) {
     /* Izquierda y derecha de las dos filas a la vez. La suma a · (256 − tx) + b · tx cabe en 16 bits,
      * y la resta intermedia es módulo 2^16. */
@@ -180,7 +180,7 @@ COMP4_INLINE bool q1t_cuatro(const q1_tex *q, int64_t u, int64_t v, int64_t du, 
     return true;
 }
 
-#if defined(__aarch64__)
+#if KRIPTA_NEON
 /* Los cuatro píxeles de d están vacíos y el modo no es Normal, lo corriente al empezar un grupo: les tocan el color y el
  * alfa de la muestra, como en q1_tex_fila y comp4_px pero sin separar los canales. false, sin pintar nada, si no es el
  * caso o si alguno, y no todos, se queda como está. Los cuatro están dentro de la textura. */

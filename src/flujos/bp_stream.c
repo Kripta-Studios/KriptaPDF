@@ -2454,10 +2454,10 @@ BP_X86_AVX2 static inline bool bp_directa_bloque_avx2(const float *a, const floa
 #define BP_DIRECTA_VECTOR (bp_x86_v3() != 0)
 #undef BP_DIRECTA_BLOQUE
 #define BP_DIRECTA_BLOQUE(a, b, ty, um, d) bp_directa_bloque_avx2(a, b, ty, um, d)
-#elif defined(__aarch64__)
-#include <arm_neon.h>
+#elif KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
 #undef BP_FILAS_FIJAR
-#define BP_FILAS_FIJAR(x) __asm__("" : "+w"(x))
+#define BP_FILAS_FIJAR(x) __asm__("" : "+" KRIPTA_REG_V(x))
 #undef BP_MAS4
 #define BP_MAS4(s, p, w) ((s) = (bp_v4f)vfmaq_n_f32((float32x4_t)(s), (float32x4_t)(p), (w)))
 #undef BP_CURVAS_FILA
@@ -2527,7 +2527,7 @@ static inline bool bp_directa_bloque_neon(const float *a, const float *b, float 
 #define BP_DIRECTA_BLOQUE(a, b, ty, um, d) bp_directa_bloque_neon(a, b, ty, um, d)
 #endif
 
-#if defined(KRIPTA_K40) && defined(__aarch64__) && !defined(__AVX2__)
+#if defined(KRIPTA_K40) && KRIPTA_NEON && !defined(__AVX2__)
 #define BP_K40_SUMAR bp_k40_sum_rgb_neon
 /* K40: suma exacta de los canales de n>=16 pixeles RGB8 contiguos en p[0 .. 3n).
  *  - Cada bloque de 16 px: LD3 + un UADALP por canal (u8 -> pares en u16); cada

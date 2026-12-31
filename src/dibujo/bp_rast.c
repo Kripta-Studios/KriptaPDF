@@ -4205,8 +4205,8 @@ static inline __attribute__((always_inline)) bool oblicua_columnas(double xt, do
 }
 
 /* Deja x tal cual, pero el compilador no sabe qué vale: no puede reasociar ni vectorizar las sumas. */
-#if defined(__aarch64__)
-#define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+w"(x))
+#if KRIPTA_NEON
+#define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+" KRIPTA_REG_V(x))
 #else
 #define BP_V4G_OPACO(x) __asm__ __volatile__("" : BP_V4G_REG(x))
 #endif

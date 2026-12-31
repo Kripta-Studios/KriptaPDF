@@ -17,8 +17,8 @@
 #include <sched.h> /* sched_yield: en MinGW, pthread.h no la trae */
 #if defined(__x86_64__)
 #include <immintrin.h>
-#elif defined(__aarch64__)
-#include <arm_neon.h>
+#elif KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
 #endif
 
 /* Common Color Space & Function Helpers */
@@ -1425,7 +1425,7 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
 
 #if defined(__x86_64__)
     const bool en_cuatro = ix1 - ix0 >= 3;
-#elif defined(__aarch64__)
+#elif KRIPTA_NEON
     const bool use_neon = (ix1 - ix0 >= 3);
     static const float s_step4[4] = {0.0f, 1.0f, 2.0f, 3.0f};
     static const uint32_t s_bits4[4] = {1u, 2u, 4u, 8u};
@@ -1490,7 +1490,7 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
             e1 = BP_SUMAF(e1, a1_dx, adv);
             e2 = BP_SUMAF(e2, a2_dx, adv);
         }
-#elif defined(__aarch64__)
+#elif KRIPTA_NEON
         if (use_neon) {
             float32x4_t ve0 = vfmaq_f32(vdupq_n_f32(e0), v_step, va0_dx);
             float32x4_t ve1 = vfmaq_f32(vdupq_n_f32(e1), v_step, va1_dx);
@@ -1678,7 +1678,7 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
     const float fw = (float)w;
     const float *row_ymin = ctx->row_ymin;
     const float *row_ymax = ctx->row_ymax;
-#if defined(__aarch64__)
+#if KRIPTA_NEON
     static const uint32_t s_qbits4[4] = {1u, 2u, 4u, 8u};
     const uint32x4_t v_qbits = vld1q_u32(s_qbits4);
     const float32x4_t v_y0_lo   = vdupq_n_f32(f_by0 + 0.499f);
@@ -1705,7 +1705,7 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
         const float *bxmax0 = ctx->blk_xmax + (size_t)r * (size_t)n_blks;
         const float *bxmin1 = bxmin0 + (size_t)n_blks;
         const float *bxmax1 = bxmax0 + (size_t)n_blks;
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || KRIPTA_NEON
         const float *dx0 = ctx->chunk_dx ? (ctx->chunk_dx + (size_t)r * (size_t)vpr) : NULL;
         const float *dx1 = dx0 ? (dx0 + (size_t)vpr) : NULL;
         const float *dy0 = ctx->chunk_dy ? (ctx->chunk_dy + (size_t)r * (size_t)vpr) : NULL;
@@ -1738,7 +1738,7 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
                     }
                 }
             }
-#elif defined(__aarch64__)
+#elif KRIPTA_NEON
             if (dy0 && dx0) {
                 for (; c + 4 <= c1; c += 4) {
                     float32x4_t y00 = vld1q_f32(dy0 + c);
@@ -2064,7 +2064,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
 
     for (int jb = 0; jb < nj; jb++) my_bins[jb].len = 0;
 
-#if defined(__aarch64__)
+#if KRIPTA_NEON
     static const uint32_t s_qbits4[4] = {1u, 2u, 4u, 8u};
     const uint32x4_t v_qbits = vld1q_u32(s_qbits4);
     const float32x4_t v_y0_lo   = vdupq_n_f32(f_cy0 + 0.499f);
@@ -2133,7 +2133,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
                     }
                 }
             }
-#elif defined(__aarch64__)
+#elif KRIPTA_NEON
             if (dy0 && dx0) {
                 for (; c + 4 <= c1; c += 4) {
                     float32x4_t y00 = vld1q_f32(dy0 + c);

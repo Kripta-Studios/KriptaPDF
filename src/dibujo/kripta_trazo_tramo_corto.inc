@@ -13,7 +13,7 @@
 /* Filas como mucho en tramo4. */
 #define TRAMO4_FILAS 8
 
-#if defined(__aarch64__)
+#if KRIPTA_NEON
 #define BP_TRAMO4(...) tramo4(__VA_ARGS__)
 #define TRAMO4_FN
 #define TRAMO4_MIN fmin

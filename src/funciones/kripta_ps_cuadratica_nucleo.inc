@@ -11,7 +11,7 @@ typedef double kp2_v __attribute__((vector_size(8 * KP2_L)));
 typedef long long kp2_m __attribute__((vector_size(8 * KP2_L)));
 
 /* Redondeo al entero más cercano (los empates no importan: ver KP2_COTA). */
-#if defined(__aarch64__)
+#if KRIPTA_NEON
 static inline kp2_v kp2_round(kp2_v a) {
     return (kp2_v)vrndaq_f64((float64x2_t)a);
 }

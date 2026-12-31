@@ -11,8 +11,8 @@ static inline int32_t kj_por(int32_t a, int32_t c) { return (int32_t)((uint64_t)
 /* Lo mismo con KJ_V muestras a la vez y |c| < 131072. En ARM, sqrdmulh da (2 a b + 2^31) >> 32 sin pasar por 64 bits: con
  * b = 32768 c es justo kj_por. Como b tiene que caber en 32 bits, lo que c tenga de más se suma aparte: a * (c + 65536)
  * es a * c + a, y ese a sale entero del redondeo. */
-#if defined(__aarch64__)
-#include <arm_neon.h>
+#if KRIPTA_NEON
+#include "sistema/kripta_neon_wasm.h"
 enum { KJ_V = 4 };
 typedef uint32x4_t kj_v;
 static inline __attribute__((always_inline)) kj_v kj_por_v(kj_v a, int32_t c) {
@@ -270,7 +270,7 @@ static void kj_muestras(uint16_t *restrict o, const int32_t *restrict a, size_t 
 /* Las n muestras de 8 bits de nk filas (1, 3 o 4), juntas por píxel. */
 static void kj_octetos(uint8_t *restrict o, const uint16_t *const f[4], int nk, size_t n) {
     size_t x = 0;
-#if defined(__aarch64__)
+#if KRIPTA_NEON
     for (; x + 16 <= n; x += 16) {
         uint8x16x4_t v = {{vdupq_n_u8(0), vdupq_n_u8(0), vdupq_n_u8(0), vdupq_n_u8(0)}};
         for (int i = 0; i < nk; i++) v.val[i] = vuzp1q_u8(vreinterpretq_u8_u16(vld1q_u16(f[i] + x)), vreinterpretq_u8_u16(vld1q_u16(f[i] + x + 8)));
