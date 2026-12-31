@@ -3810,6 +3810,8 @@ static inline int bp_hex_val(uint8_t c) {
 #define BP_CR_PROD_SIZE     (1024u * 1024u)
 #define BP_CR_REFILL_THRESH (65536u)
 #define BP_CR_BUF_SIZE      (BP_CR_REFILL_THRESH + BP_CR_PROD_SIZE)
+/* El primer trozo es corto, para empezar enseguida, y el segundo acaba el que sería el primero: nunca se espera más que con él. */
+#define BP_CR_PRIMERO       (2u * BP_CR_REFILL_THRESH)
 
 typedef enum bp_cr_mode {
     BP_CR_NONE = 0,
@@ -3974,6 +3976,7 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
 
 static void *bp_cr_producer_worker(void *arg) {
     bp_content_reader *cr = (bp_content_reader *)arg;
+    size_t hecho = 0; /* de lo que mide un trozo entero, hasta llegar a él */
     for (;;) {
         pthread_mutex_lock(&cr->mu);
         while (cr->prod_ready && !cr->prod_stop) {
@@ -3987,7 +3990,9 @@ static void *bp_cr_producer_worker(void *arg) {
         pthread_mutex_unlock(&cr->mu);
 
         bool eof = false;
-        size_t got = bp_cr_fill_chunk(cr, cr->bufs[target_idx] + BP_CR_REFILL_THRESH, BP_CR_PROD_SIZE, &eof);
+        const size_t pide = hecho == 0 ? BP_CR_PRIMERO : hecho < BP_CR_PROD_SIZE ? BP_CR_PROD_SIZE - hecho : BP_CR_PROD_SIZE;
+        size_t got = bp_cr_fill_chunk(cr, cr->bufs[target_idx] + BP_CR_REFILL_THRESH, pide, &eof);
+        hecho += pide;
 
         pthread_mutex_lock(&cr->mu);
         cr->prod_len = got;
