@@ -76,6 +76,11 @@ static bool bp_pila_crecer(size_t n) {
     hasta = abajo;
     return true;
 }
+#elif KRIPTA_WEB
+#include <emscripten/stack.h>
+static void bp_pila_limites(uintptr_t *fondo, uintptr_t *alto) { *fondo = emscripten_stack_get_end(), *alto = emscripten_stack_get_base(); }
+static void bp_pila_mirar(void) {}
+static bool bp_pila_crecer(size_t n) { return n > 0; }
 #else
 static void bp_pila_limites(uintptr_t *fondo, uintptr_t *alto) { *fondo = *alto = 0; }
 static void bp_pila_mirar(void) {}
