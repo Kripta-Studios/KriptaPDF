@@ -16,14 +16,11 @@
  * cada trabajador crea otros dos al arrancar y, al despertar y tomar una tarea, avisa a otros dos.
  * Crear o despertar un hilo es allí una llamada al sistema de decenas de microsegundos, y todas
  * seguidas desde el llamador pueden costar más que el propio trabajo. Donde son baratas (macOS)
- * las hace todas el llamador, que es lo más rápido.
+ * las hace todas el llamador, que es lo más rápido, y las tareas se toman sin mutex (más abajo).
  * Hilos: separados (detached), con los atributos por defecto de la plataforma (la pila de
  * pthread_create(NULL), la mayor de las dos que usa K0: en macOS coincide con los 512 KiB de
  * bp_pthread_create_small), hasta BP_V4P_MAX. La ruta de reserva también usa los atributos por
  * defecto. Viven hasta el final del proceso (no hay destructor de biblioteca en K0). */
-#ifndef BP_V4P_INC
-#define BP_V4P_INC
-
 #include <pthread.h>
 
 #define BP_V4P_MAX 64
@@ -37,6 +34,150 @@
 #define BP_V4P_CADENA 0
 #endif
 
+/* Ruta de K0, la de los sitios de llamada: tareas 1..n-1 en hilos nuevos (en línea si falla la
+ * creación) y la tarea 0 en el llamador. */
+static void bp_v4p_k0(void *(*fn)(void *), char *base, size_t tam, int n) {
+    pthread_t th[BP_V4P_MAX];
+    bool ok[BP_V4P_MAX] = {0};
+    for (int i = 1; i < n; i++) {
+        if (bp_hilo_crear(&th[i], NULL, fn, base + (size_t)i * tam) == 0) {
+            ok[i] = true;
+        } else {
+            fn(base + (size_t)i * tam);
+        }
+    }
+    fn(base);
+    for (int i = 1; i < n; i++) {
+        if (ok[i]) pthread_join(th[i], NULL);
+    }
+}
+
+#if defined(__APPLE__)
+/* Sin mutex para las tareas. Con él, los once trabajadores de un reparto de doce despiertan a la vez, hacen cola en el
+ * mutex para tomar la suya y otra vez para darla por acabada: 60 us de espera con tareas de 10. Aquí se toman con una suma
+ * atómica y solo se duerme en los semáforos. */
+#include <dispatch/dispatch.h>
+#include <mach/mach_time.h>
+#include <stdatomic.h>
+#include <unistd.h>
+enum { BP_V4P_MIRA_US = 50 }; /* lo que mira el llamador, antes de dormir, si acaban los demás */
+static pthread_mutex_t bp_v4p_uso = PTHREAD_MUTEX_INITIALIZER; /* un reparto a la vez */
+static int bp_v4p_hilos;              /* trabajadores creados; con bp_v4p_uso tomado */
+static pid_t bp_v4p_de;               /* el proceso que los creó: tras un fork no están */
+static uint64_t bp_v4p_mira;          /* BP_V4P_MIRA_US en la unidad de mach_absolute_time */
+static dispatch_semaphore_t bp_v4p_hay, bp_v4p_fin; /* se crean con el primer reparto */
+static _Atomic uint64_t bp_v4p_turno; /* tareas del reparto (32 bits altos) y las ya tomadas (32 bajos) */
+static atomic_int bp_v4p_dormidos;    /* trabajadores que esperan en bp_v4p_hay, o van a hacerlo */
+static atomic_int bp_v4p_pend;        /* tareas sin acabar, más una hasta que el llamador se va a dormir */
+/* El reparto: lo escribe el llamador antes de publicar bp_v4p_turno y lo lee quien toma una tarea, que lo mantiene
+ * vivo hasta que descuenta la suya de bp_v4p_pend. */
+static void *(*bp_v4p_fn)(void *);
+static char *bp_v4p_base;
+static size_t bp_v4p_tam;
+static bp_reserva bp_v4p_reserva; /* la página de quien reparte (kripta_reserva.h) */
+static int bp_v4p_clase;          /* prioridad del hilo que reparte (bp_hilo_clase) */
+
+/* La siguiente tarea del reparto en curso, o -1. Si el valor leído es de un reparto anterior, la suma solo sale si el de
+ * ahora va por el mismo sitio, y entonces la tarea es de este. */
+static int bp_v4p_tomar(void) {
+    uint64_t v = atomic_load_explicit(&bp_v4p_turno, memory_order_seq_cst);
+    while ((uint32_t)v < (uint32_t)(v >> 32)) {
+        if (atomic_compare_exchange_weak_explicit(&bp_v4p_turno, &v, v + 1u, memory_order_acq_rel, memory_order_acquire)) {
+            return (int)(uint32_t)v;
+        }
+    }
+    return -1;
+}
+
+static void *bp_v4p_trabajador(void *arg) {
+    (void)arg;
+    for (;;) {
+        int i = bp_v4p_tomar();
+        if (i < 0) {
+            /* Se apunta y vuelve a mirar: o ve el reparto nuevo o el llamador lo ve apuntado y lo despierta. */
+            atomic_fetch_add_explicit(&bp_v4p_dormidos, 1, memory_order_seq_cst);
+            i = bp_v4p_tomar();
+            if (i < 0) dispatch_semaphore_wait(bp_v4p_hay, DISPATCH_TIME_FOREVER);
+            atomic_fetch_sub_explicit(&bp_v4p_dormidos, 1, memory_order_seq_cst);
+            if (i < 0) continue;
+        }
+        bp_reserva_hilo = bp_v4p_reserva;
+        /* Cada reparto corre con la prioridad de quien lo pide, sea más alta o más baja. Se mira la que tiene el hilo: una
+         * tarea anterior puede haberla subido (kp16_qos_alta). */
+        if (bp_v4p_clase != bp_hilo_clase()) bp_hilo_poner_clase(bp_v4p_clase);
+        bp_v4p_fn(bp_v4p_base + (size_t)i * bp_v4p_tam);
+        if (atomic_fetch_sub_explicit(&bp_v4p_pend, 1, memory_order_acq_rel) == 1) dispatch_semaphore_signal(bp_v4p_fin);
+    }
+    return NULL;
+}
+
+/* Con bp_v4p_uso tomado: crea los trabajadores que falten hasta `quiero`. Devuelve cuántos hay (puede quedarse corto). */
+static int bp_v4p_asegurar(int quiero) {
+    if (quiero > BP_V4P_MAX - 1) quiero = BP_V4P_MAX - 1;
+    if (bp_v4p_de != getpid()) { /* el primer reparto, o el primero tras un fork: los semáforos del padre no se tocan */
+        mach_timebase_info_data_t u;
+        bp_v4p_hilos = 0;
+        atomic_store(&bp_v4p_dormidos, 0);
+        bp_v4p_hay = dispatch_semaphore_create(0);
+        bp_v4p_fin = dispatch_semaphore_create(0);
+        if (!bp_v4p_hay || !bp_v4p_fin) return 0;
+        bp_v4p_mira = mach_timebase_info(&u) == 0 && u.numer ? (uint64_t)BP_V4P_MIRA_US * 1000u * u.denom / u.numer : 0;
+        bp_v4p_de = getpid();
+    }
+    while (bp_v4p_hilos < quiero) {
+        pthread_t th;
+        if (bp_hilo_crear(&th, NULL, bp_v4p_trabajador, NULL) != 0) break;
+        pthread_detach(th);
+        bp_v4p_hilos++;
+    }
+    return bp_v4p_hilos;
+}
+
+void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
+    char *b = (char *)base;
+    if (n <= 0) return;
+    if (n > BP_V4P_MAX) n = BP_V4P_MAX; /* los sitios ya acotan a 64 */
+    if (n == 1) {
+        fn(b);
+        return;
+    }
+    if (pthread_mutex_trylock(&bp_v4p_uso) != 0) {
+        bp_v4p_k0(fn, b, tam, n);
+        return;
+    }
+    if (bp_v4p_asegurar(n - 1) <= 0) {
+        pthread_mutex_unlock(&bp_v4p_uso);
+        bp_v4p_k0(fn, b, tam, n);
+        return;
+    }
+    bp_v4p_clase = bp_hilo_clase();
+    bp_v4p_reserva = bp_reserva_hilo;
+    bp_v4p_fn = fn;
+    bp_v4p_base = b;
+    bp_v4p_tam = tam;
+    atomic_store_explicit(&bp_v4p_pend, n + 1, memory_order_relaxed);
+    atomic_store_explicit(&bp_v4p_turno, (uint64_t)n << 32 | 1u, memory_order_seq_cst); /* la 0, para el llamador */
+    int avisos = atomic_load_explicit(&bp_v4p_dormidos, memory_order_seq_cst);
+    if (avisos > n - 1) avisos = n - 1;
+    while (avisos-- > 0) dispatch_semaphore_signal(bp_v4p_hay);
+    int hechas = 0;
+    for (int i = 0; i >= 0; i = bp_v4p_tomar()) { /* el llamador también toma tareas */
+        fn(b + (size_t)i * tam);
+        hechas++;
+    }
+    /* Descuenta las suyas. Lo que falta lo acaban los trabajadores, casi siempre en microsegundos: mira un poco antes de
+     * dormir. Si al quitar la de más aún falta alguna, avisa quien la acabe. */
+    if (atomic_fetch_sub_explicit(&bp_v4p_pend, hechas, memory_order_acq_rel) != hechas + 1) {
+        const uint64_t desde = mach_absolute_time();
+        while (atomic_load_explicit(&bp_v4p_pend, memory_order_acquire) != 1 && mach_absolute_time() - desde < bp_v4p_mira) {}
+    }
+    if (atomic_fetch_sub_explicit(&bp_v4p_pend, 1, memory_order_acq_rel) != 1) {
+        dispatch_semaphore_wait(bp_v4p_fin, DISPATCH_TIME_FOREVER);
+    }
+    pthread_mutex_unlock(&bp_v4p_uso);
+}
+
+#else
 static pthread_mutex_t bp_v4p_uso = PTHREAD_MUTEX_INITIALIZER; /* un reparto a la vez */
 static pthread_mutex_t bp_v4p_mu = PTHREAD_MUTEX_INITIALIZER;  /* estado de abajo */
 static pthread_cond_t bp_v4p_cv_hay = PTHREAD_COND_INITIALIZER;
@@ -109,24 +250,6 @@ static void *bp_v4p_trabajador(void *arg) {
     return NULL;
 }
 
-/* Ruta de K0, la de los sitios de llamada: tareas 1..n-1 en hilos nuevos (en línea si falla la
- * creación) y la tarea 0 en el llamador. */
-static void bp_v4p_k0(void *(*fn)(void *), char *base, size_t tam, int n) {
-    pthread_t th[BP_V4P_MAX];
-    bool ok[BP_V4P_MAX] = {0};
-    for (int i = 1; i < n; i++) {
-        if (bp_hilo_crear(&th[i], NULL, fn, base + (size_t)i * tam) == 0) {
-            ok[i] = true;
-        } else {
-            fn(base + (size_t)i * tam);
-        }
-    }
-    fn(base);
-    for (int i = 1; i < n; i++) {
-        if (ok[i]) pthread_join(th[i], NULL);
-    }
-}
-
 /* Con bp_v4p_mu tomado. Pide `quiero` trabajadores. Con cadena crea solo el primero que falte y los demás los
  * crean los propios trabajadores al arrancar, para que el llamador no pague todas las creaciones; sin ella
  * los crea todos. Devuelve cuántos hay ya (puede quedarse corto). */
@@ -179,6 +302,7 @@ void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
     pthread_mutex_unlock(&bp_v4p_mu);
     pthread_mutex_unlock(&bp_v4p_uso);
 }
+#endif
 
 typedef struct bp_v4p_fondo {
     float *rgba;
@@ -218,5 +342,3 @@ void bp_v4_rellenar_fondo(float *rgba, size_t npx, const float bg[4], int num_th
     if (n == 0) return;
     bp_v4_lanzar(bp_v4p_fondo_tarea, t, sizeof(t[0]), n);
 }
-
-#endif /* BP_V4P_INC */
