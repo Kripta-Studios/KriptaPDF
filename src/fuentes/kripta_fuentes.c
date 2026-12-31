@@ -1044,11 +1044,28 @@ static inline uint32_t kf_tabla_signo(const uint8_t **p, const uint8_t *e) {
     return v & 1u ? ~(uint32_t)(v >> 1) : (uint32_t)(v >> 1);
 }
 
+/* En la web las tablas grandes no van dentro del programa: su sitio está a cero hasta que se lee su fichero, la primera vez que hacen
+ * falta. Ninguna empieza por cero. false si no se puede. */
+static inline bool kf_traer(const char *que, int i, const uint8_t *datos, size_t n) {
+    if (datos[0]) return true;
+    char ruta[40];
+    snprintf(ruta, sizeof(ruta), "/letras/%s-%d.bin", que, i);
+    size_t hay = 0;
+    const uint8_t *f = bp_proyectar_lectura(ruta, n, &hay);
+    if (f && hay == n) memcpy((uint8_t *)(uintptr_t)datos, f, n);
+    bp_soltar_proyeccion(f, hay);
+    return datos[0] != 0;
+}
+
 /* Añade a f la tabla i de kf_cmaps, detrás de la del CMap del que parte. El formato está en el guion generar_cmaps de tools. */
 static bool kf_cmap_tabla(bp_kf_fuente *f, size_t i) {
     if (f->sin_tablas) return false;
     uint8_t *d = NULL;
     size_t n = 0;
+    if (KRIPTA_WEB && !kf_traer("cmap", (int)i, kf_cmaps[i].datos, kf_cmaps[i].n)) {
+        f->cmap.falta = true;
+        return false;
+    }
     if (bp_flate_decompress(kf_cmaps[i].datos, kf_cmaps[i].n, &d, &n, kf_cmaps[i].entero) != 0 || n != kf_cmaps[i].entero) {
         free(d);
         f->cmap.falta = true;
@@ -1779,7 +1796,7 @@ static kf_prog *kf_prog_simbolos(struct bp_kf_cache *c, bp_doc *doc, bp_arena *a
     if (kf_prog_ya(c, clave, &p)) return p;
     p = kf_prog_nuevo(c, -1 - k);
     if (!p) return NULL;
-    kf_prog_reserva(c, p, kf_simbolos[k].datos, kf_simbolos[k].n);
+    if (!KRIPTA_WEB || kf_traer("simbolos", k, kf_simbolos[k].datos, kf_simbolos[k].n)) kf_prog_reserva(c, p, kf_simbolos[k].datos, kf_simbolos[k].n);
     return kf_prog_acabar(c, p, clave);
 }
 
