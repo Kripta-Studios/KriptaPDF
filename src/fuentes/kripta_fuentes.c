@@ -202,6 +202,7 @@ struct bp_kf_fuente {
     uint8_t asia;         /* de una sustituta de Asia oriental: su escritura más 1; lo que su cara no tiene se busca en otras (kf_otra_cara) */
     uint8_t estilo_asia;  /* y la cara que pide el PDF (kf_cara), y 16 veces el estilo de kf_asia */
     bool sin_asia;        /* de Asia oriental, y el sistema no tiene cara para su escritura: se pregunta antes a quien da letras (kf_prog_pedido) */
+    kf_rangos giro;       /* de una sustituta vertical con /ToUnicode: el Unicode de sus CID, por los que son de una forma vertical; prestado */
     uint8_t por_glifo;    /* de una sustituta: qué se hace con un código sin Unicode, KF_SIN_GLIFO y siguientes */
     int n_padre;          /* con un CMap predefinido: cuántos rangos de cmap son del CMap del que parte */
     uint16_t *c2g; /* /CIDToGIDMap en flujo */
@@ -1632,6 +1633,13 @@ static void kf_cargar_compuesta(struct bp_kf_cache *c, bp_doc *doc, bp_arena *ar
         if (f->unicode.n == 0)
             kf_unicode_de_cid(c->de_cid, f, bp_dict_get_resolved(doc, arena, bp_dict_get_resolved(doc, arena, cidf, "CIDSystemInfo"), "Ordering"));
         if (!f->unicode_por_cid) kf_rangos_ordenar(&f->unicode, false);
+        if (f->vertical && !f->unicode_por_cid && f->unicode.n > 0) { /* /ToUnicode dice la letra, pero no que el CID es el de su forma vertical */
+            bp_kf_fuente *g = (bp_kf_fuente *)calloc(1, sizeof(*g));
+            if (g) kf_unicode_de_cid(c->de_cid, g, bp_dict_get_resolved(doc, arena, bp_dict_get_resolved(doc, arena, cidf, "CIDSystemInfo"), "Ordering"));
+            if (g && g->unicode_prestado) f->giro = g->unicode;
+            else if (g) free(g->unicode.v);
+            free(g);
+        }
     } else if (tipo2 || kfp_clase(fp) == KFP_GLYF || (!kfp_es_cid(fp) && kf_es_opentype(doc, arena, cidf))) {
         bp_val *m = bp_dict_get_resolved(doc, arena, cidf, "CIDToGIDMap");
         if (m && m->type == BP_VAL_STREAM) {
@@ -3215,6 +3223,11 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
                 if (u & KF_GIRA) gid = kfp_vertical(fp, gid);
             } else if (f->sustituta) {
                 gid = kf_rango_buscar(&f->unicode, cod, n, &u) ? kf_tt_por_unicode(fp, u) : 0;
+                uint32_t gira = 0;
+                if (f->giro.n > 0 && kf_rango_buscar(&f->giro, cid, 4, &gira) && (gira & KF_GIRA)) {
+                    gid = kfp_vertical(fp, gid);
+                    u |= KF_GIRA;
+                }
                 if (gid == 0) por_numero = (gid = kf_tt_por_cid(fp, f->por_glifo, cid)) > 0;
             }
             else if (f->c2g) gid = cid < f->n_c2g ? f->c2g[cid] : 0;
