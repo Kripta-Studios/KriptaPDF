@@ -45,7 +45,10 @@ static bool jit_mem_ejecutar(void *p, size_t n) { return mprotect(p, n, PROT_REA
 #define BP_PS_JIT_CPU bp_x86_v3() /* el JIT de x86-64 escribe AVX2 */
 #define BP_PS_HAVE_JIT_X64 1
 #define BP_PS_HAVE_JIT_A64 0
-#elif defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
+/* iOS y iPadOS no dejan a una aplicación crear memoria ejecutable: ahí las funciones van por el intérprete, con los mismos
+ * resultados. */
+#elif defined(__aarch64__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && \
+    (defined(__APPLE__) || defined(__linux__))
 #include <sys/mman.h>
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
