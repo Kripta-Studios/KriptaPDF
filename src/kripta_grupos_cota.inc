@@ -3,7 +3,7 @@
  *
  * Un knockout que se queda sin presupuesto a medias sale muy distinto, y si pasa en la página y no en una de sus ventanas, no se parecen. Aquí se
  * decide antes de pintar el primero, una vez para todos los de la página. Se suma lo que costarían, con sus repeticiones, mirando los contenidos: los
- * píxeles de cada grupo, los de cada objeto de un knockout y los de volver a dibujar los formularios, mosaicos y glifos que lleva.
+ * píxeles de cada grupo, lo que se cobra por cada objeto de un knockout y los de volver a dibujar los formularios, mosaicos y glifos que lleva.
  * Si caben, solo queda por cobrar el trabajo interior de las formas (bp_ko_silueta_acabar). Si no cabe, ninguno: el presupuesto
  * se gasta y se acaba como siempre, el fondo de un grupo de
  * dentro es lo que el knockout lleva pintado, y su alfa vale por su forma.
@@ -271,7 +271,7 @@ static bp_cota_suma bp_cota_formulario(bp_cota *c, const bp_val *stm, const bp_v
     s = bp_cota_contenido(c, d, n, propios ? suyos : res, bp_mat_mul(fm, ctm), caja, grupo ? muestras : BP_COTA_TEXTURA, ko, propios, trama, hondo);
     free(d);
     s.caro = veces * (s.caro + a * (s.caras + (con_grupo ? 0.0 : s.objetos)));
-    s.grupos = veces * (s.grupos + (grupo ? a : 0.0)) + (ko ? s.objetos * a : 0.0);
+    s.grupos = veces * (s.grupos + (grupo ? a : 0.0)) + (ko ? s.objetos * a / BP_KO_PARTE : 0.0);
     s.formas *= veces;
     s.de_tramas = veces * (s.de_tramas + a * s.directas);
     s.bytes = veces * (s.bytes + (double)n + 64.0);

@@ -126,7 +126,7 @@ static void cupo(void) {
     pdf_arbol(&p, 1, 3, 1);
     pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /G 5 0 R >> >> >>");
     pdf_contenido(&p, ".9 .9 .5 rg 0 0 100 100 re f /G Do .5 0 0 .5 3 3 cm /G Do");
-    for (int i = 0; i < 60; i++) poner(&t, ".%d .%d .3 rg %d 0 %d 100 re f\n", i % 10, i * 7 % 10, i, 100 - i);
+    for (int i = 0; i < 960; i++) poner(&t, ".%d .%d .3 rg %d 0 %d 100 re f\n", i % 10, i * 7 % 10, i / 16, 100 - i / 16);
     pdf_flujo(&p, t.b, t.n, "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /K true >> /Resources << >>");
     free(t.b);
     pdf_acabar(&p);

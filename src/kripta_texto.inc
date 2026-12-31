@@ -412,6 +412,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
             const bool recta = (m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0);
             const bool entera = parte.sub_len == ruta.sub_len && res.puntos == ruta.pt_len && !res.suelto && isfinite(res.area);
             bp_pt extremos[2] = {{res.x0, res.y0}, {res.x1, res.y1}};
+            bp_ko_letras(surf, gs, &parte, traza, grosor);
             bp_tk_obra obra;
             const bool junta = lisa && bp_tk_mira(tk, gs, rellena, traza) && !(tk->sola && !tk->vivo) && bp_tk_cadena(&obra, gs, &parte, traza, grosor, surf, depth, translucida);
             bp_kf_pintar(doc, gs, rel, &parte, rellena, traza, grosor, surf, depth, recta && entera ? extremos : NULL);

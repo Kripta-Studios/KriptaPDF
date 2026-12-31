@@ -28,7 +28,7 @@
  * (bp_ko_relleno_trazo).
  *
  * Coste: estos grupos se dibujan a la resolución del destino, sin caché, y el knockout recorre el grupo una vez
- * por objeto. Cada pasada por el contenido (sus píxeles más sus bytes) y cada objeto del knockout (sus píxeles) se
+ * por objeto. Cada pasada por el contenido (sus píxeles más sus bytes) y cada objeto del knockout (bp_ko_coste) se
  * descuentan de un presupuesto por página (bp_grupos_pagina); si se acaba, o si sus superficies pasan de la
  * cuarta parte de la memoria del documento, el grupo sigue por el camino de siempre. Donde los knockouts llevan la forma de lo de dentro no se
  * acaba: antes del primero se ha contado que cabe todo lo de la página (kripta_grupos_cota.inc). Como en los demás se puede acabar, la textura de un
@@ -661,6 +661,8 @@ typedef struct bp_ko {
     bool en_caja;        /* el objeto en curso ya está en ella */
     bool acotado;        /* se sabe la caja del objeto en curso, suya: fuera de ella no pinta nada */
     int suya[4];
+    bool letras;         /* es una cadena, y suya va juntando la caja de lo que pinta (bp_ko_letras) */
+    bool medida;         /* es un Do, y suya es su caja: solo para componerlo (bp_ko_caja_do) */
     bool sigue;          /* ya hay tramos pintados: se acaba aunque no quede, que son los mismos objetos que en el primero */
     float ca, CA, q;     /* lo que bp_ko_forma quita del estado gráfico */
     bp_blend_mode bm;
@@ -731,11 +733,13 @@ static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op, bp_surface *grupo
     ko->cupos = bp_ko_cupos_ahora();
     ko->memo = bp_memo_orden();
     ko->gasto = bp_ko_gastado(ko->doc);
-    ko->acotado = false;
+    ko->acotado = ko->letras = ko->medida = false;
     bool trazo = op == BP_OP1('S') || op == BP_OP1('s'), ambos = bp_rt_op(op);
     if (op == BP_OP2('T', 'j') || op == BP_OP2('T', 'J') || op == BP_OP1('\'') || op == BP_OP1('"')) {
         trazo = gs->render_mode == 1 || gs->render_mode == 5;
         ambos = !gs->t3_font && (gs->render_mode == 2 || gs->render_mode == 6);
+        ko->letras = !gs->t3_font && gs->fill_cs != BP_CS_PATTERN && gs->stroke_cs != BP_CS_PATTERN;
+        memset(ko->suya, 0, sizeof(ko->suya));
     }
     ko->q = trazo ? ko->CA : ko->ca;
     /* Un trazo con opacidad dentro de la celda también quita el relleno, incluso con /ca y /CA iguales. */
@@ -756,6 +760,55 @@ static void bp_ko_acotar(bp_ko *ko, const double t[4], double m) {
     ko->suya[2] = (int)ceil(bp_clampd(t[2] + m, 0.0, w));
     ko->suya[3] = (int)ceil(bp_clampd(t[3] + m, 0.0, h));
     ko->acotado = true;
+}
+
+/* La caja del objeto en curso, un Do de nombre: el cuadrado de la imagen o el /BBox del formulario. */
+static void bp_ko_caja_do(bp_ko *ko, bp_res_cache *rc, const bp_val *res, const char *nombre, const bp_gstate *gs) {
+    const bp_val *x = bp_res_lookup(rc, ko->doc, ko->arena, res, "XObject", nombre);
+    if (!x || x->type != BP_VAL_STREAM) return;
+    const bp_val *tipo = bp_dict_get_resolved(ko->doc, ko->arena, x->u.stream.dict, "Subtype");
+    double t[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+    if (bp_val_is_name(tipo, "Image")) {
+        for (int k = 0; k < 4; k++) {
+            double u, v;
+            bp_mat_apply(gs->ctm, k & 1, k >> 1, &u, &v);
+            t[0] = fmin(t[0], u);
+            t[1] = fmin(t[1], v);
+            t[2] = fmax(t[2], u);
+            t[3] = fmax(t[3], v);
+        }
+    } else if (bp_val_is_name(tipo, "Form")) {
+        bp_form_bbox_screen_bounds(ko->doc, ko->arena, x->u.stream.dict, gs->ctm, 0, 0, &t[0], &t[1], &t[2], &t[3]);
+    } else {
+        return;
+    }
+    bp_ko_acotar(ko, t, 4.0);
+    ko->medida = ko->acotado;
+    ko->acotado = false;
+}
+
+/* Se va a pintar en surf el contorno ruta de una cadena: si es el objeto en curso de un knockout, lo apunta en su caja. Si va a otra superficie,
+ * no se sabe dónde acaba y se mira el grupo entero. */
+static void bp_ko_letras(const bp_surface *surf, const bp_gstate *gs, const bp_path *ruta, bool traza, double grosor) {
+    bp_ko *const ko = bp_ko_actual;
+    if (!ko || !ko->letras) return;
+    if (surf->rgba != ko->elem.rgba) {
+        ko->letras = false;
+        return;
+    }
+    int c[4], *const s = ko->suya;
+    double m = 3.0; /* de los bordes, en píxeles */
+    if (traza) { /* como bp_caja_trazo; con grosor 0, el de la superficie, que no llega a 8 */
+        const bp_mat t = gs->ctm;
+        const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
+        m += 0.5 * fmax(8.0, fabs(grosor) * sqrt(t.a * t.a + t.b * t.b + t.c * t.c + t.d * t.d)) * fmax(1.5, inglete) + 2.0;
+    }
+    bp_caja_ruta_margen(ruta, gs->ctm, m, surf->w, surf->h, c);
+    if (c[0] >= c[2] || c[1] >= c[3]) return;
+    const bool vacia = s[0] >= s[2];
+    for (int k = 0; k < 4; k++) {
+        if (vacia || (k < 2 ? c[k] < s[k] : c[k] > s[k])) s[k] = c[k];
+    }
 }
 
 /* Las filas de bp_ko_fundir, que se reparten entre los hilos: cada píxel sale solo de los suyos. */
@@ -853,6 +906,11 @@ static size_t bp_grupo_pixeles(const bp_surface *surf, double sx0, double sy0, d
     return x1 > x0 && y1 > y0 ? (size_t)((x1 - x0) * (y1 - y0)) : n;
 }
 
+/* Lo que se cobra por componer un objeto de un knockout que va en n píxeles. Pintarlo ya cuesta lo suyo, que en los demás grupos no se cobra, y
+ * componerlo es como pintarlo otra vez o dos: solo hay que pararlo cuando son cientos de objetos del tamaño de la página. */
+#define BP_KO_PARTE 16
+static size_t bp_ko_coste(size_t n) { return n / BP_KO_PARTE + (n % BP_KO_PARTE != 0); }
+
 /* Compone en el grupo, con la constante q_obj, lo pintado en ko->elem con el estado gs, que no sale de la caja, y lo deja
  * limpio. mascara: la propia del objeto, si es una imagen; entonces la caja es todo el grupo. false si se acabó el
  * presupuesto (ko->agotado). */
@@ -864,7 +922,7 @@ static bool bp_ko_fundir(bp_ko *ko, const bp_gstate *gs, float q_obj, const int 
     const bool entero = n == (size_t)grupo->w * (size_t)grupo->h, suyo = bp_vt_libro.suyo;
     if (entero) n = ko->todo > 0 ? ko->todo : bp_grupo_pixeles(grupo, -INFINITY, -INFINITY, INFINITY, INFINITY, n);
     else bp_vt_anotar(true); /* cada tramo cobra su parte */
-    const bool queda = !ko->agotado && bp_grupos_cobrar(n);
+    const bool queda = !ko->agotado && bp_grupos_cobrar(bp_ko_coste(n));
     if (!entero) bp_vt_anotar(suyo);
     if (ko->agotado || (!queda && !ko->sigue)) {
         ko->agotado = true;
@@ -1049,6 +1107,7 @@ static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, const bp_val *res, bp_masca
     gs->smask_dict = ko->smask;
     gs->ko_partes = false;
     const int toda[4] = {0, 0, ko->grupo->w, ko->grupo->h};
+    if ((ko->letras || ko->medida) && !ko->silueta) ko->acotado = true;
     const bool hecho = bp_ko_fundir(ko, gs, ko->q, toda, res, mascara);
     ko->silueta = NULL;
     if (!ko->en_caja) { /* no es un formulario: puede estar en todo el grupo */

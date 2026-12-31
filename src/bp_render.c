@@ -795,6 +795,7 @@ static _Thread_local int bp_t3_nivel;
 
 static bool bp_ko_solo_forma(void);
 static bool bp_ko_con_forma(void);
+static void bp_ko_letras(const bp_surface *surf, const bp_gstate *gs, const bp_path *ruta, bool traza, double grosor);
 
 #define BP_T3_PRESUPUESTO 4096u
 #define BP_T3_BYTES       (16u << 20)
@@ -8651,6 +8652,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             surf = &ko->elem;
             bp_ko_forma(ko, gs, op_code, ko_grupo, &fc, num_threads, depth);
             bp_ko_caja_ruta(ko, op_code, gs, &path, &rbatch, stag_x, stag_y, stag_n);
+            if (op_code == BP_OP2('D', 'o') && n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) bp_ko_caja_do(ko, &rc, resources, bp_op_name(&tb, &ops[n_ops - 1]), gs);
         }
 
         switch (op_code) {

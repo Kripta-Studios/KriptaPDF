@@ -83,13 +83,13 @@ static pdf pdf_de_prueba(void) {
     return p;
 }
 
-/* Página 0: un grupo knockout de 500 objetos agota el presupuesto (cada uno cuesta la página entera; si no
+/* Página 0: un grupo knockout de 8000 objetos agota el presupuesto (cada uno cuesta un dieciseisavo de la página; si no
  * hubiera ningún estado con alfa, no se pintaría como knockout) y detrás el formulario 7, a la mitad para que vaya por su textura.
  * Página 1: solo el formulario 7. */
 static pdf pdf_presupuesto(void) {
     pdf p = {0};
     texto caro = {0};
-    for (int i = 0; i < 500; i++) anadir(&caro, "0 0 1 1 re f ", 13);
+    for (int i = 0; i < 8000; i++) anadir(&caro, "0 0 1 1 re f ", 13);
     pdf_arbol(&p, 2, 3, 2);
     for (int i = 0; i < 2; i++) {
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
