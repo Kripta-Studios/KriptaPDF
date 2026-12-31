@@ -100,3 +100,13 @@ void bp_trozos_cabe(bp_doc *doc, size_t pos, size_t tope) {
     if (pos > tope) bp_trozos_todo(doc->data);
     bp_arena_free(&t);
 }
+
+/* Cuántos hijos de un nodo del árbol se pueden saltar para llegar a su página número `pagina`: todos los de delante, si tiene tantas
+ * páginas como hijos y ese es una. Leerlos uno a uno, cada uno en un sitio del fichero, sería bajarlo casi entero. */
+int bp_trozos_salto(bp_doc *doc, bp_arena *arena, const bp_val *nodo, const bp_val *hijos, int pagina) {
+    if (!bp_tz_es(doc->data) || pagina <= 0 || pagina >= hijos->u.arr.len) return 0;
+    if (bp_val_int(bp_dict_get_resolved(doc, arena, nodo, "Count"), 0) != hijos->u.arr.len) return 0;
+    const bp_val *h = hijos->u.arr.items[pagina];
+    const bp_val *v = h && h->type == BP_VAL_REF ? bp_load_obj(doc, arena, h->u.ref.num) : NULL;
+    return v && v->type == BP_VAL_DICT && bp_val_is_name(bp_dict_get(v, "Type"), "Page") && !bp_dict_get(v, "Kids") ? pagina : 0;
+}

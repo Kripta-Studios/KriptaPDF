@@ -2124,6 +2124,7 @@ void bp_trozos_todo(const uint8_t *p);
 void bp_trozos_tabla(const bp_doc *doc);
 size_t bp_trozos_objeto(const bp_doc *doc, size_t off);
 void bp_trozos_cabe(bp_doc *doc, size_t pos, size_t tope);
+int bp_trozos_salto(bp_doc *doc, bp_arena *arena, const bp_val *nodo, const bp_val *hijos, int pagina);
 bool bp_trozos_quedan(const uint8_t *p); /* ¿es p de un PDF al que aún le pueden faltar? */
 #else
 #define bp_trozos_quedan(p) false
@@ -2133,6 +2134,7 @@ bool bp_trozos_quedan(const uint8_t *p); /* ¿es p de un PDF al que aún le pued
 #define bp_trozos_tabla(doc) ((void)0)
 #define bp_trozos_objeto(doc, off) SIZE_MAX
 #define bp_trozos_cabe(doc, pos, tope) ((void)(tope))
+#define bp_trozos_salto(doc, arena, nodo, hijos, pagina) 0
 #endif
 
 #endif /* BP_INTERNAL_H */

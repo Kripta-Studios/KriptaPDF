@@ -5861,7 +5861,9 @@ static int bp_resolver_pagina(bp_doc *doc, bp_arena *arena, int page_idx, bp_pag
 
         int next_obj = -1;
         int64_t next_kc = 0;
-        for (int i = 0; i < kids->u.arr.len; i++) {
+        const int salto = bp_trozos_salto(doc, arena, node, kids, target);
+        target -= salto;
+        for (int i = salto; i < kids->u.arr.len; i++) {
             bp_val *kref = kids->u.arr.items[i];
             if (!kref || kref->type != BP_VAL_REF) continue;
             int kobj = kref->u.ref.num;
