@@ -5180,14 +5180,33 @@ static void *bp_norm_tabla_worker(void *arg) {
     return NULL;
 }
 
+/* WebAssembly no funde sumas y productos: para dar los bits de clang en arm64, allí se escriben a las claras donde llegan al píxel. En
+ * las demás plataformas, la expresión de siempre, que cada compilador funde a su manera. */
+#define BP_WEB_SUMAF(s, a, b) (KRIPTA_WEB ? bp_fmaf(a, b, s) : (s) + (a) * (b))
+#define BP_WEB_SP4F(a0, b0, a1, b1, a2, b2, a3, b3) \
+    (KRIPTA_WEB ? bp_fmaf(a3, b3, bp_fmaf(a2, b2, bp_fmaf(a1, b1, (a0) * (b0)))) : (a0) * (b0) + (a1) * (b1) + (a2) * (b2) + (a3) * (b3))
+#define BP_WEB_INVERSOF(d) (KRIPTA_WEB ? bp_fijo_f(1.0f / (d)) : 1.0f)
+#define BP_WEB_ENTREF(n, d, inv) (KRIPTA_WEB ? (n) * (inv) : (n) / (d))
+#define BP_WEB_MAS(a, b, c, si_no) (KRIPTA_WEB ? bp_fma(a, b, c) : (si_no))
+/* bp_mat_apply de un píxel a la imagen: en un empate, el último bit decide qué muestra se lee. */
+static inline void bp_a_imagen(bp_mat inv, double px, double py, double *u, double *v) {
+    if (KRIPTA_WEB) {
+        *u = bp_fma(inv.c, py, bp_fma(inv.a, px, inv.e));
+        *v = bp_fma(inv.d, py, bp_fma(inv.b, px, inv.f));
+    } else {
+        bp_mat_apply(inv, px, py, u, v);
+    }
+}
+
 /* Media de cnt muestras sumadas ya por su alfa; sin tinta, (r, g, b, a) se queda como estaba. */
 static inline void bp_media(int cnt, float sr, float sg, float sb, float sa, float *r, float *g, float *b, float *a) {
     if (cnt > 0 && sa > 0.0f) {
         float inv_c = 1.0f / (float)cnt;
         *a = sa * inv_c;
-        *r = sr / sa;
-        *g = sg / sa;
-        *b = sb / sa;
+        const float inv = BP_WEB_INVERSOF(sa); /* clang en arm64 hace una división, y no tres */
+        *r = BP_WEB_ENTREF(sr, sa, inv);
+        *g = BP_WEB_ENTREF(sg, sa, inv);
+        *b = BP_WEB_ENTREF(sb, sa, inv);
     }
 }
 
@@ -5272,9 +5291,9 @@ static __attribute__((noinline)) int bp_norm_saltos(const bp_norm_worker_args *w
             const int64_t iy = y + bp_corrimiento(fila + 3 * col, c->paso_y);
             float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
             bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
-            sr += pr * pa;
-            sg += pg * pa;
-            sb += pb * pa;
+            sr = BP_WEB_SUMAF(sr, pr, pa);
+            sg = BP_WEB_SUMAF(sg, pg, pa);
+            sb = BP_WEB_SUMAF(sb, pb, pa);
             sa += pa;
             cnt++;
         }
@@ -5437,7 +5456,7 @@ static void *bp_render_normal_worker(void *arg) {
         for (int dx = w->dx0; dx < w->dx1; dx++) {
             double px = (double)(dx + en_x) + 0.5;
             double u, v;
-            bp_mat_apply(inv, px, py, &u, &v);
+            bp_a_imagen(inv, px, py, &u, &v);
             if (w->dentro) {
                 if (!w->dentro[(size_t)dy * (size_t)w->surf->w + (size_t)dx]) continue;
                 u = bp_clampd(u, 0.0, 1.0);
@@ -5480,9 +5499,9 @@ static void *bp_render_normal_worker(void *arg) {
                     for (int64_t ix = c.x0; ix < c.x1; ix++) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
-                        sr += pr * pa;
-                        sg += pg * pa;
-                        sb += pb * pa;
+                        sr = BP_WEB_SUMAF(sr, pr, pa);
+                        sg = BP_WEB_SUMAF(sg, pg, pa);
+                        sb = BP_WEB_SUMAF(sb, pb, pa);
                         sa += pa;
                         cnt++;
                     }
@@ -5507,9 +5526,9 @@ static void *bp_render_normal_worker(void *arg) {
                         if (i == 0) r = pr, g = pg, b = pb, a = pa;
                         distintas |= pr != r || pg != g || pb != b || pa != a;
                         pa *= caja.qx[kx] * caja.qy[ky];
-                        sr += pr * pa;
-                        sg += pg * pa;
-                        sb += pb * pa;
+                        sr = BP_WEB_SUMAF(sr, pr, pa);
+                        sg = BP_WEB_SUMAF(sg, pg, pa);
+                        sb = BP_WEB_SUMAF(sb, pb, pa);
                         sa += pa;
                     }
                     if (distintas) {
@@ -5523,8 +5542,8 @@ static void *bp_render_normal_worker(void *arg) {
                 int64_t iy = (int64_t)floor(sy);
                 bp_norm_sample(w, ix, iy, &r, &g, &b, &a);
             } else {
-                double fx = sx - 0.5;
-                double fy = sy - 0.5;
+                double fx = BP_WEB_MAS(u, (double)info->img_w, -0.5, sx - 0.5);
+                double fy = BP_WEB_MAS(1.0 - v, (double)info->img_h, -0.5, sy - 0.5);
                 int64_t x0 = (int64_t)floor(fx);
                 int64_t y0 = (int64_t)floor(fy);
                 float tx = (float)(fx - (double)x0);
@@ -5541,10 +5560,10 @@ static void *bp_render_normal_worker(void *arg) {
                 float w10 = tx * (1.0f - ty);
                 float w01 = (1.0f - tx) * ty;
                 float w11 = tx * ty;
-                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
-                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
-                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
-                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                r = BP_WEB_SP4F(r00, w00, r10, w10, r01, w01, r11, w11);
+                g = BP_WEB_SP4F(g00, w00, g10, w10, g01, w01, g11, w11);
+                b = BP_WEB_SP4F(b00, w00, b10, w10, b01, w01, b11, w11);
+                a = BP_WEB_SP4F(a00, w00, a10, w10, a01, w01, a11, w11);
             }
 
             float sa = a * w->alpha;
@@ -5936,7 +5955,7 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
         return fminf(suma, 1.0f);
     }
     if (bp_fina_escalones(w)) return bp_smask_alpha(m, mw, mh, (int64_t)floor(sx), (int64_t)floor(sy));
-    const double fx = sx - 0.5, fy = sy - 0.5;
+    const double fx = BP_WEB_MAS(u, (double)mw, -0.5, sx - 0.5), fy = BP_WEB_MAS(1.0 - v, (double)mh, -0.5, sy - 0.5);
     const int64_t x0 = (int64_t)floor(fx), y0 = (int64_t)floor(fy);
     const float tx = (float)(fx - (double)x0), ty = (float)(fy - (double)y0);
     const float a00 = bp_smask_alpha(m, mw, mh, x0, y0), a10 = bp_smask_alpha(m, mw, mh, x0 + 1, y0);
@@ -5973,10 +5992,10 @@ static __attribute__((noinline)) int bp_mask_saltos(const bp_mask_worker_args *w
             float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
             if (w->colorkey && bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info,
                                                   w->colorkey, ix, iy)) ma = 0.0f;
-            sr += pr * pa * ma;
-            sg += pg * pa * ma;
-            sb += pb * pa * ma;
-            sa += pa * ma;
+            sr = BP_WEB_SUMAF(sr, pr * pa, ma);
+            sg = BP_WEB_SUMAF(sg, pg * pa, ma);
+            sb = BP_WEB_SUMAF(sb, pb * pa, ma);
+            sa = BP_WEB_SUMAF(sa, pa, ma);
             cnt++;
         }
     }
@@ -6017,12 +6036,12 @@ static void *bp_render_masked_worker(void *arg) {
         double py = (double)(dy + en_y) + 0.5;
         /* Lo que no depende de la columna, ya redondeado: un borde que cae justo en el centro de una fila la pinta aquí
          * si la pintan bp_imagen_filas y bp_paleta_reducida, que la calculan así. */
-        double ku = inv.c * py + inv.e, kv = inv.d * py + inv.f;
+        double ku = BP_WEB_MAS(inv.c, py, inv.e, inv.c * py + inv.e), kv = BP_WEB_MAS(inv.d, py, inv.f, inv.d * py + inv.f);
         BP_FILAS_FIJAR(ku);
         BP_FILAS_FIJAR(kv);
         for (int dx = w->dx0; dx < w->dx1; dx++) {
             double px = (double)(dx + en_x) + 0.5;
-            double u = inv.a * px + ku, v = inv.b * px + kv;
+            double u = BP_WEB_MAS(inv.a, px, ku, inv.a * px + ku), v = BP_WEB_MAS(inv.b, px, kv, inv.b * px + kv);
             if (w->dentro) {
                 if (!w->dentro[(size_t)dy * (size_t)w->surf->w + (size_t)dx]) continue;
                 u = bp_clampd(u, 0.0, 1.0);
@@ -6054,10 +6073,10 @@ static void *bp_render_masked_worker(void *arg) {
                         float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
                         if (w->colorkey && bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info,
                                                               w->colorkey, ix, iy)) ma = 0.0f;
-                        sr += pr * pa * ma;
-                        sg += pg * pa * ma;
-                        sb += pb * pa * ma;
-                        sa += pa * ma;
+                        sr = BP_WEB_SUMAF(sr, pr * pa, ma);
+                        sg = BP_WEB_SUMAF(sg, pg * pa, ma);
+                        sb = BP_WEB_SUMAF(sb, pb * pa, ma);
+                        sa = BP_WEB_SUMAF(sa, pa, ma);
                         cnt++;
                     }
                 }
@@ -6093,9 +6112,9 @@ static void *bp_render_masked_worker(void *arg) {
                         if (i == 0) r = pr, g = pg, b = pb, a = pa;
                         distintas |= pr != r || pg != g || pb != b || pa != a;
                         pa *= caja.qx[kx] * caja.qy[ky];
-                        sr += pr * pa;
-                        sg += pg * pa;
-                        sb += pb * pa;
+                        sr = BP_WEB_SUMAF(sr, pr, pa);
+                        sg = BP_WEB_SUMAF(sg, pg, pa);
+                        sb = BP_WEB_SUMAF(sb, pb, pa);
                         sa += pa;
                     }
                     if (distintas) {
@@ -6117,8 +6136,8 @@ static void *bp_render_masked_worker(void *arg) {
                                                           w->colorkey, ix, iy)) a = 0.0f;
                 }
             } else if (w->tabla) {
-                double fx = sx - 0.5;
-                double fy = sy - 0.5;
+                double fx = BP_WEB_MAS(u, (double)w->native_w, -0.5, sx - 0.5);
+                double fy = BP_WEB_MAS(1.0 - v, (double)w->native_h, -0.5, sy - 0.5);
                 int64_t x0 = (int64_t)floor(fx);
                 int64_t y0 = (int64_t)floor(fy);
                 float tx = (float)(fx - (double)x0);
@@ -6140,14 +6159,14 @@ static void *bp_render_masked_worker(void *arg) {
                                            {r01, g01, b01, a01 * w01}, {r11, g11, b11, a11 * w11}};
                     bp_bilineal_pintadas(m, &r, &g, &b, &a);
                 } else {
-                    r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
-                    g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
-                    b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
-                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                    r = BP_WEB_SP4F(r00, w00, r10, w10, r01, w01, r11, w11);
+                    g = BP_WEB_SP4F(g00, w00, g10, w10, g01, w01, g11, w11);
+                    b = BP_WEB_SP4F(b00, w00, b10, w10, b01, w01, b11, w11);
+                    a = BP_WEB_SP4F(a00, w00, a10, w10, a01, w01, a11, w11);
                 }
             } else {
-                double fx = sx - 0.5;
-                double fy = sy - 0.5;
+                double fx = BP_WEB_MAS(u, (double)w->native_w, -0.5, sx - 0.5);
+                double fy = BP_WEB_MAS(1.0 - v, (double)w->native_h, -0.5, sy - 0.5);
                 int64_t x0 = (int64_t)floor(fx);
                 int64_t y0 = (int64_t)floor(fy);
                 float tx = (float)(fx - (double)x0);
@@ -6181,10 +6200,10 @@ static void *bp_render_masked_worker(void *arg) {
                                            {r01, g01, b01, a01 * w01}, {r11, g11, b11, a11 * w11}};
                     bp_bilineal_pintadas(m, &r, &g, &b, &a);
                 } else {
-                    r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
-                    g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
-                    b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
-                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                    r = BP_WEB_SP4F(r00, w00, r10, w10, r01, w01, r11, w11);
+                    g = BP_WEB_SP4F(g00, w00, g10, w10, g01, w01, g11, w11);
+                    b = BP_WEB_SP4F(b00, w00, b10, w10, b01, w01, b11, w11);
+                    a = BP_WEB_SP4F(a00, w00, a10, w10, a01, w01, a11, w11);
                 }
             }
 
@@ -6339,7 +6358,7 @@ static void bp_caja_pintar(const bp_caja_tarea *t, int dy, uint32_t peso, uint64
             if (!t->vale[dx]) acc[(size_t)dx * 4u + 3u] = 0;
             continue;
         }
-        bp_mat_apply(t->inv, (double)(en_x + dx) + 0.5, py, &u, &v);
+        bp_a_imagen(t->inv, (double)(en_x + dx) + 0.5, py, &u, &v);
         if (t->vale && (v < 0.0 || v > 1.0)) return;
         if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) acc[(size_t)dx * 4u + 3u] = 0;
     }
@@ -6761,7 +6780,7 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
     uint8_t *vale = inv.b == 0.0 && inv.c == 0.0 ? mem + (size_t)nt * sitio : NULL;
     for (int dx = 0; vale && dx < dst_w; dx++) {
         double u, v;
-        bp_mat_apply(inv, (double)(dx0 + info->en_x + dx) + 0.5, 0.5, &u, &v);
+        bp_a_imagen(inv, (double)(dx0 + info->en_x + dx) + 0.5, 0.5, &u, &v);
         vale[dx] = !(u < 0.0 || u > 1.0);
     }
     for (int64_t r = 0; r < h; r++) dy[3 * r] = bp_reparto_filas(&rp, r, dst_h, dy + 3 * r + 1, peso + 2 * r);
@@ -7093,7 +7112,7 @@ static void bp_cajam_pintar(const bp_cajam_tarea *t, int y0, int y1) {
             const double *c = t->celdas + i * 4u, peso = t->im->ancho[dx] * t->im->alto[dy];
             if (!(c[3] > 0.0) || !(peso > 0.0)) continue;
             double u, v;
-            bp_mat_apply(t->inv, (double)(t->dx0 + t->info->en_x + dx) + 0.5, py, &u, &v);
+            bp_a_imagen(t->inv, (double)(t->dx0 + t->info->en_x + dx) + 0.5, py, &u, &v);
             if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
             float a = (float)(c[3] / peso);
             if (t->fina) {

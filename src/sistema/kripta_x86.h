@@ -113,7 +113,7 @@ static inline float bp_fmaf_en_double(float a, float b, float c) {
 #define BP_ENTRE(n, d, inv) ((void)(inv), (n) / (d))
 #else
 #define BP_FIJARF(x) __asm__("" : "+" KRIPTA_REG_V(x))
-#define BP_SUMA4_ORDEN 3
+#define BP_SUMA4_ORDEN (KRIPTA_WEB ? 1 : 3) /* en la web, como clang en arm64 */
 #define BP_PRODUCTO_SUELTO(v) BP_FIJARF(v)
 static inline double bp_fijo_d(double x) { BP_FIJARF(x); return x; }
 #define BP_INVERSO(d) bp_fijo_d(1.0 / (d))

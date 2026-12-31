@@ -169,7 +169,7 @@ static void bp_bits_giradas(const bp_norm_worker_args *w) {
         bool prueba = tramos;
         for (int dx = w->dx0; dx < w->dx1; dx++) {
             double u, v;
-            bp_mat_apply(inv, (double)(dx + info->en_x) + 0.5, py, &u, &v);
+            bp_a_imagen(inv, (double)(dx + info->en_x) + 0.5, py, &u, &v);
             if (w->dentro) {
                 if (!w->dentro[fila + (size_t)dx]) continue;
                 u = bp_clampd(u, 0.0, 1.0);

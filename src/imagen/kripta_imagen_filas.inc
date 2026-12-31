@@ -25,7 +25,7 @@ static inline double bp_fija(double x) {
 
 /* bp_mat_apply de una matriz sin giro (b y c a cero), en un eje: escala * p + origen, con el único redondeo que le queda en
  * esos bucles, donde lo que no depende de la columna se calcula fuera. */
-static inline double bp_eje(double escala, double p, double origen) { return bp_fija(escala * p + origen); }
+static inline double bp_eje(double escala, double p, double origen) { return bp_fija(BP_WEB_MAS(escala, p, origen, escala * p + origen)); }
 
 /* Las muestras [xa, xb) de la fila iy de la imagen, con su máscara: bp_mask_muestra de cada una. */
 static void bp_fila_rgba(const bp_mask_worker_args *w, int64_t iy, int64_t xa, int64_t xb, float *restrict o) {
@@ -1280,7 +1280,7 @@ typedef struct bp_girada_tarea {
 static void bp_girada_esquinas(const bp_mask_worker_args *w, int x0, int x1, int y0, int y1, double p[4][2]) {
     for (int k = 0; k < 4; k++) { /* dando la vuelta */
         double *q = p[k];
-        bp_mat_apply(w->inv_ctm, (k == 1 || k == 2 ? x1 : x0) + w->info->en_x, (k & 2 ? y1 : y0) + w->info->en_y, &q[0], &q[1]);
+        bp_a_imagen(w->inv_ctm, (k == 1 || k == 2 ? x1 : x0) + w->info->en_x, (k & 2 ? y1 : y0) + w->info->en_y, &q[0], &q[1]);
         q[0] *= (double)w->native_w;
         q[1] = (1.0 - q[1]) * (double)w->native_h;
     }
@@ -1516,7 +1516,7 @@ static uint64_t bp_girada_ven(const bp_mask_worker_args *w, int dy0, int dy1) {
             for (int dx = w->dx0; dx < w->dx1; dx++) ven += dentro[dx] != 0;
             continue;
         }
-        const double py = (double)(dy + w->info->en_y) + 0.5, k[2] = {inv.a, inv.b}, c[2] = {inv.c * py + inv.e, inv.d * py + inv.f};
+        const double py = (double)(dy + w->info->en_y) + 0.5, k[2] = {inv.a, inv.b}, c[2] = {BP_WEB_MAS(inv.c, py, inv.e, inv.c * py + inv.e), BP_WEB_MAS(inv.d, py, inv.f, inv.d * py + inv.f)};
         double de = (double)(w->dx0 + w->info->en_x), a = (double)(w->dx1 + w->info->en_x);
         for (int e = 0; e < 2; e++) { /* 0 <= k x + c <= 1 */
             if (k[e] == 0.0) {
@@ -1601,7 +1601,7 @@ static void bp_lejos_filas(const bp_norm_worker_args *w, int dy, int64_t r[2]) {
     r[1] = 0;
     for (int i = 0; i < 2; i++) {
         double u, v;
-        bp_mat_apply(w->inv_ctm, (double)((i ? w->dx1 - 1 : w->dx0) + w->info->en_x) + 0.5, (double)(dy + w->info->en_y) + 0.5, &u, &v);
+        bp_a_imagen(w->inv_ctm, (double)((i ? w->dx1 - 1 : w->dx0) + w->info->en_x) + 0.5, (double)(dy + w->info->en_y) + 0.5, &u, &v);
         const bp_caja_muestras c = bp_caja_de(0.0, (1.0 - bp_clampd(v, 0.0, 1.0)) * (double)ih, w->step_x, w->step_y, iw, ih);
         const int64_t a = c.y0 - 1, b = c.y1 + c.paso_y + 1;
         if (a < r[0]) r[0] = a < 0 ? 0 : a;
