@@ -157,7 +157,7 @@ static inline void bp_soltar_proyeccion(const uint8_t *p, size_t n) {
 #define M_PI 3.14159265358979323846
 #endif
 
-/* ==================== Arena / Memory Helpers ==================== */
+/* Arena / Memory Helpers */
 
 #include "sistema/kripta_reserva.h" /* malloc, calloc y realloc que cuentan lo que falla */
 typedef struct bp_arena_block {
@@ -248,7 +248,7 @@ static inline void bp_arena_free(bp_arena *a) {
     a->total = 0;
 }
 
-/* ==================== Números ==================== */
+/* Números */
 
 /* Lee en p[0..end-p) un número `[+-]cifras[.cifras][e[+-]cifras]` y deja en *v el double más cercano: `12.34`, `+12.3400` y
  * `012.34` dan el mismo. Devuelve dónde acaba; *cifras (si no es NULL) dice si tenía alguna (sin ellas *v es 0). */
@@ -271,7 +271,7 @@ static inline int bp_con_punto(char *s, int w) {
     return k;
 }
 
-/* ==================== 2D Double-Precision Affine Matrix ==================== */
+/* 2D Double-Precision Affine Matrix */
 /* PDF matrix [a b c d e f]: x' = a*x + c*y + e, y' = b*x + d*y + f */
 typedef struct bp_mat {
     double a, b, c, d, e, f;
@@ -409,7 +409,7 @@ static inline double bp_aplanado(bp_mat m, double px) {
     return r < 1e-6 ? 1e-6 : (r > 100.0 ? 100.0 : r);
 }
 
-/* ==================== PDF Object Model ==================== */
+/* PDF Object Model */
 
 typedef enum bp_val_type {
     BP_VAL_NULL = 0,
@@ -969,7 +969,7 @@ static inline bool bp_mat_razonable(bp_mat m, double lim) {
     return true;
 }
 
-/* ==================== PDF Value Helpers ==================== */
+/* PDF Value Helpers */
 
 #define BP_DIC_CORTO 32 /* claves de un diccionario que se comparan una a una (kripta_dic_ancho.inc) */
 int bp_dict_juntar(bp_arena *arena, bp_dict_kv *kvs, int n, int **orden);
@@ -1072,7 +1072,7 @@ static inline int bp_get_num_threads(const bp_doc *doc, const bp_render_opts *op
     return 8;
 }
 
-/* ==================== Module Prototypes ==================== */
+/* Module Prototypes */
 
 /* bp_pdf.c */
 bp_val *bp_parse_obj_at(bp_doc *doc, bp_arena *arena, const uint8_t *buf, size_t len, size_t *pos);

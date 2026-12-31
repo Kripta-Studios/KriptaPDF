@@ -21,7 +21,7 @@
 #include <arm_neon.h>
 #endif
 
-/* ==================== Common Color Space & Function Helpers ==================== */
+/* Common Color Space & Function Helpers */
 
 typedef enum bp_cs_kind {
     BP_CS_GRAY = 0,
@@ -434,7 +434,7 @@ static bool bp_read_num_array(bp_doc *doc, bp_arena *arena, bp_val *arr,
     return true;
 }
 
-/* ==================== 1. Shading Type 2 (Axial) & Type 3 (Radial) ==================== */
+/* 1. Shading Type 2 (Axial) & Type 3 (Radial) */
 
 #define BP_SH23_LUT_N 1024
 
@@ -1057,7 +1057,7 @@ void bp_fijo_sh23_liberar(void *pv) {
 }
 #endif
 
-/* ==================== 2. Shading Type 5 (Lattice-Form Gouraud Mesh) ==================== */
+/* 2. Shading Type 5 (Lattice-Form Gouraud Mesh) */
 
 #ifdef KRIPTA_G2_FIJO
 typedef struct bp_mesh_vert {
@@ -3201,7 +3201,7 @@ int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh
     return bp_render_shading_type5_impl(doc, arena, sh_stm, ctm, NULL, 1.0f, BP_BM_NORMAL, &dummy, out_rgba8, num_threads);
 }
 
-/* ==================== 3. Tiling Pattern Renderer (DAG + Mean + 4x4 SS) ==================== */
+/* 3. Tiling Pattern Renderer (DAG + Mean + 4x4 SS) */
 
 typedef enum bp_pat_op_kind {
     BP_PAT_OP_RECT_FILL = 0,

@@ -29,7 +29,7 @@ bool bp_imagen_plan_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, 
     return si;
 }
 
-/* ---------------------------------------------------------------- 1. la cuenta */
+/* 1. la cuenta */
 
 static uint32_t semilla = 20261226u;
 static uint32_t azar(void) {
@@ -134,7 +134,7 @@ static void la_cuenta(void) {
            100.0 * (double)repetidos / (double)revisados, distintos[2], empates_sin);
 }
 
-/* ---------------------------------------------------------------- 2. páginas */
+/* 2. páginas */
 
 enum { GW = 97, GH = 61, CW = 53, CH = 47, EW = 100, EH = 100 };
 

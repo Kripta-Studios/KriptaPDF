@@ -112,7 +112,7 @@ static bool iguales(const uint8_t *src, size_t n, const modo *m, const char *que
     return bien;
 }
 
-/* ==================== Flujos ==================== */
+/* Flujos */
 
 enum { CLASES = 8 };
 static void datos(uint8_t *p, size_t n, int clase) {
@@ -290,7 +290,7 @@ static double vacios(uint8_t *c, bool propio) {
     return menor;
 }
 
-/* ==================== Casos ==================== */
+/* Casos */
 
 static const uint32_t tr_ent[] = {0, 1, 7, 100, 4096, 1u << 24}, tr_sal[] = {0, 1, 257, 300, 1000, 4096, 65536, 1u << 24};
 #define N_DE(t) (sizeof(t) / sizeof((t)[0]))

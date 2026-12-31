@@ -8,7 +8,7 @@
 #include <errno.h>
 #include <stdatomic.h>
 
-/* ------------------------------------------------------------------------------------------ topes */
+/* topes */
 #define KF_MAX_COLECCION ((size_t)256u << 20)   /* una del sistema, proyectada: las chinas de macOS pasan de 60 MB */
 #define KF_MAX_PROG_BYTES ((size_t)64u << 20)   /* un programa de fuente descomprimido */
 /* Lo descodificado (programas, CMap, CIDToGIDMap, aunque no sirvan) y las tablas de /W y CMap, por documento:
@@ -97,7 +97,7 @@ static _Atomic int kf_desde[KF_N_CARAS];
 #include "fuentes/kripta_fnt_reserva.inc"
 #include "fuentes/kripta_cmaps.inc" /* CMap predefinidos de Adobe */
 
-/* ----------------------------------------------------------------------------------- estructuras */
+/* estructuras */
 typedef struct kf_glifo {
     int n_ops, n_xy;
     float avance; /* unidades de glifo; < 0 si el programa no lo da */
@@ -312,7 +312,7 @@ struct bp_kf_cache {
 
 #include "fuentes/kripta_fuentes_adelantadas.inc"
 
-/* ------------------------------------------------------------------------------------- programas */
+/* programas */
 static void kf_soltar(const uint8_t *datos, size_t n, bool proyectado) {
     if (proyectado) bp_soltar_proyeccion(datos, n);
     else free((void *)datos);
@@ -774,7 +774,7 @@ static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
     return g;
 }
 
-/* ------------------------------------------------------------------------------------------ CMap */
+/* CMap */
 typedef struct kf_lex {
     const uint8_t *p, *e;
     int tipo; /* 0 fin, 1 hex, 2 entero, 3 nombre, 4 palabra, 5 otro */
@@ -1291,7 +1291,7 @@ static int kf_sig_cid(const bp_kf_fuente *f, const uint8_t *b, size_t len, size_
     return n;
 }
 
-/* ------------------------------------------------------------------------------- carga de fuente */
+/* carga de fuente */
 static int kf_cmp_vert(const void *a, const void *b) {
     const kf_vert *x = (const kf_vert *)a, *y = (const kf_vert *)b;
     return x->c0 < y->c0 ? -1 : (x->c0 > y->c0 ? 1 : 0);
@@ -1740,7 +1740,7 @@ static void kf_cargar_compuesta(struct bp_kf_cache *c, bp_doc *doc, bp_arena *ar
     }
 }
 
-/* ------------------------------------------------------------------------- fuentes del sistema */
+/* fuentes del sistema */
 /* Abre en el hueco p una copia de una cara de la reserva (son unos 50 KB): se suelta como las demás. */
 static kf_prog *kf_prog_reserva(struct bp_kf_cache *c, kf_prog *p, const uint8_t *cara, size_t n) {
     uint8_t *datos = (uint8_t *)malloc(n);
@@ -2681,7 +2681,7 @@ void bp_kf_cache_liberar(struct bp_kf_cache *c) {
     free(c);
 }
 
-/* ---------------------------------------------------------------------------------------- trazado */
+/* trazado */
 /* Reparte entre los vértices de los subtrayectos de r desde el punto `desde` el área que les falta (def, por punto
  * desde `desde`, la de las curvas de un tramo): cada vértice se mueve por la normal de la recta entre sus vecinos lo
  * que da al polígono esa área, 2 · def / |siguiente − anterior|, si no pasa de dos tolerancias. El contorno se toma

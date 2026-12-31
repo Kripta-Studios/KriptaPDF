@@ -218,7 +218,7 @@ struct bp_c1_lote {
 
 typedef struct { bp_c1_lote *l; int part; } c1_arg;
 
-/* ---------------------------------------------------------------- memoria */
+/* memoria */
 
 /* Aristas de una operación de C1 (las de su banda son a lo sumo puntos + subtrayectos de la ruta). Con más, la
  * operación va por K0: el trabajo por fila (8 entradas por arista y el doble en intervalos) desbordaría int. */
@@ -319,7 +319,7 @@ static bool c1_copiar_ruta(bp_c1_lote *l, c1_op *o, const bp_path *path) {
     return true;
 }
 
-/* ---------------------------------------------------------------- grupo de hilos */
+/* grupo de hilos */
 
 static void c1_aristas(bp_c1_lote *l, int part, int k);
 
@@ -452,7 +452,7 @@ static void c1_correr(bp_c1_lote *l, void (*fn)(bp_c1_lote *, int, int), int n, 
     pthread_mutex_unlock(&l->mu);
 }
 
-/* ---------------------------------------------------------------- fila: barrido de K0 */
+/* fila: barrido de K0 */
 
 /* Cortes de las aristas activas con la subfila ys, como en scanline_fill_worker: los de x en (0, w) quedan en xs,
  * ordenados (devuelve cuántos), y los de x <= 0 se suman a *winding. xs: sitio para 2 act_len cortes; cub: para act_len + 1 enteros. */
@@ -725,7 +725,7 @@ static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const
     }
 }
 
-/* ---------------------------------------------------------------- fila: efectos */
+/* fila: efectos */
 
 /* Los píxeles [a, b) de la fila d pasan a ser opacos de color rgb. Va por memcmp y memcpy de tramos enteros:
  * si ya lo son (repintar del mismo color) solo se leen, y si no, el primero se copia doblando. */
@@ -1581,7 +1581,7 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const
     if (toca) c1_desunificar(l, y);
 }
 
-/* ---------------------------------------------------------------- franja */
+/* franja */
 
 static void c1_vivas(const bp_c1_lote *l, int b0, int b1, int *lo, int *hi) {
     int a = b0, z = b1;
@@ -2570,7 +2570,7 @@ static double c1_por_cerrar(const bp_c1_lote *l) {
     return px;
 }
 
-/* ---------------------------------------------------------------- API */
+/* API */
 
 bp_c1_lote *bp_c1_lote_crear(void) {
     bp_c1_lote *l = (bp_c1_lote *)calloc(1, sizeof(bp_c1_lote));

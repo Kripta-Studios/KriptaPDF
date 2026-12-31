@@ -80,7 +80,7 @@
 #define PF_INLINE      static inline
 #endif
 
-/* ==================== RFC 1951 Tables ==================== */
+/* RFC 1951 Tables */
 
 static const uint8_t pf_cl_order[19] = {
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
@@ -106,7 +106,7 @@ static const uint8_t pf_dist_extra[30] = {
     7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
 };
 
-/* ==================== Low-Level Bitstream Helpers ==================== */
+/* Low-Level Bitstream Helpers */
 
 static ssize_t pf_pread_exact(int fd, uint8_t *dst, size_t want, size_t off) {
 #ifdef _WIN32
@@ -181,7 +181,7 @@ static inline uint32_t pf_read_bits(const uint8_t *buf, size_t buf_len,
     return (uint32_t)(w & ((1ULL << n) - 1ULL));
 }
 
-/* ==================== Packed 2-Level Huffman Tables ==================== */
+/* Packed 2-Level Huffman Tables */
 
 static inline uint32_t pf_bitrev(uint32_t c, int len) {
     uint32_t rev = 0;
@@ -461,7 +461,7 @@ static int pf_parse_dynamic_trees(const uint8_t *buf, size_t buf_len,
     return 0;
 }
 
-/* ==================== RFC 1951 Block Finder ==================== */
+/* RFC 1951 Block Finder */
 
 static inline uint32_t pf_lookup_lit(const uint32_t *tab, uint64_t bb) {
     uint32_t e = tab[bb & PF_LIT_MASK];
@@ -915,7 +915,7 @@ next_bit_fast: ;
     return false;
 }
 
-/* ==================== Chunk Buffers & Worker State ==================== */
+/* Chunk Buffers & Worker State */
 
 typedef struct pf_chunk_state {
     int      thread_idx;
@@ -978,7 +978,7 @@ static int pf_ensure_out_cap(pf_chunk_state *c, size_t need) {
     return 0;
 }
 
-/* ==================== Zlib-NG / Zlib Block-Mode Decoder ==================== */
+/* Zlib-NG / Zlib Block-Mode Decoder */
 
 typedef void (*pf_wait_stops_fn)(void *ctx, size_t *stops_out, int *stop_idx_out, bool *is_last_out);
 
@@ -1208,7 +1208,7 @@ static int pf_zng_decode_from(pf_chunk_state *c,
         }                                                                         \
     } while (0)
 
-/* ==================== Blazing-Fast Speculative Inflate ==================== */
+/* Blazing-Fast Speculative Inflate */
 
 /* El tramo acaba en pos sin haber pasado a zlib: todo lo escrito sigue en spec_buf. */
 PF_INLINE void pf_fin_especulativo(pf_chunk_state *c, size_t pos, size_t out_pos) {
@@ -1564,7 +1564,7 @@ block_done:
     }
 }
 
-/* ==================== Async Double-Buffered Pread Reader ==================== */
+/* Async Double-Buffered Pread Reader */
 
 typedef struct pf_async_reader {
     int             fd;
@@ -1657,7 +1657,7 @@ PF_INLINE void pf_reader_cerrar(pf_async_reader *r) {
     pthread_cond_destroy(&r->cond_done);
 }
 
-/* ==================== Thread Pool & Wave Coordinator ==================== */
+/* Thread Pool & Wave Coordinator */
 
 typedef enum pf_phase {
     PF_PHASE_IDLE = 0,
@@ -2259,7 +2259,7 @@ static void pf_dispatch_phase(pf_pool *pool, pf_phase ph) {
     pthread_mutex_unlock(&pool->mu);
 }
 
-/* ==================== Public Entry Point ==================== */
+/* Public Entry Point */
 
 int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     if (total_out_bytes) *total_out_bytes = 0;

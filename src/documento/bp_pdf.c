@@ -192,7 +192,7 @@ static bool pread_all(int fd, uint8_t *dst, size_t n, size_t off) {
     return r >= 0 && (size_t)r == n;
 }
 
-/* ==================== Character Classification & Helpers ==================== */
+/* Character Classification & Helpers */
 
 #define BP_CC_WS     1u
 #define BP_CC_DEL    2u
@@ -345,7 +345,7 @@ static double safe_parse_double(const uint8_t *buf, size_t len, size_t *pos) {
     return v;
 }
 
-/* ==================== PDF Value Allocation & Parsing ==================== */
+/* PDF Value Allocation & Parsing */
 
 _Thread_local unsigned bp_faltas;
 
@@ -952,7 +952,7 @@ bp_val *bp_parse_obj_at(bp_doc *doc, bp_arena *arena, const uint8_t *buf, size_t
     return parse_obj_depth(doc, arena, buf, len, pos, 0, -1);
 }
 
-/* ==================== ObjStm LRU Cache & Object Loading ==================== */
+/* ObjStm LRU Cache & Object Loading */
 
 static void free_objstm_slot(bp_objstm_slot *s) {
     free(s->buf);
@@ -1531,7 +1531,7 @@ bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out) {
     return true;
 }
 
-/* ==================== XRef Loader (4-Byte Compact + 8-Byte Full) ==================== */
+/* XRef Loader (4-Byte Compact + 8-Byte Full) */
 
 typedef struct xref_state {
     uint8_t *seen;
@@ -2915,7 +2915,7 @@ static void bp_monton_devolver(void) {}
 #include "documento/kripta_objstm_adelantado.inc"
 #endif
 
-/* ==================== Cgroup & Affinity Hardware Detection ==================== */
+/* Cgroup & Affinity Hardware Detection */
 
 /* v en un size_t: en 32 bits, como mucho lo que cabe */
 #define BP_EN_SIZE(v) ((size_t)(sizeof(size_t) > 4u || (v) < SIZE_MAX ? (v) : SIZE_MAX))
@@ -3072,7 +3072,7 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
     *mem_budget_out = mem_limit;
 }
 
-/* ==================== Document Lifecycle ==================== */
+/* Document Lifecycle */
 
 #if defined(KRIPTA_H1_IDX)
 static bool bp_build_page_tree_index(bp_doc *doc);
@@ -3518,7 +3518,7 @@ int bp_page_count(const bp_doc *doc) {
     return doc ? doc->page_count : 0;
 }
 
-/* ==================== Lightweight Parallel Page-Tree Scanner ==================== */
+/* Lightweight Parallel Page-Tree Scanner */
 
 typedef struct mb_rec {
     int32_t obj_num;
@@ -5712,7 +5712,7 @@ k3_complete:
     return hecho;
 }
 
-/* ==================== Page Resolution ==================== */
+/* Page Resolution */
 
 static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     if (page_idx < 0 || page_idx >= doc->tree_idx.count) return -1;
@@ -5952,7 +5952,7 @@ static int bp_pagina_caja(bp_doc *doc, int page_idx, bp_page_box *out) {
     return rc;
 }
 
-/* ==================== PDF String -> UTF-8 Helper ==================== */
+/* PDF String -> UTF-8 Helper */
 
 static void append_utf8(char **buf, size_t *len, size_t *cap, uint32_t cp) {
     if (*len + 5 > *cap) {
@@ -6026,7 +6026,7 @@ static char *pdf_string_to_utf8(const bp_val *v) {
     return out;
 }
 
-/* ==================== Outlines & Annotations ==================== */
+/* Outlines & Annotations */
 
 typedef struct outline_stack_item {
     int obj_num;
@@ -6317,7 +6317,7 @@ void bp_free_annotations(bp_annot *annots, int count) {
     free(annots);
 }
 
-/* ==================== Lo que se pregunta de un documento ==================== */
+/* Lo que se pregunta de un documento */
 
 /* Cada llamada lleva su cuenta, como cada página: con la del documento, que nadie repone, dejarían de contestar. */
 typedef struct { enum { BP_CAJA, BP_MARCADORES, BP_ANOTACIONES } que; bp_doc *doc; int num; void *salida; int *n, r; } bp_consulta;

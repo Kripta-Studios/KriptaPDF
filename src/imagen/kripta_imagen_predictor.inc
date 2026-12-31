@@ -59,7 +59,7 @@ typedef struct bp_pred_vista {
     uint8_t *trozo, *lado;
 } bp_pred_vista;
 
-/* ---------------------------------------------------------------- costuras (con el cerrojo) */
+/* costuras (con el cerrojo) */
 
 static uint8_t *bp_pred_pedir(bp_pred *p) {
     return p->nlibres ? p->libres[--p->nlibres] : (uint8_t *)malloc(p->paso);
@@ -145,7 +145,7 @@ static void bp_pred_leida(bp_pred *p, bp_pred_costura *c) {
     pthread_mutex_unlock(&p->m);
 }
 
-/* ---------------------------------------------------------------- filas */
+/* filas */
 
 /* Copia n bytes de la parte desde el byte `desde`. */
 static void bp_pred_copiar(const bp_pred_vista *v, uint8_t *d, size_t desde, size_t n) {
@@ -296,7 +296,7 @@ static void bp_pred_fin_parte(void *vc, int hilo) {
     if (p->caja) g60_caja_fin_parte(p->caja, hilo);
 }
 
-/* ---------------------------------------------------------------- superficie */
+/* superficie */
 
 static uint8_t *bp_pred_salida(const bp_par_render_ctx *c, int dy, size_t *n) {
     const size_t i = (size_t)(c->dy0 + dy) * (size_t)c->surf->w + (size_t)c->dx0;
@@ -324,7 +324,7 @@ static void bp_pred_restaurar(bp_pred *p) {
     }
 }
 
-/* ---------------------------------------------------------------- entrada */
+/* entrada */
 
 /* La tubería solo sabe empezar por el medio en bloques dinámicos. Un flujo que no abre con uno suele ser todo de bloques
  * sin comprimir o de códigos fijos: en serie cuesta menos. */

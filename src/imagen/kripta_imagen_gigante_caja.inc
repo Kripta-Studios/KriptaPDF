@@ -64,7 +64,7 @@ typedef struct g60_caja {
     _Atomic int error;
 } g60_caja;
 
-/* ---------------------------------------------------------------- núcleos de suma */
+/* núcleos de suma */
 
 /* Suma n píxeles RGB de 8 bits (n >= 0). */
 static inline void g60_sumar_rgb8(const uint8_t *p, size_t n, uint64_t *s) {
@@ -116,7 +116,7 @@ static inline void g60_sumar_gris8(const uint8_t *p, size_t n, uint64_t *s) {
     s[0] += r;
 }
 
-/* ---------------------------------------------------------------- filas de salida */
+/* filas de salida */
 
 static void g60_caja_cerrar(g60_caja *c, int dy, uint64_t *celdas) {
     const int w = c->dst_w;

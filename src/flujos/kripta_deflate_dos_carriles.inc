@@ -23,7 +23,7 @@
 #define PF_K4_NOINLINE
 #endif
 
-/* ============================ estado de carril ============================ */
+/* estado de carril */
 
 typedef struct pf_k4_lane {
     const uint8_t      *in_p;
@@ -46,7 +46,7 @@ typedef struct pf_k4_lane {
 #define PF_K4_CAP    4     /* out_p >= out_safe_end: hay que agrandar spec_buf */
 #define PF_K4_LANE_B 0x100
 
-/* ============================ kernel de dos carriles ============================ */
+/* kernel de dos carriles */
 
 /* Recarga sin rama. Equivale a la condicional: con cnt >= 56 no cambia
  * (in, cnt) y solo anade a bb bits verdaderos del flujo por encima de cnt. */
@@ -181,7 +181,7 @@ save:
     return rc;
 }
 
-/* ============================ K35: carril con seguimiento de marcadores ============================ */
+/* K35: carril con seguimiento de marcadores */
 
 /* Un simbolo del carril P, como PF_K4_STEP, mas la semantica del bucle
  * generico cuando P##trk != 0 (track_markers == true):
@@ -309,7 +309,7 @@ save:
     return rc;
 }
 
-/* ============================ decodificador reanudable ============================ */
+/* decodificador reanudable */
 
 enum {
     PF_K4_ST_HDR = 0,   /* leer cabecera del siguiente bloque en pos */
@@ -948,7 +948,7 @@ static void pf_k35_decode_single(pf_pool *pool, int k, const size_t *local_stops
     c->err = D.rc;
 }
 
-/* ============================ plan y reparto ============================ */
+/* plan y reparto */
 
 /* Plan por ola (hilo coordinador, antes de pf_dispatch_phase; inmutable
  * durante DECODE). R tramos especulativos (1..k_act-1), W = t_act-1

@@ -582,7 +582,7 @@ static inline uint64_t g60_posicion(const g60_inf *z) {
     return (uint64_t)(z->pos0 + (int64_t)(z->in - z->buf)) * 8u - (uint64_t)z->bc;
 }
 
-/* ------------------------------------------------------------------ buscador de bloques */
+/* buscador de bloques */
 
 /* Peso de Kraft (1/128) de cuatro longitudes de precódigo de 3 bits en 12 bits. */
 static uint16_t g60_kraft4[4096];
@@ -707,7 +707,7 @@ static int64_t g60_buscar(const uint8_t *buf, int64_t pos0, int64_t desde, int64
     return -1;
 }
 
-/* ------------------------------------------------------------------ resolución */
+/* resolución */
 
 static int g60_sin_marcas(const uint16_t *p, size_t n) {
     uint16_t o = 0;
@@ -778,7 +778,7 @@ static void g63_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, si
     for (; k < n; k++) d[k] = tabla[s[k]];
 }
 
-/* ------------------------------------------------------------------ tubería */
+/* tubería */
 
 typedef struct g60_cfg {
     int fd;                /* >= 0: pread; si no, src */

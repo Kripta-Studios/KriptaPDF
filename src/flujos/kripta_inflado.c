@@ -70,7 +70,7 @@ typedef struct inf_estado {
     uint8_t vent[INF_VENT];
 } inf_estado;
 
-/* ==================== Tablas ==================== */
+/* Tablas */
 
 #define L_(base, mas) ((uint32_t)(base) << 16 | (mas))
 static const uint32_t inf_long[31] = {
@@ -233,7 +233,7 @@ static void inf_pares(uint64_t *t, const uint32_t *tl, const uint32_t *td, const
     }
 }
 
-/* ==================== Bucle rápido ==================== */
+/* Bucle rápido */
 
 #define INF_ENTRA 23  /* hasta tres rellenos en una vuelta */
 #define INF_SALE 300  /* tres literales, 258 bytes y los que se escriben de más */
@@ -418,7 +418,7 @@ static void inf_rapido(inf_estado *e, z_stream *s, const uint8_t *out_ini) {
 BP_X86_VERSION(void, inf_rapido, (inf_estado *e, z_stream *s, const uint8_t *out_ini), (e, s, out_ini))
 #define INF_RAPIDO(e, s, o) BP_X86_FN(inf_rapido)((e), (s), (o))
 
-/* ==================== Contrato de zlib ==================== */
+/* Contrato de zlib */
 
 static void inf_a_cero(inf_estado *e) {
     e->modo = e->envuelto ? CABECERA : TIPO0;

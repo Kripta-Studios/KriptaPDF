@@ -197,7 +197,7 @@ static void bp_bits_giradas(const bp_norm_worker_args *w) {
     bp_pincel_vaciar(&pincel);
 }
 
-/* ==================== Las cajas de una máscara (bp_mask_fina) ==================== */
+/* Las cajas de una máscara (bp_mask_fina) */
 
 /* Cuántas muestras tiene la caja c, sin saltos, y cuántas son unos. */
 static int bp_bits_unos(const uint8_t *raw, size_t row_bytes, const bp_caja_muestras *c, int *unos) {
@@ -219,7 +219,7 @@ static int bp_bits_unos(const uint8_t *raw, size_t row_bytes, const bp_caja_mues
     return n * filas;
 }
 
-/* ==================== Sin giro ==================== */
+/* Sin giro */
 
 /* Los ocho bits de b, del más alto al más bajo, uno por byte en el orden de la memoria. */
 static inline uint64_t bp_bits_abrir(uint8_t b) {

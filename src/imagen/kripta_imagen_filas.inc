@@ -53,7 +53,7 @@ static void bp_fila_rgba(const bp_mask_worker_args *w, int64_t iy, int64_t xa, i
     }
 }
 
-/* ==================== Reducidas y giradas ==================== */
+/* Reducidas y giradas */
 
 /* ¿Salen todas las muestras de la tabla de info (bp_lut_muestras), opacas? Las de CMYK no se cuentan: el compilador junta la cuenta
  * de su color con la suma de la caja, y de otra forma no saldría lo mismo. */
@@ -221,7 +221,7 @@ static int bp_caja_perfil(const uint8_t *raw, size_t row_bytes, const bp_image_i
     return cnt;
 }
 
-/* ==================== Reducidas, de una componente ==================== */
+/* Reducidas, de una componente */
 
 typedef struct bp_paleta_col {
     int64_t x0, x1, paso;
@@ -402,7 +402,7 @@ static bool bp_paleta_reducida(const bp_mask_worker_args *comun, bp_bucle bucle,
     return true;
 }
 
-/* ==================== Ampliadas, o casi a su tamaño ==================== */
+/* Ampliadas, o casi a su tamaño */
 
 
 /* s + p * w, ya redondeado: en un paso si la CPU los funde y en dos si no, como el resto de la biblioteca. Se pide a las
@@ -928,7 +928,7 @@ typedef struct bp_imagen_captura {
 } bp_imagen_captura;
 static _Thread_local bp_imagen_captura *bp_img_captura;
 
-/* ==================== La imagen opaca, directa a los bytes ==================== */
+/* La imagen opaca, directa a los bytes */
 
 /* Una imagen ampliada que tapa con alfa 1 todo lo que pinta deja en la superficie, en modo Normal y con opacidad 1, su color tal cual y alfa
  * 1 (composite_recto_px y componer_fila4, desde 0,9999). Si además es lo último que toca una franja del lienzo, esos float solo los lee la
@@ -1260,7 +1260,7 @@ static bool bp_imagen_filas(const bp_mask_worker_args *comun, bp_bucle bucle, in
     return true;
 }
 
-/* ==================== Giradas o inclinadas, sin reducir ==================== */
+/* Giradas o inclinadas, sin reducir */
 
 typedef struct bp_girada_tarea {
     bp_mask_worker_args w;
@@ -1448,7 +1448,7 @@ static void *bp_girada_obrero(void *arg) {
     return NULL;
 }
 
-/* ==================== Giradas un cuarto de vuelta y reducidas ==================== */
+/* Giradas un cuarto de vuelta y reducidas */
 
 /* Lo que bp_render_normal_worker pinta de una imagen girada un cuarto de vuelta justo, con las mismas sumas. Las columnas de cada caja
  * dependen solo de la fila de la hoja, y sus filas, solo de la columna: se calculan una vez. Y como una fila de la hoja baja por una
@@ -1581,7 +1581,7 @@ static bool bp_imagen_girada(const bp_mask_worker_args *comun, bp_bucle bucle, i
     return true;
 }
 
-/* ==================== Un JPEG muy reducido o con perfil, por filas ==================== */
+/* Un JPEG muy reducido o con perfil, por filas */
 
 /* Con más muestras por píxel que BP_CAJA_MAX_PASO, o con el color de un perfil o Cal, la imagen es de bp_render_normal_worker. Las de una
  * fila de la página están en unas filas seguidas de la imagen: se convierten esas de los planos, se pinta la fila, y a la siguiente. */

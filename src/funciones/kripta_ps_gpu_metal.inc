@@ -135,7 +135,7 @@ static const char KP_GPU_MSL[] =
 
 typedef struct kp_gpu_par { uint32_t n, np, D, m; float Df, iD; } kp_gpu_par;   /* kp_par del núcleo */
 
-/* ---------------------------------------------------------------- Metal sin Objective-C */
+/* Metal sin Objective-C */
 
 typedef void *kp_id;
 typedef struct kp_mtl_tam { unsigned long w, h, d; } kp_mtl_tam;     /* MTLSize */
@@ -246,7 +246,7 @@ static void *kp_gpu_arranca(void *arg) {
     return NULL;
 }
 
-/* ---------------------------------------------------------------- reparto */
+/* reparto */
 
 typedef struct kp_gpu_trabajo {
     kp_sh1_job *J;              /* el reparto de la CPU */

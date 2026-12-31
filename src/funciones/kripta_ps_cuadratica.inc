@@ -52,7 +52,7 @@ typedef struct kp2_mesa {
 
 static inline uint64_t kp2_bits(double v) { uint64_t u; memcpy(&u, &v, 8); return u; }
 
-/* ---------------------------------------------------------------- plan */
+/* plan */
 
 typedef struct kp2_plan {
     int trap;              /* P == 2: unidad 0 trampa, unidad 1 paso */
@@ -344,7 +344,7 @@ static bool kp2_mismo_paso(const kp2_plan *p, const kp2_plan *q) {
            p->dn == q->dn && p->orden == q->orden && p->su == q->su && p->sv == q->sv;
 }
 
-/* ---------------------------------------------------------------- núcleo */
+/* núcleo */
 
 typedef struct kp2_ctx {
     const f1_seq *s;
@@ -582,7 +582,7 @@ static void kp2_correr(const kp2_ctx *c, kp2_io *io) {
 }
 #endif
 
-/* ---------------------------------------------------------------- autoprueba y enganche */
+/* autoprueba y enganche */
 
 /* Referencia: vueltas una a una con el intérprete de F1 (f1_ir_list) en los carriles 0..n-1, como F1 sin Brent. */
 static void kp2_ref(const f1_seq *s, double *reg, int n, uint64_t reps) {

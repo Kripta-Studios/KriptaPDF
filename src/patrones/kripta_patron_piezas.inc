@@ -95,7 +95,7 @@ static inline int bp_pz_peso(const bp_pz_mixta *m) {
     return m->n / 8;
 }
 
-/* ==================== Preparación ==================== */
+/* Preparación */
 
 static bool bp_pz_recto(const bp_pt *v, int n, double fino);
 
@@ -832,7 +832,7 @@ static struct bp_pz_celda *bp_pz_celda_hacer(const bp_pz_lista *L, bp_arena *are
 
 #include "patrones/kripta_patron_moldes.inc"
 
-/* ==================== Lo común a un polígono y una pieza ==================== */
+/* Lo común a un polígono y una pieza */
 
 /* Un polígono convexo por sus lados: dentro es nx x + ny y >= c en todos. El lado va, en sentido positivo, de u0 a u1 de
  * ny x - nx y. */

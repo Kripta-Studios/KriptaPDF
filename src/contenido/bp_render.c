@@ -31,7 +31,7 @@ static void bp_caja_poner(float *rgba, size_t n, int w, const int caja[4], const
 }
 #endif
 
-/* ==================== Color Space Helpers ==================== */
+/* Color Space Helpers */
 
 typedef enum bp_cs_kind {
     BP_CS_GRAY = 0,
@@ -70,7 +70,7 @@ static inline void bp_lab_to_rgb(float L, float a, float b, float rgb[3]) {
     rgb[2] = bp_clampf((float)(bl > 0.0031308 ? 1.055 * pow(bl > 0 ? bl : 0, 1.0 / 2.4) - 0.055 : 12.92 * bl), 0.0f, 1.0f);
 }
 
-/* ==================== Function Cache for PS / Separation ==================== */
+/* Function Cache for PS / Separation */
 
 #define BP_FUNC_CACHE_SLOTS 32
 
@@ -135,7 +135,7 @@ static void bp_func_cache_destroy(bp_func_cache *fc) {
     memset(fc->mascaras, 0, sizeof(fc->mascaras));
 }
 
-/* ==================== Resource Lookup Cache ==================== */
+/* Resource Lookup Cache */
 
 #define BP_RES_CACHE_SLOTS 64
 
@@ -198,7 +198,7 @@ static bp_val *bp_res_lookup(bp_res_cache *rc, bp_doc *doc, bp_arena *arena,
     return res;
 }
 
-/* ==================== Color Space Resolution ==================== */
+/* Color Space Resolution */
 
 enum { BP_CS_TINTAS = BP_CS_ESPECIAL_MAX }; /* las que lee scn: las que admite un DeviceN */
 
@@ -400,7 +400,7 @@ static void bp_eval_color_incoloro(bp_doc *doc, bp_arena *arena, bp_func_cache *
 
 #include "color/kripta_cs_defecto.inc" /* DefaultGray, DefaultRGB y DefaultCMYK */
 
-/* ==================== Graphics State ==================== */
+/* Graphics State */
 
 #define BP_MAX_GSTATE 64
 /* Los de lo que pinta en la página, que aplaza trabajo apuntando a su nivel: así un q de más no lo corta. */
@@ -595,7 +595,7 @@ static void bp_gstate_clip_soltar(bp_gstate *gs) {
     else free(gs->clip_mask);
 }
 
-/* ==================== Form & Shading Helpers ==================== */
+/* Form & Shading Helpers */
 
 /* Lado de la textura de un formulario: el primero de 64 · 2^(k/4) que llega a dim, sin pasar de tope (por encima
  * de 1024, el de dim). Entre dos lados seguidos hay menos de 1,21 de diferencia, así que la textura llega a su sitio
@@ -3681,7 +3681,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     free(dentro);
 }
 
-/* ==================== Streaming Content Stream Tokenizer ==================== */
+/* Streaming Content Stream Tokenizer */
 
 enum {
     BP_CC_NORMAL = 0x00u,
@@ -3812,7 +3812,7 @@ static inline int bp_hex_val(uint8_t c) {
 
 #include "contenido/kripta_lectura_adelantada.inc"
 
-/* ==================== Streaming Content Reader (Zero-Copy Double-Buffer) ==================== */
+/* Streaming Content Reader (Zero-Copy Double-Buffer) */
 
 #define BP_CR_PROD_SIZE     (1024u * 1024u)
 #define BP_CR_REFILL_THRESH (65536u)
@@ -4622,7 +4622,7 @@ static inline void bp_bandas_volver(void *r) { (void)r; }
 static inline bool bp_bandas_hay(void) { return false; }
 static inline void a70_recorte_aparte(bp_gstate *gs, int w, int h) { (void)gs, (void)w, (void)h; }
 #endif /* A70 */
-/* ==================== Path & Paint Helpers ==================== */
+/* Path & Paint Helpers */
 
 static void bp_path_bbox_dev(const bp_path *p, bp_mat ctm, double *ox0, double *oy0, double *ox1, double *oy1) {
     double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
@@ -7071,7 +7071,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
 #include "contenido/kripta_formulario_franjas.inc"
 #endif
 
-/* ==================== Compact Axis-Aligned Rectangle Batch ==================== */
+/* Compact Axis-Aligned Rectangle Batch */
 
 typedef struct bp_dev_rect {
     float x0, y0, x1, y1;
@@ -8055,7 +8055,7 @@ static inline bool bp_pieza_al_pintar(bp_puntos_lote *l, const bp_gstate *gs, bo
            bp_pieza_mirar(l, gs, trazo, donde, stag_n, stag_x, stag_y, rb, path, surf, pz);
 }
 
-/* ==================== Content Stream Interpreter ==================== */
+/* Content Stream Interpreter */
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 static inline bool bp_swar_is_4_digits(const uint8_t *q, uint32_t *sub_out) {
@@ -9267,7 +9267,7 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                                        resources, base_ctm, surf, num_threads, depth);
 }
 
-/* ==================== Page Geometry & Contents Loader ==================== */
+/* Page Geometry & Contents Loader */
 
 /* La caja visible de la página, en puntos y sin girar. */
 static void bp_caja_visible(const bp_page_resolved *page, double *x0, double *y0, double *x1, double *y1) {
@@ -9565,7 +9565,7 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
 
 #include "patrones/kripta_patron_usos.inc"
 
-/* ==================== Float -> RGBA8888 Conversion ==================== */
+/* Float -> RGBA8888 Conversion */
 
 typedef struct bp_conv_job {
     const float *src;
@@ -9651,7 +9651,7 @@ static void bp_poner_papel(const bp_surface *surf, const float papel[4], uint8_t
 }
 #endif
 
-/* ==================== Parallel Content Stream Engine (Large FlateDecode) ==================== */
+/* Parallel Content Stream Engine (Large FlateDecode) */
 
 #if defined(KRIPTA_BAO_SLOTS)
 /* las que pide la ventana de AO_TUB (KRIPTA_AO_VENT) */
@@ -12011,7 +12011,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     return rc;
 }
 #else /* KRIPTA_K5 */
-/* ==================== K5: large /Contents (one or more streams) through pbin ====================
+/* K5: large /Contents (one or more streams) through pbin
  * Kripta Studios optimisation contribution, 2026-12-18.
  *
  * Reference semantics (bp_content_reader): the page content is the concatenation, in
@@ -12454,7 +12454,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
 
 #include "contenido/kripta_en_sitio_do.inc"
 
-/* ==================== Public Render API ==================== */
+/* Public Render API */
 
 /* Carpeta de fuentes del sistema pedida por quien llama; vale la primera que se pida. */
 static void bp_pedir_font_dir(bp_doc *doc, const bp_render_opts *opts) {
@@ -12862,7 +12862,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     return 0;
 }
 
-/* ==================== Text Extraction & Search ==================== */
+/* Text Extraction & Search */
 
 typedef struct bp_span_vec {
     bp_text_span *items;

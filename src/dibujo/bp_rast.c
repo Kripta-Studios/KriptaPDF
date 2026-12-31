@@ -23,9 +23,7 @@
 #include "sistema/kripta_hilos_trozos.inc"
 #endif
 
-/* ============================================================================
- * 1. Path Builder
- * ============================================================================ */
+/* 1. Path Builder */
 
 /* Capacidad para extra puntos más; false si no hay memoria o la ruta pasaría de BP_RUTA_MAX_PUNTOS. Las cuentas van
  * en 64 bits: con int, la capacidad siguiente de una ruta de más de ~1 700 M de puntos se desborda. */
@@ -741,9 +739,7 @@ double bp_path_cubic_area(bp_path *p, double x1, double y1, double x2, double y2
     return path_cubica(p, x1, y1, x2, y2, x3, y3, flatness, true, NULL);
 }
 
-/* ============================================================================
- * 2. ISO 32000-2 Blend Modes & Compositing
- * ============================================================================ */
+/* 2. ISO 32000-2 Blend Modes & Compositing */
 
 static bp_blend_mode parse_single_blend_name(const char *s) {
     if (!s) return BP_BM_NORMAL;
@@ -2281,9 +2277,7 @@ void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float
 }
 #endif
 
-/* ============================================================================
- * 3. Analytical AA Fill Rasterizer & Clip
- * ============================================================================ */
+/* 3. Analytical AA Fill Rasterizer & Clip */
 
 /* Standard Scanline Edge Structure (compact 16B pixel-space float; dir packed in sign of ymax_s) */
 typedef struct bp_edge {
@@ -3931,9 +3925,7 @@ void bp_rast_clip_queda(const bp_path *path, bp_mat ctm, bool even_odd, int w, i
     (void)clip_caja(path, ctm, even_odd, NULL, w, h, caja, true);
 }
 
-/* ============================================================================
- * 4. Analytical AA Stroke Rasterizer
- * ============================================================================ */
+/* 4. Analytical AA Stroke Rasterizer */
 
 typedef struct bp_seg {
     bp_pt p0, p1;

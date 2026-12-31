@@ -34,7 +34,7 @@ static void kj_a_la_vez(void (*fn)(void *, int), void *ctx, int m) {
     else if (m == 1) fn(ctx, 0);
 }
 
-/* ==================== Memoria ==================== */
+/* Memoria */
 
 typedef struct kj_trozo_mem {
     struct kj_trozo_mem *sig;
@@ -79,7 +79,7 @@ static void kj_soltar(kj_mem *m) {
     }
 }
 
-/* ==================== Parámetros del codestream (anexo A) ==================== */
+/* Parámetros del codestream (anexo A) */
 
 typedef struct kj_cod { /* COD/COC de una componente */
     uint8_t niveles, xcb, ycb, estilo;
@@ -352,7 +352,7 @@ static bool kj_leer_principal(kj_dec *d, const uint8_t *p, size_t n) {
     return d->n_parte > 0;
 }
 
-/* ==================== Una tesela: su estructura (anexo B) ==================== */
+/* Una tesela: su estructura (anexo B) */
 
 typedef struct kj_dato { /* lo que un paquete trae para un bloque, de un solo segmento de código */
     struct kj_dato *sig;
@@ -641,7 +641,7 @@ static bool kj_componente(kj_tesela *t, int c, uint32_t x0, uint32_t y0, uint32_
     return true;
 }
 
-/* ==================== Paquetes (B.9 y B.10) ==================== */
+/* Paquetes (B.9 y B.10) */
 
 static uint32_t kj_bit(kj_tesela *t) {
     if (t->bn == 0) {
@@ -860,7 +860,7 @@ static bool kj_progresion(kj_tesela *t, const kj_poc *o) {
     return true;
 }
 
-/* ==================== Bloques de código: EBCOT (anexo D) ==================== */
+/* Bloques de código: EBCOT (anexo D) */
 
 /* La ventana de una columna de cuatro coeficientes: tres columnas por las seis filas de la de arriba a la de debajo, tres
  * bits por fila. Al coeficiente i le tocan los nueve bits que empiezan en 3 i: NO, N, NE, O, él, E, SO, S, SE. Encima van
@@ -1260,7 +1260,7 @@ static void kj_repartir(kj_faena *f, int hilos, int64_t trabajo) {
 
 static void kj_tarea_bloque(kj_faena *f, size_t i, kj_t1 *t) { kj_bloque_descodificar(t, f->t->bloque[i]); }
 
-/* ==================== Transformada inversa (anexo F) ==================== */
+/* Transformada inversa (anexo F) */
 
 #include "imagen/kripta_jpx_nucleos.inc"
 
@@ -1358,7 +1358,7 @@ static void kj_lector_soltar(kj_lector *l) {
     if (l) free(l - l->r);
 }
 
-/* ==================== De los coeficientes a las muestras ==================== */
+/* De los coeficientes a las muestras */
 
 /* Dónde va en hechas la componente o el canal i de la tesela t. */
 static inline size_t kj_cuenta(const kj_dec *d, size_t t, int i) { return t * (size_t)(d->nc > 4 ? d->nc : 4) + (size_t)i; }
@@ -1906,7 +1906,7 @@ static bool kj_teselas(kj_dec *d) {
     return true;
 }
 
-/* ==================== El fichero JP2 (anexo I) ==================== */
+/* El fichero JP2 (anexo I) */
 
 typedef struct kj_jp2 {
     const uint8_t *cod;  /* el codestream */
@@ -1969,7 +1969,7 @@ static void kj_cajas(kj_jp2 *j, const uint8_t *p, size_t n) {
     }
 }
 
-/* ==================== De componentes a canales ==================== */
+/* De componentes a canales */
 
 typedef struct kj_canal {
     int comp;            /* de qué componente sale */

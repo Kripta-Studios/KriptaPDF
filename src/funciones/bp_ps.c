@@ -66,9 +66,7 @@ typedef double v4d __attribute__((vector_size(32)));
 #pragma GCC diagnostic ignored "-Wpsabi" /* v4d por valor, solo entre funciones estáticas */
 #endif
 
-/* =========================================================================
- * Constants & Limits
- * ========================================================================= */
+/* Constants & Limits */
 
 #define BP_PS_STACK_MAX    256
 #define BP_PS_IR_REGS_MAX  512
@@ -77,9 +75,7 @@ typedef double v4d __attribute__((vector_size(32)));
 #define BP_PS_DEG_TO_RAD   (M_PI / 180.0)
 #define BP_PS_RAD_TO_DEG   (180.0 / M_PI)
 
-/* =========================================================================
- * Function Representation
- * ========================================================================= */
+/* Function Representation */
 
 typedef enum bp_func_kind {
     BP_FUNC_IDENTITY = 0,
@@ -155,9 +151,7 @@ static inline double ps_mod(double a, double b) {
     return ib == 0 || ib == -1 ? 0.0 : (double)(ia % ib);
 }
 
-/* =========================================================================
- * Type 4 PostScript AST
- * ========================================================================= */
+/* Type 4 PostScript AST */
 
 typedef enum ps_op_id {
     PS_OP_ABS = 0,
@@ -739,9 +733,7 @@ static bool ps_parse_program(const uint8_t *src, size_t len, ps_ast_node *root,
     return ps_parse_proc(src, len, &pos, root, arena, scr, 0);
 }
 
-/* =========================================================================
- * Canonical Symbolic Expression DAG (Hash-Consed)
- * ========================================================================= */
+/* Canonical Symbolic Expression DAG (Hash-Consed) */
 
 /* Las unarias usan a; de DAG_ADD a DAG_SELECT, a y b (y DAG_SELECT, también c). */
 typedef enum dag_op {
@@ -1421,9 +1413,7 @@ static int dag_make_select(sym_dag *d, int cond, int tval, int fval) {
     return dag_intern(d, n);
 }
 
-/* =========================================================================
- * Symbolic Stack Execution
- * ========================================================================= */
+/* Symbolic Stack Execution */
 
 typedef struct sym_state {
     sym_dag *dag;
@@ -1769,9 +1759,7 @@ static bool summaries_equal(const if_summary *a, const if_summary *b) {
     return true;
 }
 
-/* =========================================================================
- * Bytecode + 3-Address Register-IR
- * ========================================================================= */
+/* Bytecode + 3-Address Register-IR */
 
 #if defined(KRIPTA_R2_BRENT)
 /* R2_BRENT: x + n·d igual que n sumas «x += d» seguidas. Por producto si x y d son enteros y todo
@@ -2248,9 +2236,7 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     return true;
 }
 
-/* =========================================================================
- * Compiler: AST -> Optimized Bytecode (with Canonical Loop Rolling)
- * ========================================================================= */
+/* Compiler: AST -> Optimized Bytecode (with Canonical Loop Rolling) */
 
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *items, int len, int depth);
 
@@ -2700,9 +2686,7 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
 }
 #endif
 
-/* =========================================================================
- * Type 4 Runtime: Bytecode VM + Register-IR + Early Exit + Brent Detection
- * ========================================================================= */
+/* Type 4 Runtime: Bytecode VM + Register-IR + Early Exit + Brent Detection */
 
 static inline void exec_ir_range(const ir_insn *insns, int start, int end, double *reg) {
     for (int i = start; i < end; i++) {
@@ -4916,9 +4900,7 @@ BP_X86_VERSION(void, ps_prog_exec4, (const bp_ps_prog *prog, const double in4[][
                (prog, in4, n_in, out4, n_out))
 #endif /* __GNUC__ || __clang__ */
 
-/* =========================================================================
- * PDF Function Helpers & Compilation (Type 0, 2, 3, 4)
- * ========================================================================= */
+/* PDF Function Helpers & Compilation (Type 0, 2, 3, 4) */
 
 static double *read_num_array(bp_doc *doc, bp_arena *arena, bp_val *arr_val, int *out_len) {
     arr_val = bp_resolve(doc, arena, arr_val);
@@ -5356,9 +5338,7 @@ void bp_func_free(bp_ps_func *fn) {
     free(fn);
 }
 
-/* =========================================================================
- * PDF Function Evaluation (Thread-Safe, Stateless)
- * ========================================================================= */
+/* PDF Function Evaluation (Thread-Safe, Stateless) */
 
 #define BP_FUNC_TROZO 4096          /* valores que se suman de una vez */
 #define BP_FUNC_SUELTAS 13          /* entradas que se interpolan de dos en dos trozos, como mucho */
@@ -5706,9 +5686,7 @@ static void bp_func_eval4(const bp_ps_func *fn, const double in4[][4], int n_in,
     }
 }
 
-/* =========================================================================
- * Type 1 (Function-Based) Shading Renderer
- * ========================================================================= */
+/* Type 1 (Function-Based) Shading Renderer */
 
 typedef enum sh_cs_kind {
     SH_CS_GRAY = 1,

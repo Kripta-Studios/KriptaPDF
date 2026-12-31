@@ -5,7 +5,7 @@
  * global: se pueden usar desde varios hilos. Declaraciones en bp_internal.h. */
 #include "bp_internal.h"
 
-/* ==================== MD5 ==================== */
+/* MD5 */
 
 static const uint32_t md5_k[64] = {
     0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu, 0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u,
@@ -82,7 +82,7 @@ void bp_cf_md5(const void *datos, size_t n, uint8_t out[16]) {
     bp_cf_md5_fin(&c, out);
 }
 
-/* ==================== SHA-2 ==================== */
+/* SHA-2 */
 
 static const uint32_t sha256_k[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -198,7 +198,7 @@ void bp_cf_sha384(const void *datos, size_t n, uint8_t out[48]) {
     sha512_con(h, datos, n, out, 48);
 }
 
-/* ==================== RC4 ==================== */
+/* RC4 */
 
 void bp_cf_rc4(const uint8_t *clave, size_t n_clave, uint8_t *datos, size_t n) {
     if (n_clave == 0) return;
@@ -216,7 +216,7 @@ void bp_cf_rc4(const uint8_t *clave, size_t n_clave, uint8_t *datos, size_t n) {
     }
 }
 
-/* ==================== AES ==================== */
+/* AES */
 
 static inline uint8_t xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80u) ? 0x1bu : 0u)); }
 

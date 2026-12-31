@@ -2,8 +2,7 @@
 /* Prueba del texto dentro de un recorte que ya tiene máscara (Kripta Studios; src/dibujo/kripta_lienzo.inc, bp_ld_texto). Una imagen vacía el
  * lienzo diferido y deja hecha la máscara del recorte de página; las cadenas de detrás, en ese mismo recorte, tienen que ir otra vez a
  * la lista y no pintarse una a una. La máscara se suelta con Q, la cambia otro W, y dentro de contenido marcado la cambia y la quita
- * EMC: lo guardado se pinta antes. Al azar, los mismos bytes con 1 hilo, que no usa el lienzo, y con 2, 4 y 8. La idea de contar los
- * rellenos sueltos es de tests/texto_reabre.c. */
+ * EMC: lo guardado se pinta antes. Al azar, los mismos bytes con 1 hilo, que no usa el lienzo, y con 2, 4 y 8. */
 #include "bp_internal.h"
 
 static long sueltas;

@@ -156,7 +156,7 @@ typedef struct kr_ctx {
 /* El valor ya redondeado, sin fundir ni reasociar. */
 static inline double kr_fijo(double x) { BP_FIJARF(x); return x; }
 
-/* ---------------------------------------------------------------- del path a las parejas */
+/* del path a las parejas */
 
 /* paso: píxeles de una subfila a la siguiente (KR_PASO; la unión tiene el suyo). */
 static inline double kr_x_paso(const kr_arista *e, int t, double paso) {
@@ -390,7 +390,7 @@ static void kr_medir(void *vctx, int j) {
     }
 }
 
-/* ---------------------------------------------------------------- de las parejas a la rejilla */
+/* de las parejas a la rejilla */
 
 /* Cortes de un bloque en KR_NSUB subfilas: las celdas de a y de b y cuántas. */
 typedef struct kr_corte { uint32_t a[KR_NSUB][KR_BLQ + 64], b[KR_NSUB][KR_BLQ + 64]; int n[KR_NSUB]; } kr_corte;
@@ -662,7 +662,7 @@ static void kr_obrero(void *vctx, int k) {
     kr8_cerrar(&p);
 }
 
-/* ---------------------------------------------------------------- enganche */
+/* enganche */
 
 /* Trozos de n tramos seguidos del path (no dependen de los hilos). */
 static bool kr_trocear(kr_ctx *c, int64_t total, kr_par **parejas) {

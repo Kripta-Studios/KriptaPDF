@@ -15,7 +15,7 @@
 #include "sistema/kripta_reserva.h"
 #include <string.h>
 
-/* ------------------------------------------------------------------------------------------ topes */
+/* topes */
 #define KFP_MAX_OPS 400000        /* operaciones de contorno por glifo */
 #define KFP_MAX_PASOS 4000000L    /* pasos del intérprete de charstrings por glifo */
 #define KFP_MAX_SUBR 12           /* profundidad de subrutinas (las especificaciones piden 10) */
@@ -24,7 +24,7 @@
 #define KFP_MAX_COORD 1.0e7       /* coordenada máxima de un contorno, en unidades de glifo */
 #define KFP_MAX_GLIFOS 65535
 
-/* ------------------------------------------------------------------------------------- contornos */
+/* contornos */
 void kfp_contorno_ini(kfp_contorno_t *c) { memset(c, 0, sizeof(*c)); }
 void kfp_contorno_vaciar(kfp_contorno_t *c) {
     c->n_ops = 0;
@@ -111,7 +111,7 @@ static void co_close(kfp_contorno_t *c) {
     c->ops[c->n_ops++] = KFP_CLOSE;
 }
 
-/* ---------------------------------------------------------------------------- lectura con límites */
+/* lectura con límites */
 typedef struct kfp_buf {
     const uint8_t *d;
     size_t n;
@@ -137,7 +137,7 @@ static inline kfp_buf sub(const kfp_buf *b, size_t off, size_t k) {
     return r;
 }
 
-/* --------------------------------------------------------------------------------- estructuras */
+/* estructuras */
 typedef struct cff_idx {
     uint32_t n;      /* elementos */
     unsigned tam;    /* bytes por desplazamiento */
@@ -219,7 +219,7 @@ struct kfp_fuente {
     int consultas;
 };
 
-/* =========================================================================================== AGL */
+/* AGL */
 uint32_t kfp_unicode_de_nombre(const char *nombre) {
     if (!nombre || !nombre[0]) return 0;
     char k[64];
@@ -289,7 +289,7 @@ uint32_t kfp_unicode_base(int tabla, int codigo) {
     return kfd_unicode_base[(tabla == 1 || tabla == 2) ? tabla : 0][codigo];
 }
 
-/* ================================================================================ índices de nombres */
+/* índices de nombres */
 /* Buscar un glifo por su nombre recorre la tabla entera, y una fuente simple puede hacer 256 búsquedas (más las de
  * seac): miles de diccionarios de fuente sobre un programa de 65.535 glifos tardarían minutos. Pasadas KFP_LINEALES
  * búsquedas en una fuente, se hacen una vez una tabla de dispersión con los nombres (GID de cada CharString de Type 1, SID de cada
@@ -573,7 +573,7 @@ static int kfp_clave_gid(const kfp_fuente *f, uint32_t clave) {
     return lo < ix->n_claves && (ix->sueltas[lo] >> 16) == clave ? (int)(ix->sueltas[lo] & 0xFFFFu) : -1;
 }
 
-/* ========================================================================================== sfnt */
+/* sfnt */
 static kfp_buf sfnt_tabla(const kfp_buf *b, size_t base, const char *tag) {
     kfp_buf r = {NULL, 0};
     unsigned nt = r16(b, base + 4);
@@ -1151,7 +1151,7 @@ static int post_gid(const kfp_fuente *f, const char *nombre) {
     return idx < 0 ? g : kfp_clave_gid(f, (uint32_t)idx);
 }
 
-/* =========================================================================================== CFF */
+/* CFF */
 static uint32_t cff_off(const kfp_buf *b, const cff_idx *ix, uint32_t i) {
     size_t p = ix->offs + (size_t)i * ix->tam;
     uint32_t v = 0;
@@ -1541,7 +1541,7 @@ static bool cff_abrir(kfp_fuente *f) {
     return true;
 }
 
-/* ------------------------------------------------------------------- intérprete de charstrings 2 */
+/* intérprete de charstrings 2 */
 typedef struct t2_est {
     const kfp_fuente *f;
     kfp_contorno_t *o;
@@ -1948,7 +1948,7 @@ static void t2_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
     free(s);
 }
 
-/* ========================================================================================= Type 1 */
+/* Type 1 */
 static void t1_descifrar(uint8_t *d, size_t n, unsigned r) {
     for (size_t i = 0; i < n; i++) {
         unsigned c = d[i];
@@ -2582,7 +2582,7 @@ static void t1_glifo(const kfp_fuente *f, int gid, kfp_xf t, double ox, double o
     free(s);
 }
 
-/* ====================================================================================== interfaz */
+/* interfaz */
 kfp_fuente *kfp_abrir(const uint8_t *datos, size_t n, int pista) { return kfp_abrir_cara(datos, n, pista, 0); }
 
 kfp_fuente *kfp_abrir_cara(const uint8_t *datos, size_t n, int pista, int cara) {

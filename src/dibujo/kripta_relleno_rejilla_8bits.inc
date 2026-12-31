@@ -17,7 +17,7 @@
 #define KR8_ANILLO (1 << 17)      /* celdas del anillo, por subfila (potencia de dos): 4 subfilas en media L2 de 1 MB */
 #define KR8_TESELA_LOG2 4         /* píxeles que se resuelven de una vez */
 
-/* ------------------------------------------------------------------------------------------ resolver */
+/* resolver */
 
 /* Prefijo XOR de 64 bits: el bit q queda con la paridad de los bits 0..q. */
 static inline uint64_t kr_prefijo_xor(uint64_t m) {
@@ -245,7 +245,7 @@ static uint32_t kr8_tramo_neon(uint8_t *c, int np, int ls, uint32_t wnd, bool pa
 static kr8_tramo_fn kr8_tramo_elegir(void) { return kr8_tramo_neon; }
 #endif
 
-/* ------------------------------------------------------------------------------------------- índices */
+/* índices */
 
 /* Las celdas (módulo masc + 1) de los dos lados de las parejas de b en las subfilas t, t + 1..., con todas activas y
  * dentro de la superficie. En x86 y con SVE, el núcleo de cortes, que deja solo las que no se anulan. Con NEON
@@ -271,7 +271,7 @@ static inline void kr8_celdas(kr_cortes_fn cortes, const kr_bloque *restrict b, 
     cortes(b, t, ws, masc, true, true, lut, o);
 }
 
-/* ---------------------------------------------------------------------------------------- escritura */
+/* escritura */
 
 /* Suma o resta 1 a una celda y anota en acc si se ha salido de [0, 255] (KR8_FUERA). En x86, con el acarreo de la propia
  * suma en memoria: mirarlo en el resultado cuesta el doble. */
@@ -329,7 +329,7 @@ static inline uint32_t kr8_borde(uint8_t *c, uint32_t masc, const uint32_t *ia, 
     return acc & ~255u;
 }
 
-/* -------------------------------------------------------------------------------------------- la fila */
+/* la fila */
 
 /* Cortes de una tesela: celda << 3 | subfila << 1 | resta. */
 typedef struct kr8_lista { uint32_t *v; int n, cap; } kr8_lista;

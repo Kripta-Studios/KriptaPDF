@@ -13,7 +13,6 @@
 #include "imagen/bp_fax.h"
 #include "sistema/kripta_reserva.h"
 
-/* ------------------------------------------------------------------------- */
 /* T.4 white and black run-length Huffman trees.
  *
  * Generated from the standard ITU-T T.4 terminating (0..63), makeup
@@ -54,7 +53,6 @@ static const int16_t bp_fax_black_tree[208] = {
 #define FAX_ERR (-1)
 #define FAX_EOF 1
 
-/* ------------------------------------------------------------------------- */
 /* Bounded bit reader. Bit 0 of the stream is the most significant bit of
  * data[0]. Reads past the end of the buffer fail; peeks pad with zero bits
  * but are only used after checking the remaining bit count where the
@@ -138,7 +136,6 @@ static size_t fax_uno_eol(const fax_bits *b, size_t p) {
     }
 }
 
-/* ------------------------------------------------------------------------- */
 /* Huffman run decoding. */
 
 static void fax_llenar_cortos(fax_bits *b) {
@@ -197,7 +194,6 @@ static int fax_read_run_len(fax_bits *b, int black, uint32_t max_len, uint32_t *
     return FAX_OK;
 }
 
-/* ------------------------------------------------------------------------- */
 /* Two-dimensional mode codes (T.4 2D / T.6).
  *   1       V(0)        0001     Pass
  *   011     V(R,1)      001      Horizontal
@@ -275,7 +271,6 @@ static int fax_read_2d_mode(fax_bits *b, int *mode) {
     return FAX_ERR; /* 000000 is not a mode code */
 }
 
-/* ------------------------------------------------------------------------- */
 /* Changing-element arrays.
  *
  * A decoded line is stored as the positions where the colour changes,
@@ -384,7 +379,6 @@ static int fax_decode_2d(fax_bits *b, int columns, const int32_t *ref, int ref_n
     return FAX_OK;
 }
 
-/* ------------------------------------------------------------------------- */
 /* Row framing: EOL search and end-of-block detection.
  *
  * T.4 EOL is eleven zero bits followed by a one (0x001 in a 12-bit window).
@@ -440,7 +434,6 @@ static int fax_find_eol(fax_bits *b, int required, int *found) {
     return FAX_OK;
 }
 
-/* ------------------------------------------------------------------------- */
 /* Packed output helpers. */
 
 static void fax_paint_bits(uint8_t *dst, int x0, int x1) {
@@ -489,7 +482,6 @@ static void fax_emit_row(uint8_t *dst, int width, int columns, const int32_t *ch
     }
 }
 
-/* ------------------------------------------------------------------------- */
 /* Parameter helpers. */
 
 static int fax_bool_arg(const bp_val *dict, const char *key, int def) {

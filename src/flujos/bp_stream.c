@@ -28,7 +28,7 @@
 #include <libdeflate.h> /* OF1_LD: FlateDecode de una pasada */
 #endif
 
-/* ==================== Flate Decompression ==================== */
+/* Flate Decompression */
 
 /* Con corta, al llegar a tope se queda con lo que lleva, y no es un fallo. */
 static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
@@ -216,7 +216,7 @@ int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
     return bp_inflar(src, src_len, dst_out, dst_len_out, tope, 0, false);
 }
 
-/* ==================== Streaming Flate Reader ==================== */
+/* Streaming Flate Reader */
 
 #define BP_FLATE_IN_CHUNK (256u * 1024u)
 
@@ -390,7 +390,7 @@ void bp_flate_stream_close(bp_flate_stream *fs) {
     free(fs);
 }
 
-/* ==================== Other Stream Filters ==================== */
+/* Other Stream Filters */
 
 static int bp_hex_val(uint8_t c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -654,7 +654,7 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
     return dst;
 }
 
-/* ==================== Predictors (TIFF 2 & PNG 10..15) ==================== */
+/* Predictors (TIFF 2 & PNG 10..15) */
 
 #include "flujos/kripta_predictor_png.inc"
 
@@ -750,7 +750,7 @@ static uint8_t *bp_apply_predictor(uint8_t *buf, size_t *len_io, const bp_val *p
     return buf;
 }
 
-/* ==================== Stream Decoder ==================== */
+/* Stream Decoder */
 
 static bool bp_name_eq(const bp_val *v, const char *a, const char *b) {
     if (!v || v->type != BP_VAL_NAME) return false;
@@ -1345,7 +1345,7 @@ roto:
 
 #include "flujos/kripta_flujo_inicio.inc"
 
-/* ==================== ColorSpace & Image Metadata ==================== */
+/* ColorSpace & Image Metadata */
 
 typedef enum bp_cs_type {
     BP_CS_GRAY = 0,
@@ -1835,7 +1835,7 @@ static bool bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const uint8
     return true;
 }
 
-/* ==================== Giant-Image Multi-Thread Streaming Fast Path ==================== */
+/* Giant-Image Multi-Thread Streaming Fast Path */
 
 #define BP_MAX_RING_SLOTS 6
 #define BP_READ_SLOTS     4
@@ -2837,7 +2837,7 @@ static inline void bp_pincel_pixel(bp_pincel *p, int i, float r, float g, float 
     bp_composite_pixel(&trozo, i - p->i, r, g, b, a, bm);
 }
 
-/* ==================== Reparto por área ==================== */
+/* Reparto por área */
 
 /* Bits del peso de una fila o columna entera de la imagen en la media por área (menos si las sumas no cabrían). */
 #define BP_REPARTO_BITS 15
@@ -3085,13 +3085,13 @@ static void bp_girada_fila(const bp_girada *g, double px, const uint8_t *fila, i
             bp_accum_span_rgb(fila, g->s[dy], g->e[dy], sumas + (size_t)dy * 4u, g->info->cs_type, g->info->palette, &cmyk);
 }
 
-/* ==================== Parallel Flate Giant-Image Fast Path ==================== */
+/* Parallel Flate Giant-Image Fast Path */
 
 /* La imagen va alineada con los ejes, o girada 90 grados (sus filas, en vertical). */
 #define BP_CTM_ALINEADA(m) (fabs((m).b) < 1e-6 && fabs((m).c) < 1e-6 && fabs((m).a) > 1e-9 && fabs((m).d) > 1e-9)
 #define BP_CTM_TRASPUESTA(m) (fabs((m).a) < 1e-6 && fabs((m).d) < 1e-6 && fabs((m).b) > 1e-9 && fabs((m).c) > 1e-9)
 
-/* ==================== Imágenes enormes ampliadas, por filas ==================== */
+/* Imágenes enormes ampliadas, por filas */
 
 /* Cada muestra de una imagen enorme va a la celda donde cae. Ampliada, hay celdas donde no cae ninguna, y hay que ir al
  * revés: de cada celda a sus muestras. Las filas siguen llegando de una en una y en cualquier orden, sin guardar la imagen,
@@ -4795,7 +4795,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const u
     return rc;
 }
 
-/* ==================== Normal-Sized Image Sampling & Rendering ==================== */
+/* Normal-Sized Image Sampling & Rendering */
 
 /* La muestra i de una fila de n bytes, sin decodificar; 0 si no llega. */
 static inline double bp_muestra_cruda(const uint8_t *fila, size_t n, int bpc, size_t i) {
@@ -5557,7 +5557,7 @@ static void *bp_render_normal_worker(void *arg) {
     return NULL;
 }
 
-/* ==================== Máscaras de imagen: /SMask, /Mask plantilla y /Mask clave de color ====================
+/* Máscaras de imagen: /SMask, /Mask plantilla y /Mask clave de color
  * Procedencia: kret-pdf-engine, etiqueta arena-5f0974a (no0bie, AGPL-3.0), src/flujos/bp_stream.c: bp_image_mask,
  * bp_free_image_mask, bp_load_image_mask, bp_smask_alpha, bp_colorkey_masked y el bucle de
  * bp_render_normal_worker con máscara (aquí bp_render_masked_worker). Adaptación de Kripta Studios
@@ -6199,7 +6199,7 @@ static void *bp_render_masked_worker(void *arg) {
     return NULL;
 }
 
-/* ==================== Public Image XObject Entry Point ==================== */
+/* Public Image XObject Entry Point */
 
 /* Tope de las tablas de muestras de los trabajadores de imagen: 4 Mpx de imagen (64 MiB). */
 #define BP_TABLA_MAX_PX ((uint64_t)1 << 22)

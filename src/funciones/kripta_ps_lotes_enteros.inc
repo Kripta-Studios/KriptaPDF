@@ -82,7 +82,7 @@
 #define E1_SIN_CRUCES _Pragma("GCC ivdep")
 #endif
 
-/* ---------------------------------------------------------------- nodos */
+/* nodos */
 
 enum { E1N_IN = 0, E1N_K, E1N_OP };
 
@@ -488,7 +488,7 @@ static bool e1_sym_items(e1_build *B, const ps_ast_node *items, int len, e1_ent 
     return !B->bad;
 }
 
-/* ---------------------------------------------------------------- intervalos */
+/* intervalos */
 
 typedef struct e1_rng {
     double lo, hi;
@@ -661,7 +661,7 @@ static bool e1_range(int op, uint8_t bl, const e1_rng *a, const e1_rng *b, e1_rn
     }
 }
 
-/* ---------------------------------------------------------------- núcleos */
+/* núcleos */
 
 enum {
     E1K_I2F = 0, E1K_F2I,
@@ -707,7 +707,7 @@ static bool e1_magic(uint32_t D, uint32_t A, uint32_t *m, int *K) {
     return false;
 }
 
-/* ---------------------------------------------------------------- bajada */
+/* bajada */
 
 typedef struct e1_vins {   /* instrucción con registros virtuales */
     uint8_t op, sh;
@@ -1902,7 +1902,7 @@ fin:
     return P;
 }
 
-/* ---------------------------------------------------------------- ejecución */
+/* ejecución */
 
 #define E1_R restrict
 
@@ -2576,7 +2576,7 @@ static bool e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
     return true;
 }
 
-/* ---------------------------------------------------------------- compilación */
+/* compilación */
 
 static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
     if (!fn || fn->n_in < 0 || fn->n_in > 16 || fn->n_out < 1 || fn->n_out > 16 || !fn->domain) return NULL;
@@ -2692,7 +2692,7 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
     return prog;
 }
 
-/* ---------------------------------------------------------------- sombreado tipo 1 */
+/* sombreado tipo 1 */
 
 static bool e1_sh1_usable(const sh_type1_ctx *ctx) {
     if (ctx->n_funcs < 1 || ctx->n_funcs > 4) return false;
@@ -2704,7 +2704,7 @@ static bool e1_sh1_usable(const sh_type1_ctx *ctx) {
     return true;
 }
 
-/* ---------------------------------------------------------------- KP_TROZOS (Kripta Studios, 2026-12-19)
+/* KP_TROZOS (Kripta Studios, 2026-12-19)
  * Reparto del sombreado tipo 1 con E1 en trozos de KP_TROZO_PX píxeles con bp_p_repartir: son más pequeños que un par
  * de filas y el último trozo de un núcleo lento deja menos cola. Los trozos siguen la imagen como una tira, cruzando
  * filas (kp_sh1_trozo16); si la superficie mide menos de 4 píxeles de ancho, van fila a fila (kp_sh1_trozo). Cada píxel

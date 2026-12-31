@@ -21,7 +21,7 @@ static size_t j2_mem = (size_t)1 << 30; /* bytes pedidos a la vez, de todo; test
 #define J2_MAX_SIMBOLOS (1u << 22) /* símbolos que ve un diccionario o una región de texto */
 #define J2_MAX_LADO (1 << 24)
 
-/* ==================== Cuotas y mapas de bits ==================== */
+/* Cuotas y mapas de bits */
 
 typedef struct j2_ctx {
     size_t mem;       /* lo que queda de cada cuota */
@@ -175,7 +175,7 @@ static j2_bm *j2_recorte(j2_ctx *c, const j2_bm *s, int64_t x, int64_t w) {
     return m;
 }
 
-/* ==================== Lectura de bytes y de bits ==================== */
+/* Lectura de bytes y de bits */
 
 typedef struct j2_bits {
     const uint8_t *p;
@@ -207,7 +207,7 @@ static void j2_saltar(j2_bits *b, size_t bytes) {
     b->pos = (bytes > b->n - i ? b->n : i + bytes) * 8u;
 }
 
-/* ==================== Huffman (anexo B) ==================== */
+/* Huffman (anexo B) */
 
 enum { J2_NORMAL, J2_INFERIOR, J2_OOB };
 
@@ -336,7 +336,7 @@ static int j2_huff_leer(const j2_huff *h, j2_bits *b, int32_t *v) {
     return -1;
 }
 
-/* ==================== Enteros aritméticos (anexo A) ==================== */
+/* Enteros aritméticos (anexo A) */
 
 typedef struct j2_ent {
     uint8_t cx[512];
@@ -373,7 +373,7 @@ static uint32_t j2_id_leer(mq_dec *m, uint8_t *cx, int bits) {
     return prev - (1u << bits);
 }
 
-/* ==================== Región genérica (6.2) ==================== */
+/* Región genérica (6.2) */
 
 /* Un contexto junta, de izquierda a derecha y de arriba abajo, n2 píxeles de la fila y - 2, n1 de la y - 1 y n0 de la
  * actual; los adaptativos, en su sitio de la norma, van dentro. a2 y a1: hasta qué x + a llegan las de arriba. */
@@ -542,7 +542,7 @@ static size_t j2_mmr(j2_ctx *c, const uint8_t *p, size_t n, j2_bm *m) {
     return bp_fax_t6(p, n, m->w, m->h, m->b, m->paso);
 }
 
-/* ==================== Refinamiento (6.3) ==================== */
+/* Refinamiento (6.3) */
 
 static inline size_t j2_ref_contextos(int t) { return (size_t)1 << (t == 0 ? 13 : 10); }
 
@@ -589,7 +589,7 @@ static bool j2_refinar(j2_ctx *c, mq_dec *mq, uint8_t *cx, int t, bool tpgr, con
     return true;
 }
 
-/* ==================== Segmentos ==================== */
+/* Segmentos */
 
 typedef struct j2_dic { /* diccionario de símbolos o de patrones */
     j2_bm **sim;        /* los que exporta: propios o de otro diccionario */
@@ -723,7 +723,7 @@ static int j2_log2_techo(uint32_t n) {
     return b;
 }
 
-/* ==================== Texto (6.4) ==================== */
+/* Texto (6.4) */
 
 typedef struct j2_texto {
     bool huff, refina, transpuesto, negro;
@@ -841,7 +841,7 @@ static bool j2_texto_dibujar(j2_ctx *c, const j2_texto *t, j2_bits *b, mq_dec *m
     return true;
 }
 
-/* ==================== Diccionario de símbolos (6.5 y 7.4.2) ==================== */
+/* Diccionario de símbolos (6.5 y 7.4.2) */
 
 static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_t n) {
     j2_ctx *c = &j->c;
@@ -1055,7 +1055,7 @@ fin:
     return d;
 }
 
-/* ==================== Regiones ==================== */
+/* Regiones */
 
 typedef struct j2_reg {
     int64_t w, h, x, y;
@@ -1357,7 +1357,7 @@ static bool j2_leer_tabla(j2_ctx *c, const uint8_t *p, size_t n, j2_huff *h) {
     return ok;
 }
 
-/* ==================== El flujo ==================== */
+/* El flujo */
 
 /* La página, a lo sumo como la imagen del PDF: lo de fuera no se ve. */
 static bool j2_pagina(j2 *j, int64_t w, int64_t h, bool negra) {
