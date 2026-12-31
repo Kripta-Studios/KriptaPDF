@@ -1067,6 +1067,7 @@ static inline int bp_ent(double v) {
 }
 
 static inline int bp_get_num_threads(const bp_doc *doc, const bp_render_opts *opts) {
+    if (KRIPTA_WEB) return 1;
     if (opts && opts->num_threads > 0) return opts->num_threads;
     if (doc && doc->num_threads > 0) return doc->num_threads;
     return 8;

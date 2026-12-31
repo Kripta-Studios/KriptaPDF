@@ -2920,7 +2920,7 @@ static void bp_monton_devolver(void) {}
 /* v en un size_t: en 32 bits, como mucho lo que cabe */
 #define BP_EN_SIZE(v) ((size_t)(sizeof(size_t) > 4u || (v) < SIZE_MAX ? (v) : SIZE_MAX))
 static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
-    int cpus = 0;
+    int cpus = KRIPTA_WEB; /* 0: por averiguar */
 #ifdef __linux__
     cpu_set_t set;
     CPU_ZERO(&set);
