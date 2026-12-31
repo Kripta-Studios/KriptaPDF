@@ -1,0 +1,997 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* K4: dos tramos especulativos de DEFLATE a la vez en el mismo hilo, en dos carriles entrelazados. Kripta Studios,
+ * 2026. Obra derivada de Kret-PDF-Engine v0.1.0 (5b32cff), de no0bie, AGPL-3.0-only. Solo lo incluye
+ * src/flujos/bp_par_flate.c, detrás de pf_decode_one_spec_chunk.
+ *
+ * Invariante: para cada tramo, spec_buf[0..out_len), end_bit, out_len, spec_prefix_len, used_zng, hit_stream_end y err
+ * son idénticos a los de pf_spec_and_zng_decode. pf_k4_drive es una transcripción reanudable de esa función (mismas
+ * comprobaciones, mismo orden): si cambia una, hay que cambiar la otra. Los dos carriles solo comparten datos de solo
+ * lectura (wave_buf, local_stops, pf_fixed_*).
+ *
+ * K35: el tramo que todavía sigue marcadores (track_markers) no va símbolo a símbolo por el bucle genérico, sino por un
+ * carril "con seguimiento" (PF_K35_STEP) que reproduce lo que hace el genérico (marcadores nuevos si la distancia sale
+ * del tramo, last_marker_pos con el mismo valor) y puede entrelazarse con el otro tramo del par. Los tramos sueltos van
+ * por pf_k4_drive en solitario.
+ *
+ * Entradas de longitud y distancia (pf_encode_litlen, pf_encode_dist): [3:0] longitud del código, [8:4] total =
+ * longitud + bits extra, [12:9] bits extra, [x:16] base. Los bucles rápidos avanzan de una vez por el total; el
+ * genérico, en dos pasos, porque comprueba cnt en cada uno. */
+
+#if defined(__GNUC__) || defined(__clang__)
+#define PF_K4_NOINLINE __attribute__((noinline))
+#else
+#define PF_K4_NOINLINE
+#endif
+
+/* ============================ estado de carril ============================ */
+
+typedef struct pf_k4_lane {
+    const uint8_t      *in_p;
+    const uint8_t      *in_safe_end;
+    uint64_t            bb;
+    int                 cnt;
+    uint16_t           *out_p;
+    uint16_t           *out_safe_end;
+    const pf_lit_huff  *lh;
+    const pf_dist_huff *dh;
+    uint32_t            e;      /* entrada litlen ya cargada, sin consumir */
+    uint16_t           *base;   /* c->spec_buf (indice 0 del tramo) */
+    int64_t             lmp;    /* last_marker_pos mientras el carril sigue marcadores */
+    int                 trk;    /* 1 = carril con seguimiento (semantica del bucle generico) */
+} pf_k4_lane;
+
+#define PF_K4_EOB    1
+#define PF_K4_ERR    2
+#define PF_K4_TAIL   3     /* in_p > in_safe_end: sigue el bucle generico */
+#define PF_K4_CAP    4     /* out_p >= out_safe_end: hay que agrandar spec_buf */
+#define PF_K4_LANE_B 0x100
+
+/* ============================ kernel de dos carriles ============================ */
+
+/* Recarga sin rama. Equivale a la condicional: con cnt >= 56 no cambia
+ * (in, cnt) y solo anade a bb bits verdaderos del flujo por encima de cnt. */
+#define PF_K4_REFILL(P)                                 \
+    do {                                                \
+        P##bb |= pf_load_le64(P##in) << P##cnt;         \
+        P##in += (63 - P##cnt) >> 3;                    \
+        P##cnt |= 56;                                   \
+    } while (0)
+
+/* Los campos del carril L en variables locales con prefijo P, y de vuelta. */
+#define PF_K4_CARGA(P, L)                                                         \
+    const uint32_t *P##lt = (L)->lh->table;                                       \
+    const pf_dist_huff *P##dh = (L)->dh;                                          \
+    const uint8_t *P##in = (L)->in_p;                                             \
+    const uint8_t *P##insafe = (L)->in_safe_end;                                  \
+    uint64_t P##bb = (L)->bb;                                                     \
+    int P##cnt = (L)->cnt;                                                        \
+    uint16_t *P##out = (L)->out_p
+#define PF_K4_GUARDA(P, L)                                                        \
+    do {                                                                          \
+        (L)->in_p = P##in;                                                        \
+        (L)->bb = P##bb;                                                          \
+        (L)->cnt = P##cnt;                                                        \
+        (L)->out_p = P##out;                                                      \
+        (L)->e = P##e;                                                            \
+    } while (0)
+
+/* Trozos de un símbolo que comparten PF_K4_STEP y PF_K35_STEP. ENTRADA resuelve la subtabla y los casos de literal,
+ * error y fin de bloque; PAREJA saca longitud y distancia sin consumir nada todavía (b_: los bits tras la longitud);
+ * LITERAL escribe un literal y es el final del símbolo. */
+#define PF_K4_ENTRADA(P, XEOB, XERR)                                              \
+        uint32_t e_ = P##e;                                                       \
+        if ((int32_t)e_ < 0) goto P##_lit;                                        \
+        if (PF_UNLIKELY((uint32_t)(e_ - 1u) >= (PF_ENTRY_EOB - 1u))) {            \
+            if (e_ & PF_ENTRY_SUB) {                                              \
+                uint32_t sb_ = e_ & 15u;                                          \
+                uint32_t soff_ = (e_ >> 16) & 0x3FFFu;                            \
+                e_ = P##lt[soff_ + ((P##bb >> PF_LIT_BITS) & ((1u << sb_) - 1u))];\
+                if ((int32_t)e_ < 0) goto P##_lit;                                \
+            }                                                                     \
+            if (PF_UNLIKELY(e_ == 0)) goto XERR;                                  \
+            if (PF_UNLIKELY(e_ & PF_ENTRY_EOB)) {                                 \
+                P##bb >>= (e_ & 15u);                                             \
+                P##cnt -= (int)(e_ & 15u);                                        \
+                goto XEOB;                                                        \
+            }                                                                     \
+        }
+#define PF_K4_PAREJA(P, XERR)                                                     \
+        uint32_t llen_ = e_ & 15u;                                                \
+        uint32_t lex_ = (e_ >> PF_EXTRA_SHIFT) & 15u;                             \
+        uint32_t mlen_ = ((e_ >> 16) & 511u)                                      \
+            + ((uint32_t)(P##bb >> llen_) & ((1u << lex_) - 1u));                 \
+        uint32_t ltot_ = (e_ >> 4) & 31u;                                         \
+        uint64_t b_ = P##bb >> ltot_;                                             \
+        if (PF_UNLIKELY(P##dh->non_zero == 0)) goto XERR;                         \
+        uint32_t de_ = P##dh->table[b_ & PF_DIST_MASK];                           \
+        if (PF_UNLIKELY(de_ & PF_ENTRY_LIT)) {                                    \
+            uint32_t sb_ = de_ & 15u;                                             \
+            uint32_t soff_ = (de_ >> 16) & 0x3FFFu;                               \
+            de_ = P##dh->table[soff_ + ((b_ >> PF_DIST_BITS) & ((1u << sb_) - 1u))];\
+        }                                                                         \
+        if (PF_UNLIKELY(de_ == 0)) goto XERR;                                     \
+        uint32_t dlen_ = de_ & 15u;                                               \
+        uint32_t dex_ = (de_ >> PF_EXTRA_SHIFT) & 15u;                            \
+        uint32_t dist_ = ((de_ >> 16) & 0x7FFFu)                                  \
+            + (uint32_t)((b_ >> dlen_) & ((1ULL << dex_) - 1ULL));                \
+        uint32_t dtot_ = (de_ >> 4) & 31u;
+#define PF_K4_LITERAL(P)                                                          \
+        goto P##_end;                                                             \
+    P##_lit:                                                                      \
+        {                                                                         \
+            uint32_t n_ = e_ & 15u;                                               \
+            P##bb >>= n_;                                                         \
+            P##cnt -= (int)n_;                                                    \
+            *P##out++ = (uint8_t)(e_ >> 8);                                       \
+            PF_K4_REFILL(P);                                                      \
+            P##e = P##lt[P##bb & PF_LIT_MASK];                                    \
+        }                                                                         \
+    P##_end: ;
+
+/* Un simbolo del carril P. Invariante de entrada y salida: P##e =
+ * ltab[P##bb & mask], P##cnt >= 56. Toda salida (EOB ya consumido; error sin
+ * consumir) deja el carril en frontera de simbolo. */
+#define PF_K4_STEP(P, XEOB, XERR)                                                 \
+    do {                                                                          \
+        PF_K4_ENTRADA(P, XEOB, XERR)                                              \
+        {                                                                         \
+            PF_K4_PAREJA(P, XERR)                                                 \
+            P##bb = b_ >> dtot_;                                                  \
+            P##cnt -= (int)(ltot_ + dtot_);                                       \
+            PF_K4_REFILL(P);                                                      \
+            P##e = P##lt[P##bb & PF_LIT_MASK];                                    \
+            PF_COPIA(P##out, dist_, mlen_);                                       \
+            P##out += mlen_;                                                      \
+        }                                                                         \
+        PF_K4_LITERAL(P)                                                          \
+    } while (0)
+
+/* Avanza A y B alternando un simbolo de cada uno hasta que UNO necesite
+ * atencion. Devuelve codigo | (PF_K4_LANE_B si es B). El otro carril queda en
+ * frontera de simbolo, reanudable por este kernel o por la ruta de un carril.
+ * Las comprobaciones de cabeza son las del while de un carril, en su orden
+ * (in_p <= in_safe_end, luego out_p < out_safe_end); garantizan que cada
+ * PF_K4_REFILL lee 8 bytes dentro de wave_buf y que la copia cabe en los 280
+ * elementos de margen. */
+static PF_K4_NOINLINE int pf_k4_dual_run(pf_k4_lane *A, pf_k4_lane *B) {
+    PF_K4_CARGA(a, A);
+    uint16_t *aoutsafe = A->out_safe_end;
+    uint32_t ae = A->e;
+
+    PF_K4_CARGA(b, B);
+    uint16_t *boutsafe = B->out_safe_end;
+    uint32_t be = B->e;
+
+    int rc;
+    for (;;) {
+        if (PF_UNLIKELY(ain > ainsafe))    { rc = PF_K4_TAIL; goto save; }
+        if (PF_UNLIKELY(aout >= aoutsafe)) { rc = PF_K4_CAP; goto save; }
+        if (PF_UNLIKELY(bin > binsafe))    { rc = PF_K4_TAIL | PF_K4_LANE_B; goto save; }
+        if (PF_UNLIKELY(bout >= boutsafe)) { rc = PF_K4_CAP | PF_K4_LANE_B; goto save; }
+        PF_K4_STEP(a, a_eob, a_err);
+        PF_K4_STEP(b, b_eob, b_err);
+    }
+a_eob: rc = PF_K4_EOB; goto save;
+a_err: rc = PF_K4_ERR; goto save;
+b_eob: rc = PF_K4_EOB | PF_K4_LANE_B; goto save;
+b_err: rc = PF_K4_ERR | PF_K4_LANE_B; goto save;
+save:
+    PF_K4_GUARDA(a, A);
+    PF_K4_GUARDA(b, B);
+    return rc;
+}
+
+/* ============================ K35: carril con seguimiento de marcadores ============================ */
+
+/* Un simbolo del carril P, como PF_K4_STEP, mas la semantica del bucle
+ * generico cuando P##trk != 0 (track_markers == true):
+ *  - dist > out_pos (sidx < 0): copia elemento a elemento creando marcadores
+ *    PF_MARKER_BIT | (PF_WIN_SIZE + sidx) y fijando lmp en cada marcador
+ *    escrito o copiado, igual que el generico; dist > out_pos + PF_WIN_SIZE es
+ *    error (mismo `return -1`), detectado antes de consumir.
+ *  - sidx >= 0: PF_COPIA y despues lmp = out_pos + mlen - 1 si alguno de los
+ *    mlen elementos escritos lleva PF_MARKER_BIT. El generico solo examina la
+ *    copia si sidx <= lmp; como todo marcador del tramo esta en un indice
+ *    <= lmp, con sidx > lmp el examen no encuentra nada y lmp no cambia: el
+ *    valor resultante es el mismo en todos los casos.
+ * Con P##trk == 0 el paso es el de PF_K4_STEP (las ramas anadidas no se toman).
+ * El examen lee 8 elementos desde P##out (dentro de los 280 de margen); los
+ * que quedan mas alla de mlen se enmascaran y no influyen. */
+#define PF_K35_STEP(P, XEOB, XERR)                                                \
+    do {                                                                          \
+        PF_K4_ENTRADA(P, XEOB, XERR)                                              \
+        {                                                                         \
+            PF_K4_PAREJA(P, XERR)                                                 \
+            size_t opos_ = (size_t)(P##out - P##base);                            \
+            if (PF_UNLIKELY(P##trk && (size_t)dist_ > opos_ + PF_WIN_SIZE)) goto XERR; \
+            P##bb = b_ >> dtot_;                                                  \
+            P##cnt -= (int)(ltot_ + dtot_);                                       \
+            PF_K4_REFILL(P);                                                      \
+            P##e = P##lt[P##bb & PF_LIT_MASK];                                    \
+            if (PF_UNLIKELY(P##trk && (size_t)dist_ > opos_)) {                   \
+                int64_t si_ = (int64_t)opos_ - (int64_t)dist_;                    \
+                for (uint32_t k_ = 0; k_ < mlen_; k_++, si_++) {                  \
+                    uint16_t v_;                                                  \
+                    if (si_ < 0) {                                                \
+                        v_ = (uint16_t)(PF_MARKER_BIT                             \
+                             | (uint32_t)((int64_t)PF_WIN_SIZE + si_));           \
+                        P##lmp = (int64_t)opos_ + (int64_t)k_;                    \
+                    } else {                                                      \
+                        v_ = P##base[si_];                                        \
+                        if (v_ & PF_MARKER_BIT) P##lmp = (int64_t)opos_ + (int64_t)k_; \
+                    }                                                             \
+                    P##out[k_] = v_;                                              \
+                }                                                                 \
+            } else {                                                              \
+                PF_COPIA(P##out, dist_, mlen_);                                   \
+                if (P##trk) {                                                     \
+                    uint16_t t_[8];                                               \
+                    uint32_t acc_ = 0;                                            \
+                    memcpy(t_, P##out, sizeof(t_));                               \
+                    for (uint32_t k_ = 0; k_ < 8u; k_++) {                        \
+                        acc_ |= (uint32_t)t_[k_] & (0u - (uint32_t)(k_ < mlen_)); \
+                    }                                                             \
+                    if (PF_UNLIKELY(mlen_ > 8u)) {                                \
+                        for (uint32_t k_ = 8u; k_ < mlen_; k_++) acc_ |= P##out[k_]; \
+                    }                                                             \
+                    if (acc_ & PF_MARKER_BIT) {                                   \
+                        P##lmp = (int64_t)opos_ + (int64_t)mlen_ - 1;             \
+                    }                                                             \
+                }                                                                 \
+            }                                                                     \
+            P##out += mlen_;                                                      \
+        }                                                                         \
+        PF_K4_LITERAL(P)                                                          \
+    } while (0)
+
+/* Limite de capacidad del carril: sin seguimiento, el del bucle rapido
+ * (out_p >= out_safe_end); con seguimiento, el del generico
+ * (out_pos + 280 > spec_cap, es decir out_p > out_safe_end). */
+#define PF_K35_OUTLIM(L) ((L)->out_safe_end + ((L)->trk ? 1 : 0))
+
+/* Como pf_k4_dual_run, con carriles que pueden ir con seguimiento (trk). Se
+ * usa cuando al menos uno de los dos lo lleva. Mismos codigos de retorno y
+ * mismas garantias: el carril que sale queda en frontera de simbolo (EOB ya
+ * consumido; error, cola y capacidad sin consumir). */
+static PF_K4_NOINLINE int pf_k35_dual_run(pf_k4_lane *A, pf_k4_lane *B) {
+    PF_K4_CARGA(a, A);
+    uint16_t *aoutlim = PF_K35_OUTLIM(A);
+    uint16_t *abase = A->base;
+    int64_t almp = A->lmp;
+    const int atrk = A->trk;
+    uint32_t ae = A->e;
+
+    PF_K4_CARGA(b, B);
+    uint16_t *boutlim = PF_K35_OUTLIM(B);
+    uint16_t *bbase = B->base;
+    int64_t blmp = B->lmp;
+    const int btrk = B->trk;
+    uint32_t be = B->e;
+
+    int rc;
+    for (;;) {
+        if (PF_UNLIKELY(ain > ainsafe))   { rc = PF_K4_TAIL; goto save; }
+        if (PF_UNLIKELY(aout >= aoutlim)) { rc = PF_K4_CAP; goto save; }
+        if (PF_UNLIKELY(bin > binsafe))   { rc = PF_K4_TAIL | PF_K4_LANE_B; goto save; }
+        if (PF_UNLIKELY(bout >= boutlim)) { rc = PF_K4_CAP | PF_K4_LANE_B; goto save; }
+        PF_K35_STEP(a, a_eob, a_err);
+        PF_K35_STEP(b, b_eob, b_err);
+    }
+a_eob: rc = PF_K4_EOB; goto save;
+a_err: rc = PF_K4_ERR; goto save;
+b_eob: rc = PF_K4_EOB | PF_K4_LANE_B; goto save;
+b_err: rc = PF_K4_ERR | PF_K4_LANE_B; goto save;
+save:
+    PF_K4_GUARDA(a, A); A->lmp = almp;
+    PF_K4_GUARDA(b, B); B->lmp = blmp;
+    return rc;
+}
+
+/* Un solo carril (tramo suelto o superviviente de un par roto). */
+static PF_K4_NOINLINE int pf_k35_solo_run(pf_k4_lane *A) {
+    PF_K4_CARGA(a, A);
+    uint16_t *aoutlim = PF_K35_OUTLIM(A);
+    uint16_t *abase = A->base;
+    int64_t almp = A->lmp;
+    const int atrk = A->trk;
+    uint32_t ae = A->e;
+
+    int rc;
+    for (;;) {
+        if (PF_UNLIKELY(ain > ainsafe))   { rc = PF_K4_TAIL; goto save; }
+        if (PF_UNLIKELY(aout >= aoutlim)) { rc = PF_K4_CAP; goto save; }
+        PF_K35_STEP(a, a_eob, a_err);
+    }
+a_eob: rc = PF_K4_EOB; goto save;
+a_err: rc = PF_K4_ERR; goto save;
+save:
+    PF_K4_GUARDA(a, A); A->lmp = almp;
+    return rc;
+}
+
+/* ============================ decodificador reanudable ============================ */
+
+enum {
+    PF_K4_ST_HDR = 0,   /* leer cabecera del siguiente bloque en pos */
+    PF_K4_ST_FAST,      /* suspendido a la entrada (o dentro) del bucle rapido */
+    PF_K4_ST_GEN,       /* dentro de un bloque, en el bucle generico */
+    PF_K4_ST_BLKEND,    /* EOB consumido; falta calcular pos y las paradas */
+    PF_K4_ST_DONE       /* terminado; rc = lo que devolveria pf_spec_and_zng_decode */
+    , PF_K4_ST_TFAST    /* suspendido en frontera de simbolo, dentro de un
+                         * bloque, con track_markers == true; L listo para
+                         * pf_k35_dual_run / pf_k35_solo_run (L.trk == 1) */
+};
+
+#define PF_K4_ST_IS_LANE(s) ((s) == PF_K4_ST_FAST || (s) == PF_K4_ST_TFAST)
+
+/* Locales de pf_spec_and_zng_decode hechos persistentes. Los campos de L solo
+ * son significativos en los estados FAST, GEN y BLKEND. */
+typedef struct pf_k4_dec {
+    pf_k4_lane      L;
+    pf_chunk_state *c;
+    const uint8_t  *buf;
+    size_t          buf_len;
+    const size_t   *stop_bits;
+    int             n_stops;
+    bool            is_last_thread;
+    bool            track_markers;
+    size_t          wave_target_bit;
+    int             fd;
+    size_t          file_buf_base_off;
+    size_t          file_end_off;
+    size_t          pos;
+    size_t          out_pos;
+    int64_t         last_marker_pos;
+    int             stop_idx;
+    unsigned        bfinal;
+    int             st;
+    int             rc;
+} pf_k4_dec;
+
+/* Mismos argumentos que pf_decode_one_spec_chunk pasa a pf_spec_and_zng_decode,
+ * y mismos valores iniciales de sus locales. Requiere c->cand_found. */
+static void pf_k4_dec_init(pf_k4_dec *d, pf_pool *pool, int k, const size_t *local_stops) {
+    pf_chunk_state *c = &pool->chunks[k];
+    int first_stop_idx = k + 1;
+    while (first_stop_idx < pool->k_act && local_stops[first_stop_idx] == 0) {
+        first_stop_idx++;
+    }
+    bool is_last_active = (first_stop_idx >= pool->k_act);
+    memset(d, 0, sizeof(*d));
+    d->c = c;
+    d->buf = pool->wave_buf;
+    d->buf_len = pool->wave_buf_len;
+    d->stop_bits = local_stops;
+    d->n_stops = pool->k_act;
+    d->is_last_thread = (k == pool->k_act - 1) || is_last_active;
+    d->wave_target_bit = pool->wave_target_bit;
+    d->fd = pool->fd;
+    d->file_buf_base_off = pool->file_buf_base_off;
+    d->file_end_off = pool->file_end_off;
+    d->pos = c->cand_bit;
+    d->last_marker_pos = -1;
+    d->track_markers = true;
+    d->stop_idx = c->thread_idx + 1;
+    d->st = PF_K4_ST_HDR;
+}
+
+/* Transcripcion reanudable de pf_spec_and_zng_decode (mismo orden de
+ * comprobaciones, mismos `return -1` -> l_fail, mismas escrituras en *c).
+ * solo == false: se suspende en ST_FAST al llegar a la entrada del bucle
+ *                rapido (tras la recarga inicial y la carga de e), para que el
+ *                conductor de pares lo avance con el kernel dual.
+ * solo == true : ejecuta el bucle rapido de un carril, hasta DONE.
+ * Nunca relee entrada: reanuda exactamente desde (in_p, bb, cnt, e, out_p). */
+static PF_K4_NOINLINE void pf_k4_drive(pf_k4_dec *d, bool solo) {
+    if (d->st == PF_K4_ST_DONE) return;
+
+    pf_chunk_state *c = d->c;
+    const uint8_t *buf = d->buf;
+    const size_t buf_len = d->buf_len;
+    const size_t bit_limit = buf_len * 8u;
+    const size_t *stop_bits = d->stop_bits;
+    const int n_stops = d->n_stops;
+    const bool is_last_thread = d->is_last_thread;
+    const size_t wave_target_bit = d->wave_target_bit;
+    const uint8_t *in_end = buf + buf_len;
+    const uint8_t *in_safe_end = (buf_len >= 16u) ? (in_end - 16u) : buf;
+
+    size_t pos = d->pos;
+    size_t out_pos = d->out_pos;
+    int64_t last_marker_pos = d->last_marker_pos;
+    bool track_markers = d->track_markers;
+    int stop_idx = d->stop_idx;
+    unsigned bfinal = d->bfinal;
+    const pf_lit_huff *lh = d->L.lh;
+    const pf_dist_huff *dh = d->L.dh;
+    const uint8_t *in_p = d->L.in_p;
+    uint64_t bb = d->L.bb;
+    int cnt = d->L.cnt;
+    uint16_t *out_p = d->L.out_p;
+    uint16_t *out_safe_end = d->L.out_safe_end;
+    uint32_t e = d->L.e;
+    int st = PF_K4_ST_DONE;
+
+    switch (d->st) {
+    case PF_K4_ST_FAST:   goto l_fast;
+    case PF_K4_ST_GEN:    goto l_gen;
+    case PF_K4_ST_BLKEND: goto l_blkend;
+    case PF_K4_ST_TFAST:
+        /* El kernel dual pudo avanzar este carril sin que saliera por el. */
+        last_marker_pos = d->L.lmp;
+        goto l_tfast;
+    default:              goto l_hdr;
+    }
+
+l_hdr:
+    {
+        if (pos + 3u > bit_limit) goto l_fail;
+        uint32_t hdr = pf_read_bits(buf, buf_len, &pos, bit_limit, 3);
+        if (hdr == UINT32_MAX) goto l_fail;
+        bfinal = hdr & 1u;
+        unsigned btype = (hdr >> 1) & 3u;
+        if (btype == 3u) goto l_fail;
+
+        if (btype == 0u) {
+            size_t byte_p = (pos + 7u) >> 3;
+            if (byte_p + 4u > buf_len) goto l_fail;
+            uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
+            uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
+            if (slen != (uint16_t)(~snlen)) goto l_fail;
+            byte_p += 4u;
+            if (byte_p + (size_t)slen > buf_len) goto l_fail;
+            if (pf_ensure_spec_cap(c, out_pos + (size_t)slen) != 0) goto l_fail;
+            uint16_t *dst_p = c->spec_buf + out_pos;
+            const uint8_t *src_p = buf + byte_p;
+            for (uint32_t i = 0; i < slen; i++) dst_p[i] = src_p[i];
+            out_pos += slen;
+            pos = (byte_p + (size_t)slen) * 8u;
+            goto l_post;
+        }
+
+        lh = &pf_fixed_lit;
+        dh = &pf_fixed_dist;
+        if (btype == 2u) {
+            if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &c->lit_h, &c->dist_h) != 0) {
+                goto l_fail;
+            }
+            lh = &c->lit_h;
+            dh = &c->dist_h;
+        }
+
+        if (pf_ensure_spec_cap(c, out_pos + 65536u) != 0) goto l_fail;
+
+        in_p = buf + (pos >> 3);
+        unsigned bit_rem = (unsigned)(pos & 7u);
+        bb = 0;
+        cnt = 0;
+        if (in_p + 8 <= in_end) {
+            bb = pf_load_le64(in_p) >> bit_rem;
+            in_p += 8;
+            cnt = 64 - (int)bit_rem;
+        } else {
+            size_t rem = (in_p < in_end) ? (size_t)(in_end - in_p) : 0;
+            uint64_t w = 0;
+            for (size_t i = 0; i < rem; i++) w |= (uint64_t)in_p[i] << (i * 8u);
+            bb = w >> bit_rem;
+            in_p += rem;
+            cnt = (int)(rem * 8u) - (int)bit_rem;
+            if (cnt < 0) cnt = 0;
+        }
+
+        if (track_markers && out_pos >= 65536u &&
+            last_marker_pos >= (int64_t)out_pos - (int64_t)PF_WIN_SIZE) {
+            track_markers = false;
+        }
+
+        if (track_markers || out_pos < PF_WIN_SIZE) goto l_gen;
+
+        /* Entrada del bucle rapido. */
+        out_p = c->spec_buf + out_pos;
+        out_safe_end = c->spec_buf + ((c->spec_cap >= 280u) ? (c->spec_cap - 280u) : 0u);
+        if (in_p <= in_safe_end && cnt < 56) {
+            bb |= pf_load_le64(in_p) << cnt;
+            in_p += (63 - cnt) >> 3;
+            cnt |= 56;
+        }
+        e = lh->table[bb & PF_LIT_MASK];
+        if (!solo) {
+            st = PF_K4_ST_FAST;
+            goto l_save;
+        }
+    }
+
+l_fast:
+    {
+        /* Bucle rapido de un carril, el de pf_spec_and_zng_decode con
+         * return -1 -> l_fail y goto block_done -> l_blkend. */
+        uint16_t *spec = c->spec_buf;
+        const uint32_t * restrict ltab = lh->table;
+        const uint32_t * restrict dtab = dh->table;
+        while (in_p <= in_safe_end) {
+            if (PF_UNLIKELY(out_p >= out_safe_end)) {
+                out_pos = (size_t)(out_p - spec);
+                if (pf_ensure_spec_cap(c, out_pos + 65536u) != 0) goto l_fail;
+                spec = c->spec_buf;
+                out_p = spec + out_pos;
+                out_safe_end = spec + (c->spec_cap - 280u);
+            }
+            if ((int32_t)e < 0) {
+                int len = (int)(e & 15u);
+                bb >>= len;
+                cnt -= len;
+                *out_p++ = (uint8_t)(e >> 8);
+                e = ltab[bb & PF_LIT_MASK];
+                if ((int32_t)e < 0) {
+                    len = (int)(e & 15u);
+                    bb >>= len;
+                    cnt -= len;
+                    *out_p++ = (uint8_t)(e >> 8);
+                    if (cnt < 56) {
+                        bb |= pf_load_le64(in_p) << cnt;
+                        in_p += (63 - cnt) >> 3;
+                        cnt |= 56;
+                    }
+                    e = ltab[bb & PF_LIT_MASK];
+                    continue;
+                }
+                if (cnt < 56) {
+                    bb |= pf_load_le64(in_p) << cnt;
+                    in_p += (63 - cnt) >> 3;
+                    cnt |= 56;
+                }
+            }
+            if (PF_UNLIKELY(e & PF_ENTRY_SUB)) {
+                uint32_t sb = e & 15u;
+                uint32_t soff = (e >> 16) & 0x3FFFu;
+                e = ltab[soff + ((bb >> PF_LIT_BITS) & ((1u << sb) - 1u))];
+                if ((int32_t)e < 0) {
+                    int len = (int)(e & 15u);
+                    bb >>= len;
+                    cnt -= len;
+                    *out_p++ = (uint8_t)(e >> 8);
+                    if (cnt < 56) {
+                        bb |= pf_load_le64(in_p) << cnt;
+                        in_p += (63 - cnt) >> 3;
+                        cnt |= 56;
+                    }
+                    e = ltab[bb & PF_LIT_MASK];
+                    continue;
+                }
+            }
+            if (PF_UNLIKELY(e == 0)) goto l_fail;
+            if (PF_UNLIKELY(e & PF_ENTRY_EOB)) {
+                int len = (int)(e & 15u);
+                bb >>= len;
+                cnt -= len;
+                out_pos = (size_t)(out_p - spec);
+                goto l_blkend;
+            }
+            uint32_t llen = e & 15u;
+            uint32_t lex = (e >> PF_EXTRA_SHIFT) & 15u;
+            uint32_t mlen = (e >> 16) & 511u;
+            /* Un solo desplazamiento por el total [8:4]; los extra solo
+             * aportan valor, no posicion. */
+            mlen += (uint32_t)(bb >> llen) & ((1u << lex) - 1u);
+            uint32_t ltot = (e >> 4) & 31u;
+            bb >>= ltot;
+            cnt -= (int)ltot;
+
+            if (PF_UNLIKELY(dh->non_zero == 0)) goto l_fail;
+            uint32_t de = dtab[bb & PF_DIST_MASK];
+            if (PF_UNLIKELY(de & PF_ENTRY_LIT)) {
+                uint32_t sb = de & 15u;
+                uint32_t soff = (de >> 16) & 0x3FFFu;
+                de = dtab[soff + ((bb >> PF_DIST_BITS) & ((1u << sb) - 1u))];
+            }
+            if (PF_UNLIKELY(de == 0)) goto l_fail;
+            uint32_t dlen = de & 15u;
+            uint32_t dex = (de >> PF_EXTRA_SHIFT) & 15u;
+            uint32_t dbase = (de >> 16) & 0x7FFFu;
+            uint32_t dist = dbase + (uint32_t)((bb >> dlen) & ((1ULL << dex) - 1ULL));
+            uint32_t dtot = (de >> 4) & 31u;
+            bb >>= dtot;
+            cnt -= (int)dtot;
+
+            if (PF_LIKELY(cnt < 56)) {
+                bb |= pf_load_le64(in_p) << cnt;
+                in_p += (63 - cnt) >> 3;
+                cnt |= 56;
+            }
+            e = ltab[bb & PF_LIT_MASK];
+
+            PF_COPIA(out_p, dist, mlen);
+            out_p += mlen;
+        }
+        out_pos = (size_t)(out_p - spec);
+    }
+
+l_gen:
+    {
+        /* Bucle generico. */
+        const uint32_t * restrict ltab = lh->table;
+        const uint32_t * restrict dtab = dh->table;
+        for (;;) {
+            /* Frontera de simbolo con seguimiento activo y entrada de sobra:
+             * el resto del bloque va por el carril con seguimiento. Las
+             * comprobaciones de capacidad y de error del generico las repite
+             * el kernel en el mismo orden. */
+            if (track_markers &&
+                buf_len >= 16u && in_p <= in_safe_end && c->spec_cap >= 280u) {
+                goto l_tfast_enter;
+            }
+            if (PF_UNLIKELY(out_pos + 280u > c->spec_cap)) {
+                if (pf_ensure_spec_cap(c, out_pos + 65536u) != 0) goto l_fail;
+            }
+            if (cnt < 56) {
+                if (in_p + 8 <= in_end) {
+                    bb |= pf_load_le64(in_p) << cnt;
+                    in_p += (63 - cnt) >> 3;
+                    cnt |= 56;
+                } else {
+                    while (cnt <= 56 && in_p < in_end) {
+                        bb |= (uint64_t)(*in_p++) << cnt;
+                        cnt += 8;
+                    }
+                }
+            }
+            uint32_t ge = pf_lookup_lit(ltab, bb);
+            if (PF_UNLIKELY(ge == 0)) goto l_fail;
+            int len = (int)(ge & 15u);
+            if (PF_UNLIKELY(cnt < len)) goto l_fail;
+            bb >>= len;
+            cnt -= len;
+            if (ge & PF_ENTRY_LIT) {
+                c->spec_buf[out_pos++] = (uint8_t)(ge >> 8);
+            } else if (ge & PF_ENTRY_EOB) {
+                goto l_blkend;
+            } else {
+                uint32_t lex = (ge >> PF_EXTRA_SHIFT) & 15u;
+                uint32_t lbase = (ge >> 16) & 511u;
+                if (PF_UNLIKELY(cnt < (int)lex)) goto l_fail;
+                uint32_t ex = (uint32_t)(bb & ((1ULL << lex) - 1ULL));
+                bb >>= lex;
+                cnt -= (int)lex;
+                uint32_t mlen = lbase + ex;
+
+                if (PF_UNLIKELY(dh->non_zero == 0)) goto l_fail;
+                if (cnt < 28) {
+                    if (in_p + 8 <= in_end) {
+                        bb |= pf_load_le64(in_p) << cnt;
+                        in_p += (63 - cnt) >> 3;
+                        cnt |= 56;
+                    } else {
+                        while (cnt <= 56 && in_p < in_end) {
+                            bb |= (uint64_t)(*in_p++) << cnt;
+                            cnt += 8;
+                        }
+                    }
+                }
+                uint32_t de = pf_lookup_dist(dtab, bb);
+                if (PF_UNLIKELY(de == 0)) goto l_fail;
+                int dlen = (int)(de & 15u);
+                uint32_t dex = (de >> PF_EXTRA_SHIFT) & 15u;
+                uint32_t dbase = (de >> 16) & 0x7FFFu;
+                if (PF_UNLIKELY(cnt < dlen + (int)dex)) goto l_fail;
+                bb >>= dlen;
+                cnt -= dlen;
+                uint32_t dist = dbase + (uint32_t)(bb & ((1ULL << dex) - 1ULL));
+                bb >>= dex;
+                cnt -= (int)dex;
+
+                int64_t sidx = (int64_t)out_pos - (int64_t)dist;
+                if (PF_UNLIKELY(sidx < -(int64_t)PF_WIN_SIZE)) goto l_fail;
+
+                uint16_t *dst_p = c->spec_buf + out_pos;
+                if (sidx >= 0) {
+                    const uint16_t *src_p = c->spec_buf + sidx;
+                    if (!track_markers || sidx > last_marker_pos) {
+                        if (dist >= 8u && mlen <= 8u) {
+                            memcpy(dst_p, src_p, 16u);
+                        } else if (dist >= mlen) {
+                            memcpy(dst_p, src_p, (size_t)mlen * sizeof(uint16_t));
+                        } else {
+                            for (uint32_t k = 0; k < mlen; k++) dst_p[k] = src_p[k];
+                        }
+                    } else {
+                        uint16_t or_acc = 0;
+                        for (uint32_t k = 0; k < mlen; k++) {
+                            uint16_t v = src_p[k];
+                            or_acc |= v;
+                            dst_p[k] = v;
+                        }
+                        if (or_acc & PF_MARKER_BIT) {
+                            last_marker_pos = (int64_t)(out_pos + mlen - 1u);
+                        }
+                    }
+                    out_pos += mlen;
+                } else {
+                    for (uint32_t k = 0; k < mlen; k++, sidx++) {
+                        uint16_t v;
+                        if (sidx < 0) {
+                            v = (uint16_t)(PF_MARKER_BIT | (uint32_t)((int64_t)PF_WIN_SIZE + sidx));
+                            last_marker_pos = (int64_t)out_pos;
+                        } else {
+                            v = c->spec_buf[sidx];
+                            if (v & PF_MARKER_BIT) last_marker_pos = (int64_t)out_pos;
+                        }
+                        c->spec_buf[out_pos++] = v;
+                    }
+                }
+            }
+        }
+    }
+
+l_tfast_enter:
+    /* Misma recarga que haria el generico aqui (in_p + 8 <= in_end se cumple
+     * porque in_p <= in_safe_end) y carga de e: invariante de entrada del
+     * kernel (cnt >= 56, e = ltab[bb & mask]). No se consume nada. */
+    out_p = c->spec_buf + out_pos;
+    out_safe_end = c->spec_buf + (c->spec_cap - 280u);
+    if (cnt < 56) {
+        bb |= pf_load_le64(in_p) << cnt;
+        in_p += (63 - cnt) >> 3;
+        cnt |= 56;
+    }
+    e = lh->table[bb & PF_LIT_MASK];
+    if (!solo) {
+        st = PF_K4_ST_TFAST;
+        goto l_save;
+    }
+
+l_tfast:
+    {
+        /* Carril con seguimiento en solitario, hasta que el bloque acabe, la
+         * entrada se agote (-> generico) o haya error. */
+        pf_k4_lane T;
+        memset(&T, 0, sizeof(T));
+        T.lh = lh;
+        T.dh = dh;
+        T.in_p = in_p;
+        T.in_safe_end = in_safe_end;
+        T.bb = bb;
+        T.cnt = cnt;
+        T.out_p = out_p;
+        T.out_safe_end = out_safe_end;
+        T.e = e;
+        T.base = c->spec_buf;
+        T.lmp = last_marker_pos;
+        T.trk = 1;
+        for (;;) {
+            int krc = pf_k35_solo_run(&T);
+            in_p = T.in_p;
+            bb = T.bb;
+            cnt = T.cnt;
+            out_p = T.out_p;
+            e = T.e;
+            last_marker_pos = T.lmp;
+            out_pos = (size_t)(out_p - c->spec_buf);
+            if (krc == PF_K4_EOB) goto l_blkend;
+            if (krc == PF_K4_TAIL) goto l_gen;
+            if (krc != PF_K4_CAP) goto l_fail;
+            /* Mismo realloc que el generico (out_pos + 280 > spec_cap). */
+            if (pf_ensure_spec_cap(c, out_pos + 65536u) != 0) goto l_fail;
+            out_p = c->spec_buf + out_pos;
+            out_safe_end = c->spec_buf + (c->spec_cap - 280u);
+            T.out_p = out_p;
+            T.out_safe_end = out_safe_end;
+            T.base = c->spec_buf;
+        }
+    }
+
+l_blkend:
+    pos = (size_t)(in_p - buf) * 8u - (size_t)cnt;
+
+l_post:
+    /* Paradas y fin. */
+    if (bfinal) {
+        c->hit_stream_end = true;
+        pf_fin_especulativo(c, pos, out_pos);
+        d->rc = 0;
+        st = PF_K4_ST_DONE;
+        goto l_save;
+    }
+
+    if (!is_last_thread) {
+        while (stop_idx < n_stops &&
+               (stop_bits[stop_idx] == 0 || pos > stop_bits[stop_idx])) {
+            stop_idx++;
+        }
+        if ((stop_idx < n_stops && pos == stop_bits[stop_idx]) ||
+            (stop_idx >= n_stops && pos >= wave_target_bit)) {
+            pf_fin_especulativo(c, pos, out_pos);
+            d->rc = 0;
+            st = PF_K4_ST_DONE;
+            goto l_save;
+        }
+    } else {
+        if (pos >= wave_target_bit) {
+            pf_fin_especulativo(c, pos, out_pos);
+            d->rc = 0;
+            st = PF_K4_ST_DONE;
+            goto l_save;
+        }
+    }
+
+    if (track_markers && out_pos >= PF_WIN_SIZE &&
+        (last_marker_pos < 0 || (int64_t)out_pos - last_marker_pos >= (int64_t)PF_WIN_SIZE)) {
+        for (size_t i = 0; i < PF_WIN_SIZE; i++) {
+            c->dict_tmp[i] = (uint8_t)c->spec_buf[out_pos - PF_WIN_SIZE + i];
+        }
+        size_t prefix_len = (last_marker_pos >= 0) ? (size_t)(last_marker_pos + 1) : 0u;
+        c->spec_prefix_len = prefix_len;
+        if (pf_ensure_out_cap(c, out_pos + 128u * 1024u) != 0) goto l_fail;
+        for (size_t i = prefix_len; i < out_pos; i++) {
+            c->out_buf[i] = (uint8_t)c->spec_buf[i];
+        }
+        d->rc = pf_zng_decode_from(c, buf, buf_len, pos, out_pos,
+                                   c->dict_tmp, PF_WIN_SIZE,
+                                   stop_bits, stop_idx, n_stops,
+                                   is_last_thread, wave_target_bit,
+                                   d->fd, d->file_buf_base_off, d->file_end_off,
+                                   NULL, NULL, 0);
+        st = PF_K4_ST_DONE;
+        goto l_save;
+    }
+    goto l_hdr;
+
+l_fail:
+    d->rc = -1;
+    st = PF_K4_ST_DONE;
+
+l_save:
+    d->pos = pos;
+    d->out_pos = out_pos;
+    d->last_marker_pos = last_marker_pos;
+    d->track_markers = track_markers;
+    d->stop_idx = stop_idx;
+    d->bfinal = bfinal;
+    d->L.lh = lh;
+    d->L.dh = dh;
+    d->L.in_p = in_p;
+    d->L.in_safe_end = in_safe_end;
+    d->L.bb = bb;
+    d->L.cnt = cnt;
+    d->L.out_p = out_p;
+    d->L.out_safe_end = out_safe_end;
+    d->L.e = e;
+    d->L.base = c->spec_buf;
+    d->L.lmp = last_marker_pos;
+    d->L.trk = (st == PF_K4_ST_TFAST) ? 1 : 0;
+    d->st = st;
+}
+
+/* Tras una salida del kernel dual por el carril d: el carril esta en frontera
+ * de simbolo; se resuelve con pf_k4_drive y vuelve a FAST (siguiente
+ * bloque) o termina. El otro carril no se toca. */
+static void pf_k4_after_kernel(pf_k4_dec *d, int code) {
+    pf_chunk_state *c = d->c;
+    /* Carril con seguimiento: EOB -> BLKEND y cola -> GEN siguen con
+     * track_markers == true y el last_marker_pos que deja el kernel. */
+    if (d->L.trk) d->last_marker_pos = d->L.lmp;
+    switch (code) {
+    case PF_K4_EOB:
+        d->out_pos = (size_t)(d->L.out_p - c->spec_buf);
+        d->st = PF_K4_ST_BLKEND;
+        pf_k4_drive(d, false);
+        break;
+    case PF_K4_TAIL:
+        d->out_pos = (size_t)(d->L.out_p - c->spec_buf);
+        d->st = PF_K4_ST_GEN;
+        pf_k4_drive(d, false);
+        break;
+    case PF_K4_CAP: {
+        /* El realloc del bucle rapido; despues el carril sigue donde estaba. */
+        size_t op = (size_t)(d->L.out_p - c->spec_buf);
+        if (pf_ensure_spec_cap(c, op + 65536u) != 0) {
+            d->rc = -1;
+            d->st = PF_K4_ST_DONE;
+            break;
+        }
+        d->L.out_p = c->spec_buf + op;
+        d->L.out_safe_end = c->spec_buf + (c->spec_cap - 280u);
+        d->L.base = c->spec_buf;
+        break;
+    }
+    default:
+        d->rc = -1;
+        d->st = PF_K4_ST_DONE;
+        break;
+    }
+}
+
+/* Dos tramos especulativos de la misma ola en un hilo. */
+static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local_stops) {
+    pf_chunk_state *ca = &pool->chunks[ka];
+    pf_chunk_state *cb = &pool->chunks[kb];
+    if (!ca->cand_found || !cb->cand_found) {
+        /* Degradacion: el que tenga candidato va por el decodificador normal. */
+        pf_decode_one_spec_chunk(pool, ka, local_stops);
+        pf_decode_one_spec_chunk(pool, kb, local_stops);
+        return;
+    }
+
+    pf_k4_dec A, B;
+    pf_k4_dec_init(&A, pool, ka, local_stops);
+    pf_k4_dec_init(&B, pool, kb, local_stops);
+    /* Prologos (marcadores, primeras ventanas, posible cesion a zlib), en
+     * serie: cada uno se detiene en la primera entrada al bucle rapido. */
+    pf_k4_drive(&A, false);
+    pf_k4_drive(&B, false);
+
+    while (PF_K4_ST_IS_LANE(A.st) && PF_K4_ST_IS_LANE(B.st)) {
+        /* Los dos sin seguimiento: kernel K4. Si alguno sigue
+         * marcadores: kernel K35 (el otro carril se comporta como en K4). */
+        const bool k35_trk = (A.st == PF_K4_ST_TFAST) || (B.st == PF_K4_ST_TFAST);
+        int rc = k35_trk ? pf_k35_dual_run(&A.L, &B.L) : pf_k4_dual_run(&A.L, &B.L);
+        pf_k4_after_kernel((rc & PF_K4_LANE_B) ? &B : &A, rc & 0xFF);
+    }
+
+    /* Par roto: el superviviente sigue solo con el bucle de un carril, sin releer. */
+    pf_k4_drive(&A, true);
+    pf_k4_drive(&B, true);
+    ca->err = A.rc;
+    cb->err = B.rc;
+}
+
+/* K35: tramo suelto por el decodificador reanudable en solitario (misma
+ * transcripcion que ya usa el superviviente de un par), para que su prologo
+ * tambien use el carril con seguimiento. Mismo contrato que
+ * pf_decode_one_spec_chunk: sin candidato no toca el tramo; c->err recibe el
+ * valor que devolveria pf_spec_and_zng_decode. */
+static void pf_k35_decode_single(pf_pool *pool, int k, const size_t *local_stops) {
+    pf_chunk_state *c = &pool->chunks[k];
+    if (!c->cand_found) return;
+    pf_k4_dec D;
+    pf_k4_dec_init(&D, pool, k, local_stops);
+    pf_k4_drive(&D, true);
+    c->err = D.rc;
+}
+
+/* ============================ plan y reparto ============================ */
+
+/* Plan por ola (hilo coordinador, antes de pf_dispatch_phase; inmutable
+ * durante DECODE). R tramos especulativos (1..k_act-1), W = t_act-1
+ * trabajadores. Se emparejan P = clamp(R - W, 0, R/2) tramos: el minimo que
+ * deja una sola ronda si R <= 2W; con R <= W no hay pares.
+ * Pares primero (unidades mas largas antes). */
+static void pf_k4_plan(pf_pool *pool) {
+    int R = pool->k_act - 1;
+    int W = pool->t_act - 1;
+    int P = 0;
+    if (R >= 2) {
+        if (W < 1) W = 1;
+        if (R > W) P = R - W;
+        if (P > R / 2) P = R / 2;
+    }
+    int n = 0, k = 1;
+    for (int i = 0; i < P; i++, k += 2) {
+        pool->k4_unit_a[n] = k;
+        pool->k4_unit_b[n] = k + 1;
+        n++;
+    }
+    for (; k <= R; k++) {
+        pool->k4_unit_a[n] = k;
+        pool->k4_unit_b[n] = -1;
+        n++;
+    }
+    pool->k4_n_units = n;
+    atomic_store_explicit(&pool->k4_next_unit, 0, memory_order_relaxed);
+}
+
+/* Sustituye al bucle `next_dec` de t1..n y de t0 cuando se une. Cada unidad se
+ * reclama con un fetch_add: sin carreras ni duplicados; ningun hilo espera a
+ * otro fuera de la barrera de la fase. */
+static void pf_k4_claim_loop(pf_pool *pool, const size_t *local_stops) {
+    for (;;) {
+        int u = atomic_fetch_add_explicit(&pool->k4_next_unit, 1, memory_order_relaxed);
+        if (u >= pool->k4_n_units) break;
+        int ka = pool->k4_unit_a[u];
+        int kb = pool->k4_unit_b[u];
+        if (kb < 0) {
+            pf_k35_decode_single(pool, ka, local_stops);
+        } else {
+            pf_k4_decode_pair(pool, ka, kb, local_stops);
+        }
+    }
+}

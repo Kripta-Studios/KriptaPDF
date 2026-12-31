@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Sin cargador de POSIX en Windows: solo lo pide src/kripta_ps_gpu_metal.inc para buscar Metal, que aquí no existe, y sin él
+/* Sin cargador de POSIX en Windows: solo lo pide src/funciones/kripta_ps_gpu_metal.inc para buscar Metal, que aquí no existe, y sin él
  * la CPU lo hace todo, como en Linux. */
 #ifndef KRIPTA_DLFCN_WINDOWS_H
 #define KRIPTA_DLFCN_WINDOWS_H

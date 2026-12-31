@@ -18,7 +18,7 @@
  * sitio en la imagen se sabe.
  * Solo vale para un barrido entero y sin fallos y con un marcador detrás. Con los datos rotos a propósito, lo que se lee de más
  * está acotado por los bloques de la imagen, no por lo que midan los datos. A la menor duda se hace
- * todo de nuevo con el lector de siempre, que es quien dice qué da un archivo roto. tests/jpeg_lectores.c compara los dos. */
+ * todo de nuevo con el lector de siempre, que es quien dice qué da un archivo roto. tests/imagen/jpeg_lectores.c compara los dos. */
 enum {
    JH_TROZO = JH_TROZO_BYTES,
    JH_TROZOS = 64,

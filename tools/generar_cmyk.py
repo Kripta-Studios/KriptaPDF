@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Genera src/kripta_cmyk.c: las tablas con que se pasa DeviceCMYK a RGB, sacadas de un perfil ICC.
+"""Genera src/color/kripta_cmyk.c: las tablas con que se pasa DeviceCMYK a RGB, sacadas de un perfil ICC.
 
-  python3 -I tools/generar_cmyk.py CGATS001Compat-v2-micro.icc > src/kripta_cmyk.c
+  python3 -I tools/generar_cmyk.py CGATS001Compat-v2-micro.icc > src/color/kripta_cmyk.c
 
 El perfil es CGATS001Compat-v2-micro.icc, de https://github.com/saucecontrol/Compact-ICC-Profiles (commit bdd8466, CC0 1.0):
 la caracterización CGATS TR 001 (offset SWOP) con el blanco y el negro ya llevados a los de D50, así que su conversión es la

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Genera src/kripta_cmaps.inc: los CMap predefinidos de ISO 32000-1 (9.7.5.2, tabla 118), menos Identity-H e Identity-V, que
+# Genera src/fuentes/kripta_cmaps.inc: los CMap predefinidos de ISO 32000-1 (9.7.5.2, tabla 118), menos Identity-H e Identity-V, que
 # no necesitan tabla, sacados de los de Adobe. De cada uno quedan los rangos de códigos, los de CID, los notdef, el modo de
 # escritura y el CMap del que parte; los rangos seguidos se juntan. Cada tabla va comprimida (zlib) por separado, con todos
 # los números en grupos de 7 bits, el más bajo primero y el bit alto a 1 si sigue otro:
@@ -87,7 +87,7 @@ for i, nombre in enumerate(nombres):
     tablas.append("static const uint8_t kf_cmap_%d[%d] = { /* %s */\n%s\n};" % (i, len(z), nombre, "\n".join(lineas + [linea])))
     filas.append('    {"%s", kf_cmap_%d, sizeof(kf_cmap_%d), %d},' % (nombre, i, i, len(b)))
 
-open(os.path.join(raiz, "src", "kripta_cmaps.inc"), "w", encoding="utf-8", newline="\n").write("""/* SPDX-License-Identifier: AGPL-3.0-only */
+open(os.path.join(raiz, "src", "fuentes", "kripta_cmaps.inc"), "w", encoding="utf-8", newline="\n").write("""/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Los CMap predefinidos de ISO 32000-1 (9.7.5.2, tabla 118) menos Identity-H e Identity-V, incluidos en kripta_fuentes.c.
  * GENERADO por el guion generar_cmaps de tools, donde está el formato: no editar a mano. %d bytes.
  *

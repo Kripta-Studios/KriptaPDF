@@ -43,7 +43,8 @@ def partir(t):
     return "".join(cod), com
 
 fallos = []
-ficheros = sorted(f for f in glob.glob(os.path.join(R, "src", "*")) + glob.glob(os.path.join(R, "include", "*")) if os.path.isfile(f))
+ficheros = sorted(f for f in glob.glob(os.path.join(R, "src", "*")) + glob.glob(os.path.join(R, "src", "*", "*")) + glob.glob(os.path.join(R, "include", "*"))
+                  if os.path.isfile(f) and os.path.join("src", "windows") not in f)
 src = {f: partir(open(f, encoding="utf-8", errors="replace").read()) for f in ficheros}
 perfil, _ = src[PERFIL]
 i_err = perfil.find("#error")

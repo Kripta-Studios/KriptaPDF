@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "kripta_profile.h" /* las macros KRIPTA_*, antes que nada */
-#include "kripta_x86.h" /* variantes y suma fundida de x86-64 */
+#include "sistema/kripta_x86.h" /* variantes y suma fundida de x86-64 */
 #ifndef BP_INTERNAL_H
 #define BP_INTERNAL_H
 
@@ -12,8 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "kripta_cmyk.h" /* DeviceCMYK a RGB */
-#include "kripta_prioridad.h" /* hilos con la prioridad del que llama */
+#include "color/kripta_cmyk.h" /* DeviceCMYK a RGB */
+#include "sistema/kripta_prioridad.h" /* hilos con la prioridad del que llama */
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -159,7 +159,7 @@ static inline void bp_soltar_proyeccion(const uint8_t *p, size_t n) {
 
 /* ==================== Arena / Memory Helpers ==================== */
 
-#include "kripta_reserva.h" /* malloc, calloc y realloc que cuentan lo que falla */
+#include "sistema/kripta_reserva.h" /* malloc, calloc y realloc que cuentan lo que falla */
 typedef struct bp_arena_block {
     struct bp_arena_block *next;
     size_t used;
@@ -766,7 +766,7 @@ typedef struct bp_shading_cache_entry {
     int usos;                  /* dibujos que la están leyendo */
 } bp_shading_cache_entry;
 
-struct bp_kf_cache; /* fuentes del documento (src/kripta_fuentes.c) */
+struct bp_kf_cache; /* fuentes del documento (src/fuentes/kripta_fuentes.c) */
 struct bp_t3_cache;
 void bp_t3_cache_liberar(struct bp_t3_cache *c);
 void bp_kf_cache_liberar(struct bp_kf_cache *c);
@@ -1974,7 +1974,7 @@ typedef struct bp_c1_fija {
 /* Lo que hace bp_rast_clip_caja con caja al recortar, sin máscara. Donde no aplica, la deja igual. */
 void bp_rast_clip_queda(const bp_path *path, bp_mat ctm, bool even_odd, int w, int h, int caja[4]);
 #if defined(KRIPTA_C1)
-#include "kripta_recortes_lote.h" /* lote de recortes y rellenos */
+#include "dibujo/kripta_recortes_lote.h" /* lote de recortes y rellenos */
 #endif
 /* Patrón de guiones de más de BP_GUIONES_CORTO longitudes. Va con dash_len > BP_GUIONES_CORTO (y sin dash_arr). El tramo i,
  * guion si es par, ocupa [suma[i], suma[i + 1]); con un número impar de longitudes hay dos vueltas seguidas. tinta[i]: lo
@@ -2082,7 +2082,7 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            bp_surface *surf, int num_threads, int depth);
 
 #if defined(KRIPTA_V4P) || defined(KRIPTA_V4G)
-#include "kripta_hilos.h" /* grupo de hilos y lote de trazos */
+#include "sistema/kripta_hilos.h" /* grupo de hilos y lote de trazos */
 #else
 /* Sin el grupo de hilos, el reparto es un bucle en serie. */
 static inline void bp_p_repartir(void (*fn)(void *arg, int i), void *arg, int n, int hilos) {
@@ -2091,9 +2091,9 @@ static inline void bp_p_repartir(void (*fn)(void *arg, int i), void *arg, int n,
 }
 #endif
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-#include "kripta_lienzo.h" /* lienzo diferido */
+#include "dibujo/kripta_lienzo.h" /* lienzo diferido */
 #endif
-#if defined(KRIPTA_FIJO_FRANJAS) /* FRANJAS: filas de las composiciones de K0; ver src/bp_rast.c */
+#if defined(KRIPTA_FIJO_FRANJAS) /* FRANJAS: filas de las composiciones de K0; ver src/dibujo/bp_rast.c */
 void *bp_fijo_sh23_preparar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict, bp_mat ctm, float alpha, bp_blend_mode bm);
 void bp_fijo_sh23_filas(const void *p, bp_surface *surf, int x0, int y0, int y1);
 void bp_fijo_sh23_liberar(void *p);
@@ -2104,7 +2104,7 @@ void bp_componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0
 void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float *smask_lum,
                              float group_alpha, bp_blend_mode bm, int r0, int r1);
 #endif
-#if defined(KRIPTA_FIJO_OBJSTM) /* FIJO: explorador de object streams; ver src/kripta_objstm_adelantado.inc */
+#if defined(KRIPTA_FIJO_OBJSTM) /* FIJO: explorador de object streams; ver src/documento/kripta_objstm_adelantado.inc */
 void *bp_fijo_explorar_ini(bp_doc *doc, const bp_val *resources, int num_threads);
 void bp_fijo_explorar_fin(void *ex);
 #endif

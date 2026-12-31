@@ -15,27 +15,27 @@ else()
 endif()
 
 add_library(kret_pdf_engine
-    src/bp_mesh_pat.c
-    src/bp_par_flate.c
-    src/bp_pdf.c
-    src/bp_ps.c
-    src/bp_rast.c
-    src/bp_render.c
-    src/bp_stream.c
-    src/bp_fax.c
-    src/kripta_fnt_prog.c
-    src/kripta_fuentes.c
-    src/kripta_arm.c
-    src/kripta_axial.c
-    src/kripta_cal.c
-    src/kripta_cifra.c
-    src/kripta_cmyk.c
-    src/kripta_inflado.c
-    src/kripta_jbig2.c
-    src/kripta_jpx.c
-    src/kripta_pila.c
-    src/kripta_reserva.c
-    src/kripta_x86.c
+    src/patrones/bp_mesh_pat.c
+    src/flujos/bp_par_flate.c
+    src/documento/bp_pdf.c
+    src/funciones/bp_ps.c
+    src/dibujo/bp_rast.c
+    src/contenido/bp_render.c
+    src/flujos/bp_stream.c
+    src/imagen/bp_fax.c
+    src/fuentes/kripta_fnt_prog.c
+    src/fuentes/kripta_fuentes.c
+    src/sistema/kripta_arm.c
+    src/funciones/kripta_axial.c
+    src/color/kripta_cal.c
+    src/documento/kripta_cifra.c
+    src/color/kripta_cmyk.c
+    src/flujos/kripta_inflado.c
+    src/imagen/kripta_jbig2.c
+    src/imagen/kripta_jpx.c
+    src/sistema/kripta_pila.c
+    src/sistema/kripta_reserva.c
+    src/sistema/kripta_x86.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)
 
@@ -94,25 +94,25 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         $<$<CONFIG:Release>:-ffast-math>
         $<$<CONFIG:Release>:-fno-finite-math-only>
     )
-    # Sin fundir a * b + c por su cuenta: solo lo haría en las copias para AVX2 (src/kripta_x86.h), y el mismo programa
+    # Sin fundir a * b + c por su cuenta: solo lo haría en las copias para AVX2 (src/sistema/kripta_x86.h), y el mismo programa
     # dibujaría distinto en una CPU sin ellas. Donde conviene fundir está escrito (BP_MAS y las demás).
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
         target_compile_options(kret_pdf_engine PRIVATE -ffp-contract=off)
         # Clang parte las sumas fundidas en un producto y una suma donde no hay FMA si las puede reordenar. Con esta opción, no;
-        # las demás sumas sí se reordenan: lo pide src/kripta_x86.h, que kripta_fnt_prog.c no lleva.
+        # las demás sumas sí se reordenan: lo pide src/sistema/kripta_x86.h, que kripta_fnt_prog.c no lleva.
         if(CMAKE_C_COMPILER_ID MATCHES "Clang")
             target_compile_options(kret_pdf_engine PRIVATE -fno-associative-math)
-            set_source_files_properties(src/kripta_fnt_prog.c PROPERTIES COMPILE_OPTIONS -fassociative-math)
+            set_source_files_properties(src/fuentes/kripta_fnt_prog.c PROPERTIES COMPILE_OPTIONS -fassociative-math)
         endif()
     elseif(CMAKE_SIZEOF_VOID_P EQUAL 4)
-        # Sin las barreras de src/kripta_x86.h, que allí no hacen nada: que no reordene ni funda, y el dibujo sea el mismo con
+        # Sin las barreras de src/sistema/kripta_x86.h, que allí no hacen nada: que no reordene ni funda, y el dibujo sea el mismo con
         # cualquier número de hilos.
         target_compile_options(kret_pdf_engine PRIVATE -ffp-contract=off -fno-associative-math)
     elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$" AND (CMAKE_C_COMPILER_ID STREQUAL "GNU" OR NOT APPLE))
         # Tampoco el color calibrado, como en x86-64: la tabla de una imagen grande y la cuenta de una pequeña casi siempre dan el
-        # mismo nivel, y fundidas se separaban en otros sitios, con GCC y con clang (tests/color_tabla.c). El clang de Apple se queda
+        # mismo nivel, y fundidas se separaban en otros sitios, con GCC y con clang (tests/color/color_tabla.c). El clang de Apple se queda
         # como estaba: allí la prueba pasa, y cambiarlo movería los colores.
-        set_source_files_properties(src/kripta_cal.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+        set_source_files_properties(src/color/kripta_cal.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
     endif()
     if(KRET_PDF_NATIVE_ARCH)
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
@@ -151,12 +151,14 @@ endif()
 if(PROJECT_IS_TOP_LEVEL)
     enable_testing()
 
-    # tests/<nombre>.c. Con FUENTE_PRIVADA, la prueba incluye archivos de src/ y se compila con las mismas opciones que
+    # tests/<tema>/<nombre>.c. Con FUENTE_PRIVADA, la prueba incluye archivos de src/ y se compila con las mismas opciones que
     # la biblioteca: lo que se prueba es ese código.
     function(kripta_prueba nombre)
         cmake_parse_arguments(PARSE_ARGV 1 P "FUENTE_PRIVADA" "" "")
         set(prueba kripta_${nombre})
-        add_executable(${prueba} tests/${nombre}.c)
+        file(GLOB fuente "${CMAKE_CURRENT_SOURCE_DIR}/tests/*/${nombre}.c")
+        add_executable(${prueba} ${fuente})
+        target_include_directories(${prueba} PRIVATE tests src)
         target_link_libraries(${prueba} PRIVATE kret_pdf_engine::kret_pdf_engine)
         if(WIN32)
             target_include_directories(${prueba} BEFORE PRIVATE tests/windows)

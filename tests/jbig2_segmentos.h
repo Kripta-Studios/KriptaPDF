@@ -4,7 +4,7 @@
 #ifndef KRIPTA_JBIG2_SEGMENTOS_H
 #define KRIPTA_JBIG2_SEGMENTOS_H
 
-/* El dibujo de tests/jbig2.c: un diccionario de símbolos aritmético, la región de texto que lo usa (40 x 32) y otra imagen
+/* El dibujo de tests/imagen/jbig2.c: un diccionario de símbolos aritmético, la región de texto que lo usa (40 x 32) y otra imagen
  * igual que no necesita ninguno. */
 static const char hex_globales[] =
     "000000020000000000002d000003fffdff02fefefe00000004000000044a7f4065ce8cc89ce6f176a4fa5a6591d295a035733dded39440b0";

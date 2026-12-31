@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Kripta Studios, 2026-12-20: tablas de datos para las fuentes incrustadas (src/kripta_fnt_prog.c y
- * src/kripta_fuentes.c). GENERADO: no editar a mano. Son datos de las especificaciones de Adobe (PDF 1.7
+/* Kripta Studios, 2026-12-20: tablas de datos para las fuentes incrustadas (src/fuentes/kripta_fnt_prog.c y
+ * src/fuentes/kripta_fuentes.c). GENERADO: no editar a mano. Son datos de las especificaciones de Adobe (PDF 1.7
  * anexo D, nota técnica 5176 «The Compact Font Format», Adobe Glyph List), volcados desde las tablas de
  * fontTools (https://github.com/fonttools/fonttools, licencia MIT).
  *

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Genera src/kripta_fnt_reserva.inc: las doce caras de reserva para las fuentes estándar sin incrustar, sacadas de
+# Genera src/fuentes/kripta_fnt_reserva.inc: las doce caras de reserva para las fuentes estándar sin incrustar, sacadas de
 # las URW base35, versión 20200910 (Nimbus Sans, Nimbus Roman y Nimbus Mono PS; AGPL-3.0, ver NOTICE). De cada una
 # quedan los contornos y los avances, sin tocar, de los caracteres de las codificaciones de PDF (Standard, WinAnsi
 # y MacRoman), el latín extendido A, el griego, el cirílico y los símbolos corrientes; se quitan las indicaciones de
@@ -39,7 +39,7 @@ TABLAS = ["CFF ", "cmap", "head", "hhea", "hmtx", "maxp"]
 
 
 def caracteres():
-    t = open(os.path.join(raiz, "src", "kripta_fnt_unicode.inc"), encoding="utf-8").read()
+    t = open(os.path.join(raiz, "src", "fuentes", "kripta_fnt_unicode.inc"), encoding="utf-8").read()
     u = {int(x, 16) for x in re.findall(r"\b0x([0-9A-F]{4})\b", t)} - {0}
     u |= set(range(0x100, 0x180)) | set(range(0x218, 0x21C))               # latín extendido A; S y T con coma
     u |= set(range(0x384, 0x3CF)) | set(range(0x400, 0x460)) | {0x490, 0x491}  # griego y cirílico
@@ -127,7 +127,7 @@ static const struct {
 %s
 }, kf_simbolos[2] = {{kf_simbolos_0, sizeof(kf_simbolos_0)}, {kf_simbolos_1, sizeof(kf_simbolos_1)}};
 """ % (glifos, total, "\n".join(arrays), tabla)
-    open(os.path.join(raiz, "src", "kripta_fnt_reserva.inc"), "w", encoding="utf-8", newline="\n").write(salida)
+    open(os.path.join(raiz, "src", "fuentes", "kripta_fnt_reserva.inc"), "w", encoding="utf-8", newline="\n").write(salida)
     print("%d glifos por cara, %d bytes en total" % (glifos, total))
 
 

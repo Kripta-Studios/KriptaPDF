@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# Genera src/kripta_anot_letras.inc: las letras y signos de fuera de WinAnsiEncoding que se escriben en los campos de
+# Genera src/contenido/kripta_anot_letras.inc: las letras y signos de fuera de WinAnsiEncoding que se escriben en los campos de
 # formulario sin apariencia, con su ancho en Helvetica y en Times (en Courier todas miden lo mismo) y su nombre de glifo. Son
-# las que están a la vez y con el mismo nombre en las doce caras de reserva del motor (src/kripta_fnt_reserva.inc) y en el
+# las que están a la vez y con el mismo nombre en las doce caras de reserva del motor (src/fuentes/kripta_fnt_reserva.inc) y en el
 # juego WGL4, que es el que traen las caras del sistema por las que se cambian; y, además, la S y la T con coma del rumano
 # y cuatro letras cirílicas con tilde, que no están en WGL4 pero sí en esas caras.
 #
@@ -30,7 +30,7 @@ def cara(texto, i):
 
 
 def main():
-    texto = open(os.path.join(raiz, "src", "kripta_fnt_reserva.inc"), encoding="utf-8").read()
+    texto = open(os.path.join(raiz, "src", "fuentes", "kripta_fnt_reserva.inc"), encoding="utf-8").read()
     caras = [cara(texto, i) for i in range(12)]
     winansi = {ord(c) for c in bytes(range(32, 256)).decode("cp1252", "ignore")}
     letras = sorted(u for u in (WGL4 | ADEMAS) - winansi if len({c.get(u, (0, i))[1] for i, c in enumerate(caras)}) == 1)
@@ -52,7 +52,7 @@ static const struct {
 %s
 };
 """ % (len(letras), "\n".join(filas))
-    open(os.path.join(raiz, "src", "kripta_anot_letras.inc"), "w", encoding="utf-8", newline="\n").write(salida)
+    open(os.path.join(raiz, "src", "contenido", "kripta_anot_letras.inc"), "w", encoding="utf-8", newline="\n").write(salida)
     print("%d letras" % len(letras))
 
 

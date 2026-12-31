@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Genera src/kripta_fnt_unicode.inc: el Unicode de cada código de las tres codificaciones base (Standard,
+# Genera src/fuentes/kripta_fnt_unicode.inc: el Unicode de cada código de las tres codificaciones base (Standard,
 # WinAnsi, MacRoman), derivado de las tablas de src/kripta_fnt_datos.h (los nombres de cada codificación y
 # la Adobe Glyph List) con la misma regla que kfp_unicode_de_nombre. Uso: tools/generar_unicode_base.py
 import os, re, sys
@@ -55,4 +55,4 @@ static const uint16_t kfd_unicode_base[3][256] = {
 %s
 };
 """ % "\n".join(filas)
-open(os.path.join(raiz, "src", "kripta_fnt_unicode.inc"), "w", encoding="utf-8").write(salida)
+open(os.path.join(raiz, "src", "fuentes", "kripta_fnt_unicode.inc"), "w", encoding="utf-8").write(salida)
