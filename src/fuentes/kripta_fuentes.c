@@ -1752,6 +1752,15 @@ static kf_prog *kf_prog_reserva(struct bp_kf_cache *c, kf_prog *p, const uint8_t
     return kf_prog_abrir(c, p, datos, n, false, KFP_PISTA_AUTO);
 }
 
+/* En la web las doce caras de la reserva no van dentro: son ficheros aparte, que se piden solo si hacen falta. */
+static inline kf_prog *kf_prog_reserva_web(struct bp_kf_cache *c, kf_prog *p, int cara) {
+    char ruta[32];
+    snprintf(ruta, sizeof(ruta), "/letras/reserva-%d.otf", cara);
+    return kf_prog_fichero(c, p, ruta, KF_MAX_PROG_BYTES);
+}
+#define KF_PROG_RESERVA(c, p, cara) \
+    (KRIPTA_WEB ? kf_prog_reserva_web(c, p, cara) : kf_prog_reserva(c, p, kf_reserva[cara].datos, kf_reserva[cara].n))
+
 /* El /BaseFont de fd sin la etiqueta de subconjunto; "" si no lo tiene. */
 static const char *kf_nombre(bp_doc *doc, bp_arena *arena, const bp_val *fd) {
     bp_val *bf = bp_dict_get_resolved(doc, arena, fd, "BaseFont");
@@ -1801,7 +1810,7 @@ static kf_prog *kf_prog_times(struct bp_kf_cache *c, bp_doc *doc, bp_arena *aren
     if (kf_prog_ya(c, clave, &p)) return p;
     p = kf_prog_nuevo(c, 0);
     if (!p) return NULL;
-    kf_prog_reserva(c, p, kf_reserva[cara].datos, kf_reserva[cara].n);
+    KF_PROG_RESERVA(c, p, cara);
     return kf_prog_acabar(c, p, clave);
 }
 
@@ -1829,7 +1838,7 @@ static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara
         if (k > 0 && (size_t)k < sizeof(ruta)) r = kf_prog_fichero(c, p, ruta, KF_MAX_PROG_BYTES);
     }
     if (!r && !p->sin_memoria) /* el sistema no la tiene ahí: una cara propia, y no en blanco */
-        kf_prog_reserva(c, p, kf_reserva[cara].datos, kf_reserva[cara].n);
+        KF_PROG_RESERVA(c, p, cara);
     return kf_prog_sistema_acabar(c, p, cara);
 }
 #else
@@ -1861,7 +1870,7 @@ static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara
         }
         if (!p->sin_memoria) atomic_store_explicit(&kf_desde[cara], q, memory_order_relaxed);
     }
-    if (!r && !p->sin_memoria) kf_prog_reserva(c, p, kf_reserva[cara].datos, kf_reserva[cara].n); /* el sistema no tiene ninguna */
+    if (!r && !p->sin_memoria) KF_PROG_RESERVA(c, p, cara); /* el sistema no tiene ninguna */
     return kf_prog_sistema_acabar(c, p, cara);
 }
 #endif
