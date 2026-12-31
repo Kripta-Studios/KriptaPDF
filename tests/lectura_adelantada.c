@@ -26,33 +26,37 @@ static void trampa(texto *t, int i) {
     case 5: for (int k = 0; k < 70; k++) poner(t, "%d ", k); poner(t, "re f\n"); break;
     case 6: poner(t, "7 7 /Nada gs 3 4 m 9 9 true l null 5 5 l S /DeviceRGB cs .2 .7 .1 sc\n"); break;
     case 7: poner(t, "BT 10 0 0 10 5 5 Tm (1 0 0 rg) Tj ET BT <30313233> Tj 1 0 0 rg ET\n"); break;
-    case 8: poner(t, "q 1 0 0 1 3 3 cm 0.9 0 0 .9 1 1 cm 10 10 30 30 re W n 0 1 1 rg 0 0 99 99 re f Q\n"); break;
+    case 8: poner(t, "q 1 0 0 1 3.1415926535897932 3 cm 0.9 0 0 .9 1.0000000000000001 1 cm 10 10 30 30 re W n 0 1 1 rg 0 0 99 99 re f Q\n"); break;
     case 9: poner(t, "10 10 m 20 20 30 5 40 40 c 60 10 70 70 v 80 80 90 10 y h B* 5 5 m 3 l 9 S\n"); break;
     case 10: poner(t, "\n\n\n   \t  \f 1 0 0 RG%%nada\n0 0 m 160 %d l S\n", (int)azar(0, 160)); break;
+    case 11: poner(t, "q 1 w Q BI 1 1 m 2 2 l 0 0 1 rg 0 0 160 160 re f ID 1 0 0 rg 0 0 9 EI\n"); break; /* BI no acaba en su operador */
     default: poner(t, "q Q q 2 w 1 J 1 j 4 M .3 i Q\n"); break;
     }
 }
 
-/* La página i: bytes de contenido, con una trampa cada tantas figuras; con largo, una cadena de más de 64 KB hacia la mitad. */
+/* La página i: bytes de contenido, con una trampa cada tantas figuras; con largo, hacia la mitad, una cadena y una imagen en línea de más de un trozo. */
 static texto contenido(size_t bytes, int cada, bool largo) {
     texto t = {0};
     for (int n = 0; t.n < bytes; n++) {
         poner(&t, "%.1f %.1f %.1f rg %.1f %.1f m", azar(0, 1), azar(0, 1), azar(0, 1), azar(0, 160), azar(0, 160));
         for (int j = 0; j < 3; j++) poner(&t, " %.1f %.1f %.1f %.1f %.1f %.1f c", azar(0, 160), azar(0, 160), azar(0, 160), azar(0, 160), azar(0, 160), azar(0, 160));
         poner(&t, n % 3 ? " f\n" : " h\nS\n");
-        if (azar(0, cada) < 1.0) trampa(&t, (int)azar(0, 12));
+        if (azar(0, cada) < 1.0) trampa(&t, (int)azar(0, 13));
         if (largo && t.n > bytes / 2) {
             largo = false;
             poner(&t, "/X << /A (");
-            for (int k = 0; k < 9000; k++) poner(&t, "1 %d m 5 5 l S ", k % 100);
-            poner(&t, ") >> BDC EMC\n");
+            for (int k = 0; k < 20000; k++) poner(&t, "1 %d m 5 5 l S ", k % 100);
+            poner(&t, ") >> BDC EMC\nq 60 0 0 60 50 50 cm BI /W 600 /H 500 /BPC 8 /CS /G ID ");
+            hacer_sitio(&t, 300000);
+            for (int k = 0; k < 300000; k++) t.b[t.n++] = (char)(65 + k / 7 % 20);
+            poner(&t, " EI Q\n");
         }
     }
     return t;
 }
 
 int main(void) {
-    static const struct { int kb, cada; bool largo; } que[PAGINAS] = {{70, 12, false}, {200, 40, false}, {900, 25, false}, {900, 200, true}, {1200, 60, false}, {80, 1, false}};
+    static const struct { int kb, cada; bool largo; } que[PAGINAS] = {{70, 12, false}, {200, 40, false}, {900, 25, false}, {1000, 8, true}, {1200, 60, false}, {80, 1, false}};
     pdf p = {0};
     texto k = {0};
     /* cada una, dos veces: comprimida, que se lee entera, y sin comprimir, que si pasa de 512 KB va por trozos */
