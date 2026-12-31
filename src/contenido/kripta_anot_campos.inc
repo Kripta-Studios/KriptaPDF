@@ -6,8 +6,9 @@
  *
  * bp_anot_campo escribe ese contenido en el espacio de usuario de la página. La fuente es una de las catorce estándar,
  * elegida por el nombre que da /DA (Courier, Times o, si no, Helvetica), con WinAnsiEncoding y, para las letras que no están ahí,
- * otra codificación de la misma fuente (kripta_anot_letras.inc: latín extendido, griego, cirílico y algunos signos). Si el valor de un
- * campo lleva alguna otra (árabe, chino...), no se escribe; en una FreeText o en el rótulo de un pulsador, en el sitio de cada una sale un recuadro vacío.
+ * otra codificación de la misma fuente (kripta_anot_letras.inc: latín extendido, griego, cirílico y algunos signos). Las chinas, japonesas y
+ * coreanas van en una fuente compuesta sin incrustar, que se dibuja como las de un PDF que no las lleva dentro (bp_kf_tiene). Si el valor de un
+ * campo lleva alguna otra (árabe, tailandés...) o no hay de dónde sacar una de ésas, no se escribe; en una FreeText o en el rótulo de un pulsador, en el sitio de cada una sale un recuadro vacío.
  * Los anchos para centrar, alinear a la derecha y partir líneas son los de
  * esas fuentes. Con cuerpo 0 (automático) el texto se ajusta al alto de la caja y, si no cabe, al ancho. Una anotación
  * FreeText sin apariencia (12.5.6.6) se escribe igual, como un campo de varias líneas: /Contents con su /DA y su /Q, el
@@ -17,15 +18,20 @@
 
 #include "contenido/kripta_anot_letras.inc"
 
-/* Las cuatro fuentes y, desde BP_CAMPO_MAS, las tres de texto con cada tanda de bp_campo_letras en los códigos desde BP_CAMPO_PRIMERO. */
+/* Las cuatro fuentes; desde BP_CAMPO_MAS, las tres de texto con cada tanda de bp_campo_letras en los códigos desde BP_CAMPO_PRIMERO; y desde
+ * BP_CAMPO_ASIA, dos por escritura (BP_SCRIPT_…): de palo seco y con serifa. */
 enum {
     BP_CAMPO_HELV = 0, BP_CAMPO_COUR, BP_CAMPO_TIMES, BP_CAMPO_ZADB, BP_CAMPO_MAS,
     BP_CAMPO_LETRAS = sizeof(bp_campo_letras) / sizeof(bp_campo_letras[0]),
     BP_CAMPO_FALTA = 256 + BP_CAMPO_LETRAS, /* una letra que no se sabe escribir */
     BP_CAMPO_PRIMERO = 33, BP_CAMPO_TANDA = 256 - BP_CAMPO_PRIMERO,
-    BP_CAMPO_FUENTES = BP_CAMPO_MAS + 3 * ((BP_CAMPO_LETRAS + BP_CAMPO_TANDA - 1) / BP_CAMPO_TANDA)
+    BP_CAMPO_ASIA = BP_CAMPO_MAS + 3 * ((BP_CAMPO_LETRAS + BP_CAMPO_TANDA - 1) / BP_CAMPO_TANDA),
+    BP_CAMPO_FUENTES = BP_CAMPO_ASIA + 8,
+    BP_CAMPO_ORIENTAL = 0x1100 /* desde aquí, el código es el propio carácter, de una de esas escrituras */
 };
-static const char *const bp_campo_nombre[] = {"KFh", "KFc", "KFt", "KFz", "KFh1", "KFc1", "KFt1", "KFh2", "KFc2", "KFt2"};
+_Static_assert(BP_CAMPO_FALTA < BP_CAMPO_ORIENTAL && BP_CAMPO_FUENTES <= 32, "los códigos y los bits de las fuentes");
+static const char *const bp_campo_nombre[] = {"KFh", "KFc", "KFt", "KFz", "KFh1", "KFc1", "KFt1", "KFh2", "KFc2", "KFt2",
+                                              "KFa0", "KFa1", "KFa2", "KFa3", "KFa4", "KFa5", "KFa6", "KFa7"};
 static const char *const bp_campo_base[BP_CAMPO_MAS] = {"Helvetica", "Courier", "Times-Roman", "ZapfDingbats"};
 _Static_assert(sizeof(bp_campo_nombre) / sizeof(bp_campo_nombre[0]) == BP_CAMPO_FUENTES, "un nombre por fuente");
 
@@ -61,7 +67,13 @@ static uint8_t bp_campo_a_winansi(uint32_t cp) {
     }
 }
 
-/* Escribe cp en o[*k]: su código en WinAnsi o, desde 256, 256 más su puesto en bp_campo_letras. false si no se sabe escribir. Lo que no
+/* ¿Es una letra o un signo del chino, el japonés o el coreano? Los que pasan de FFFF no caben en un código de aquí. */
+static bool bp_campo_oriental(uint32_t cp) {
+    return (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x2E80 && cp <= 0x9FFF && cp != 0x3000) || (cp >= 0xAC00 && cp <= 0xD7A3) ||
+           (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF01 && cp <= 0xFFE6);
+}
+
+/* Escribe cp en o[*k]: su código en WinAnsi o, desde 256, 256 más su puesto en bp_campo_letras; el de bp_campo_oriental, tal cual. false si no se sabe escribir. Lo que no
  * se ve (controles, marcas de dirección, espacios sin ancho) se salta. */
 static bool bp_campo_anadir(uint32_t cp, uint16_t *o, size_t *k) {
     unsigned c = bp_campo_a_winansi(cp);
@@ -76,6 +88,8 @@ static bool bp_campo_anadir(uint32_t cp, uint16_t *o, size_t *k) {
         c = '-';
     } else if (cp == 0x2028 || cp == 0x2029) {
         c = '\n';
+    } else if (bp_campo_oriental(cp)) {
+        c = cp;
     } else {
         size_t lo = 0, hi = BP_CAMPO_LETRAS;
         while (lo < hi) {
@@ -125,6 +139,9 @@ static size_t bp_campo_leer(const bp_val *v, uint16_t *o, size_t cap, bool enter
     return k;
 }
 
+/* Lo que mide una letra oriental: las de media anchura (el silabario japonés y el coreano), la mitad */
+#define BP_CAMPO_ORIENTAL_ANCHO(c) ((c) >= 0xFF61 && (c) <= 0xFFDC ? 500u : 1000u)
+
 /* El ancho de n letras de s (bp_campo_anadir) en la fuente, con cuerpo 1. */
 static double bp_campo_ancho(int fuente, const uint16_t *s, size_t n) {
     static const uint16_t helv[95] = {278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
@@ -139,9 +156,12 @@ static double bp_campo_ancho(int fuente, const uint16_t *s, size_t n) {
                                        278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541};
     static const char sin_tilde[65] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy";
     if (fuente == BP_CAMPO_COUR) {
-        size_t faltan = 0;
-        for (size_t i = 0; i < n; i++) faltan += s[i] == BP_CAMPO_FALTA;
-        return 0.6 * (double)(n - faltan) + BP_CAMPO_RECUADRO / 1000.0 * (double)faltan;
+        size_t faltan = 0, milesimas = 0;
+        for (size_t i = 0; i < n; i++) {
+            faltan += s[i] == BP_CAMPO_FALTA;
+            if (s[i] >= BP_CAMPO_ORIENTAL) milesimas += BP_CAMPO_ORIENTAL_ANCHO(s[i]) - 600u;
+        }
+        return 0.6 * (double)(n - faltan) + BP_CAMPO_RECUADRO / 1000.0 * (double)faltan + (double)(int64_t)milesimas / 1000.0;
     }
     const uint16_t *t = fuente == BP_CAMPO_TIMES ? times : helv;
     double w = 0.0;
@@ -149,6 +169,10 @@ static double bp_campo_ancho(int fuente, const uint16_t *s, size_t n) {
         unsigned c = s[i];
         if (c == BP_CAMPO_FALTA) {
             w += BP_CAMPO_RECUADRO;
+            continue;
+        }
+        if (c >= BP_CAMPO_ORIENTAL) {
+            w += BP_CAMPO_ORIENTAL_ANCHO(c);
             continue;
         }
         if (c >= 256) {
@@ -379,29 +403,30 @@ static const bp_val *bp_campo_opcion(bp_doc *doc, bp_anot_texto *t, const bp_val
     return v;
 }
 
-/* La tanda de bp_campo_letras en la que está c, desde 1; 0, WinAnsi; -1, BP_CAMPO_FALTA. */
-static int bp_campo_tanda(unsigned c) { return c < 256 ? 0 : c == BP_CAMPO_FALTA ? -1 : 1 + (int)(c - 256) / BP_CAMPO_TANDA; }
+/* La tanda de bp_campo_letras en la que está c, desde 1; 0, WinAnsi; -1, BP_CAMPO_FALTA; -2, oriental. */
+static int bp_campo_tanda(unsigned c) { return c >= BP_CAMPO_ORIENTAL ? -2 : c < 256 ? 0 : c == BP_CAMPO_FALTA ? -1 : 1 + (int)(c - 256) / BP_CAMPO_TANDA; }
 
-/* Escribe n letras de s (bp_campo_anadir) con esa fuente y ese cuerpo, en tantas cadenas como cambios de codificación haya. *puesta es la
- * que está puesta en el contenido, y las que se usan se apuntan en *fuentes. */
-static void bp_campo_cadena(bp_anot_texto *t, int fuente, double cuerpo, const uint16_t *s, size_t n, int *puesta, unsigned *fuentes) {
+/* Escribe n letras de s (bp_campo_anadir) con esa fuente y ese cuerpo, en tantas cadenas como cambios de codificación haya; las orientales, en
+ * la fuente `oriental`. *puesta es la que está puesta en el contenido, y las que se usan se apuntan en *fuentes. */
+static void bp_campo_cadena(bp_anot_texto *t, int fuente, int oriental, double cuerpo, const uint16_t *s, size_t n, int *puesta, unsigned *fuentes) {
     size_t i = 0;
     do {
         const int tanda = i < n ? bp_campo_tanda(s[i]) : 0;
-        const int f = tanda < 0 ? BP_CAMPO_ZADB : tanda ? BP_CAMPO_MAS + 3 * (tanda - 1) + fuente : fuente;
+        const int f = tanda == -2 ? oriental : tanda < 0 ? BP_CAMPO_ZADB : tanda ? BP_CAMPO_MAS + 3 * (tanda - 1) + fuente : fuente;
         const unsigned resta = tanda < 0 ? BP_CAMPO_FALTA - 'n' : tanda ? 256u + (unsigned)(tanda - 1) * BP_CAMPO_TANDA - BP_CAMPO_PRIMERO : 0;
         if (f != *puesta) bp_anot_poner(t, "/%s %.9g Tf ", bp_campo_nombre[f], cuerpo);
         *puesta = f;
         *fuentes |= 1u << f;
-        if (tanda < 0) bp_anot_poner(t, "1 Tr %.9g w ", 0.06 * cuerpo);
-        bp_anot_poner(t, "(");
-        for (; i < n && bp_campo_tanda(s[i]) == tanda; i++) {
+        if (tanda == -1) bp_anot_poner(t, "1 Tr %.9g w ", 0.06 * cuerpo);
+        bp_anot_poner(t, tanda == -2 ? "<" : "(");
+        for (; tanda == -2 && i < n && bp_campo_tanda(s[i]) == tanda; i++) bp_anot_poner(t, "%04x", (unsigned)s[i]);
+        for (; tanda != -2 && i < n && bp_campo_tanda(s[i]) == tanda; i++) {
             const unsigned c = s[i] - resta;
             if (c == '(' || c == ')' || c == '\\') bp_anot_poner(t, "\\%c", (int)c);
             else if (c < 0x20 || c >= 0x7F) bp_anot_poner(t, "\\%03o", c);
             else bp_anot_poner(t, "%c", (int)c);
         }
-        bp_anot_poner(t, tanda < 0 ? ") Tj 0 Tr " : ") Tj ");
+        bp_anot_poner(t, tanda == -2 ? "> Tj " : tanda < 0 ? ") Tj 0 Tr " : ") Tj ");
     } while (i < n);
 }
 
@@ -457,6 +482,78 @@ static void bp_campo_da(const bp_val *da, int *fuente, double *cuerpo, char *col
             (void)bp_con_punto(color, (int)strlen(color));
         }
     }
+}
+
+/* La escritura que dice un idioma (14.9.2.2), o -1. */
+static int bp_campo_idioma(const bp_val *l) {
+    if (!l || l->type != BP_VAL_STR || l->u.str.len < 2) return -1;
+    char s[12] = "";
+    for (size_t i = 0; i < l->u.str.len && i + 1 < sizeof(s); i++) s[i] = (char)(l->u.str.s[i] | 0x20); /* el guion se queda como está */
+    if (strncmp(s, "ja", 2) == 0) return BP_SCRIPT_JAPANESE;
+    if (strncmp(s, "ko", 2) == 0) return BP_SCRIPT_KOREAN;
+    if (strncmp(s, "zh", 2) != 0) return -1;
+    return strstr(s, "hant") || strstr(s, "tw") || strstr(s, "hk") || strstr(s, "mo") ? BP_SCRIPT_CHINESE_TRADITIONAL : BP_SCRIPT_CHINESE_SIMPLIFIED;
+}
+
+/* La fuente para las letras orientales de txt. Su escritura la da el silabario; si no hay, la colección de la fuente de /DA o el idioma del
+ * documento, y si tampoco, chino simplificado. Con serifa, si la de /DA es una Times. Si alguna letra no está en ninguna parte,
+ * con entero el campo se queda sin texto (*n a 0); si no, BP_CAMPO_FALTA en su sitio. */
+static int bp_campo_que_oriental(bp_doc *doc, bp_arena *ar, const bp_val *an, uint16_t *txt, size_t *n, bool entero) {
+    int escritura = -1;
+    for (size_t i = 0; i < *n && escritura < 0; i++) {
+        if ((txt[i] >= 0x3041 && txt[i] <= 0x30FA) || (txt[i] >= 0xFF66 && txt[i] <= 0xFF9D)) escritura = BP_SCRIPT_JAPANESE;
+        else if ((txt[i] >= 0xAC00 && txt[i] <= 0xD7A3) || (txt[i] >= 0x1100 && txt[i] <= 0x11FF) || (txt[i] >= 0x3131 && txt[i] <= 0x318E)) escritura = BP_SCRIPT_KOREAN;
+    }
+    const bp_val *cat = doc->root_obj_num > 0 ? bp_load_obj(doc, ar, doc->root_obj_num) : NULL;
+    if (cat && cat->type != BP_VAL_DICT) cat = NULL;
+    const bp_val *af = cat ? bp_dict_get_resolved(doc, ar, cat, "AcroForm") : NULL, *da = bp_campo_heredado(doc, ar, an, "DA");
+    if (af && af->type != BP_VAL_DICT) af = NULL;
+    if (!da && af) da = bp_dict_get_resolved(doc, ar, af, "DA");
+    char nombre[64] = "";
+    if (da && da->type == BP_VAL_STR) { /* lo que sigue a la última barra */
+        size_t b = da->u.str.len, k = 0;
+        while (b > 0 && da->u.str.s[b - 1] != '/') b--;
+        for (; b > 0 && b + k < da->u.str.len && k + 1 < sizeof(nombre) && (uint8_t)da->u.str.s[b + k] > ' '; k++) nombre[k] = da->u.str.s[b + k];
+        nombre[k] = '\0';
+    }
+    if (escritura < 0 && af && nombre[0]) {
+        static const char *const orden[] = {"Japan1", "GB1", "CNS1", "Korea1"};
+        const bp_val *f = bp_dict_get_resolved(doc, ar, bp_dict_get_resolved(doc, ar, bp_dict_get_resolved(doc, ar, af, "DR"), "Font"), nombre);
+        const bp_val *h = bp_dict_get_resolved(doc, ar, f, "DescendantFonts");
+        if (h && h->type == BP_VAL_ARRAY && h->u.arr.len > 0) h = bp_resolve(doc, ar, h->u.arr.items[0]);
+        const bp_val *o = bp_dict_get_resolved(doc, ar, bp_dict_get_resolved(doc, ar, h, "CIDSystemInfo"), "Ordering");
+        for (int k = 0; k < 4 && o && o->type == BP_VAL_STR; k++)
+            if (o->u.str.len == strlen(orden[k]) && memcmp(o->u.str.s, orden[k], o->u.str.len) == 0) escritura = k;
+    }
+    if (escritura < 0 && cat) escritura = bp_campo_idioma(bp_dict_get_resolved(doc, ar, cat, "Lang"));
+    /* si no lo dice nadie: letras muy corrientes que el chino simplificado escribe de otra forma, 們這個來說時會國為學對發過後還與經開關見長問無現實點電話機車門東語讀書寫愛讓體種應當顯臺灣 */
+    static const uint16_t tradicional[] = {
+        0x5011, 0x9019, 0x500B, 0x4F86, 0x8AAA, 0x6642, 0x6703, 0x570B, 0x70BA, 0x5B78, 0x5C0D, 0x767C, 0x904E, 0x5F8C, 0x9084, 0x8207, 0x7D93, 0x958B,
+        0x95DC, 0x898B, 0x9577, 0x554F, 0x7121, 0x73FE, 0x5BE6, 0x9EDE, 0x96FB, 0x8A71, 0x6A5F, 0x8ECA, 0x9580, 0x6771, 0x8A9E, 0x8B80, 0x66F8, 0x5BEB,
+        0x611B, 0x8B93, 0x9AD4, 0x7A2E, 0x61C9, 0x7576, 0x986F, 0x81FA, 0x7063};
+    for (size_t i = 0; i < *n && escritura < 0; i++)
+        for (size_t k = 0; k < sizeof(tradicional) / sizeof(tradicional[0]); k++)
+            if (txt[i] == tradicional[k]) escritura = BP_SCRIPT_CHINESE_TRADITIONAL;
+    if (escritura < 0) escritura = BP_SCRIPT_CHINESE_SIMPLIFIED;
+    int fuente;
+    double cuerpo;
+    char color[96];
+    bp_campo_da(da, &fuente, &cuerpo, color, sizeof(color));
+    const bool serifa = fuente == BP_CAMPO_TIMES;
+    for (size_t i = 0; i < *n; i++) {
+        if (txt[i] < BP_CAMPO_ORIENTAL || bp_kf_tiene(doc, escritura, serifa ? BP_FONT_SERIF : 0, txt[i])) continue;
+        if (entero) *n = 0;
+        else txt[i] = BP_CAMPO_FALTA;
+    }
+    return BP_CAMPO_ASIA + 2 * escritura + serifa;
+}
+
+/* ¿Puede empezar un renglón con esta letra oriental? No, si es un signo que cierra. */
+static bool bp_campo_empieza(unsigned c) {
+    static const uint16_t no[] = {0x3001, 0x3002, 0x3009, 0x300B, 0x300D, 0x300F, 0x3011, 0x3015, 0x30FC, 0xFF01, 0xFF09, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B, 0xFF1F, 0xFF3D, 0xFF5D};
+    for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); i++)
+        if (no[i] == c) return false;
+    return c >= BP_CAMPO_ORIENTAL;
 }
 
 /* El giro de /MK /R (12.5.6.19, tabla 189): en contra de las agujas y de 90 en 90 grados; otro valor no es un giro. Escribe la matriz que
@@ -558,6 +655,9 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
         if (texto && (ff & 8192))
             for (size_t i = 0; i < n; i++) txt[i] = '*';
     }
+    size_t orientales = 0;
+    while (orientales < n && txt[orientales] < BP_CAMPO_ORIENTAL) orientales++;
+    const int oriental = orientales < n ? bp_campo_que_oriental(doc, ar, an, txt, &n, !libre && !pulsador) : 0;
     if (!varias) { /* en una línea, los saltos son espacios */
         for (size_t i = 0; i < n; i++)
             if (txt[i] == '\n' || txt[i] == '\r') txt[i] = ' ';
@@ -601,7 +701,7 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
         bp_anot_poner(t, "BT /%s %.9g Tf %s%.9g %.9g Td ", bp_campo_nombre[BP_CAMPO_ZADB], c, color, r[0] + 0.5 * ancho - 0.4 * c,
                       r[1] + 0.5 * alto - 0.35 * c);
         int puesta = BP_CAMPO_ZADB;
-        bp_campo_cadena(t, BP_CAMPO_ZADB, c, txt, 1, &puesta, fuentes);
+        bp_campo_cadena(t, BP_CAMPO_ZADB, BP_CAMPO_ZADB, c, txt, 1, &puesta, fuentes);
         bp_anot_poner(t, "ET");
         return true;
     }
@@ -617,21 +717,22 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
         size_t i = 0;
         for (int lineas = 0; i < n && lineas < BP_CAMPO_LINEAS && y > r[1] - salto; lineas++) {
             /* hasta el salto, o hasta el último espacio que cabe */
-            size_t j = i, corte = 0;
+            size_t j = i, corte = 0, tras = 0; /* dónde se corta y dónde empieza el siguiente: tras el espacio, o en una letra oriental */
             double w = 0.0;
             while (j < n && txt[j] != '\n' && txt[j] != '\r') {
                 w += bp_campo_ancho(fuente, txt + j, 1) * c;
                 if (w > hueco && j > i) break;
-                if (txt[j] == ' ') corte = j;
+                if (txt[j] == ' ') corte = j, tras = j + 1;
+                else if (j > i && bp_campo_empieza(txt[j]) && corte != j) corte = tras = j;
                 j++;
             }
             size_t fin = j, sigue = j;
             if (j < n && (txt[j] == '\n' || txt[j] == '\r')) sigue = j + 1 + (size_t)(txt[j] == '\r' && j + 1 < n && txt[j + 1] == '\n');
-            else if (j < n && corte > i) fin = corte, sigue = corte + 1;
+            else if (j < n && corte > i) fin = corte, sigue = tras;
             const double lw = bp_campo_ancho(fuente, txt + i, fin - i) * c;
             const double x = alinea == 1 ? r[0] + 0.5 * (ancho - lw) : alinea == 2 ? r[2] - margen - lw : r[0] + margen;
             bp_anot_poner(t, "1 0 0 1 %.9g %.9g Tm ", x, y);
-            bp_campo_cadena(t, fuente, c, txt + i, fin - i, &puesta, fuentes);
+            bp_campo_cadena(t, fuente, oriental, c, txt + i, fin - i, &puesta, fuentes);
             i = sigue;
             y -= salto;
         }
@@ -650,13 +751,13 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
             for (size_t i = 0; i < n && (int64_t)i < tope; i++) {
                 const double lw = bp_campo_ancho(fuente, txt + i, 1) * c;
                 bp_anot_poner(t, "1 0 0 1 %.9g %.9g Tm ", r[0] + ((double)i + 0.5) * casilla - 0.5 * lw, y);
-                bp_campo_cadena(t, fuente, c, txt + i, 1, &puesta, fuentes);
+                bp_campo_cadena(t, fuente, oriental, c, txt + i, 1, &puesta, fuentes);
             }
         } else {
             const double lw = w1 * c;
             const double x = alinea == 1 ? r[0] + 0.5 * (ancho - lw) : alinea == 2 ? r[2] - margen - lw : r[0] + margen;
             bp_anot_poner(t, "%.9g %.9g Td ", x, y);
-            bp_campo_cadena(t, fuente, c, txt, n, &puesta, fuentes);
+            bp_campo_cadena(t, fuente, oriental, c, txt, n, &puesta, fuentes);
         }
     }
     bp_anot_poner(t, "ET");
@@ -688,8 +789,51 @@ static bp_val *bp_campo_codificacion(bp_arena *arena, int tanda) {
     return &v[n + 2];
 }
 
+static bp_val *bp_campo_dic(bp_arena *arena, const bp_dict_kv *kv, int n) {
+    bp_dict_kv *k = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)n * sizeof(*k));
+    bp_val *v = (bp_val *)bp_arena_alloc(arena, sizeof(*v));
+    if (!k || !v) return NULL;
+    memcpy(k, kv, (size_t)n * sizeof(*k));
+    *v = (bp_val){.type = BP_VAL_DICT, .u.dict = {.kvs = k, .len = n, .cap = n}};
+    return v;
+}
+
+/* Una compuesta sin incrustar en la que cada código es su Unicode, de la colección de esa escritura. */
+static bp_val *bp_campo_fuente_oriental(bp_arena *arena, int escritura, bool serifa) {
+    static const char *const orden[] = {"Japan1", "GB1", "CNS1", "Korea1"};
+    static const int media[] = {0xFF61, 0xFFDC, 500};
+    enum { FUENTE, TIPO0, CID, IDENTIDAD, BASE, ADOBE, ORDEN, SUPLEMENTO, DW, W, HIJAS, N };
+    const char *const base = serifa ? "Song" : "Gothic";
+    bp_val *v = (bp_val *)bp_arena_alloc(arena, N * sizeof(bp_val));
+    bp_val **p = (bp_val **)bp_arena_alloc(arena, 4 * sizeof(*p));
+    bp_val *n = (bp_val *)bp_arena_alloc(arena, 3 * sizeof(*n));
+    if (!v || !p || !n) return NULL;
+    memset(v, 0, N * sizeof(bp_val));
+    for (int i = 0; i < 3; i++) {
+        n[i] = (bp_val){.type = BP_VAL_INT, .u.i = media[i]};
+        p[i] = &n[i];
+    }
+    v[FUENTE] = (bp_val){.type = BP_VAL_NAME, .u.str = {"Font", 4}};
+    v[TIPO0] = (bp_val){.type = BP_VAL_NAME, .u.str = {"Type0", 5}};
+    v[CID] = (bp_val){.type = BP_VAL_NAME, .u.str = {"CIDFontType0", 12}};
+    v[IDENTIDAD] = (bp_val){.type = BP_VAL_NAME, .u.str = {"Identity-H", 10}};
+    v[BASE] = (bp_val){.type = BP_VAL_NAME, .u.str = {base, strlen(base)}};
+    v[ADOBE] = (bp_val){.type = BP_VAL_STR, .u.str = {"Adobe", 5}};
+    v[ORDEN] = (bp_val){.type = BP_VAL_STR, .u.str = {orden[escritura], strlen(orden[escritura])}};
+    v[SUPLEMENTO] = (bp_val){.type = BP_VAL_INT, .u.i = 0};
+    v[DW] = (bp_val){.type = BP_VAL_INT, .u.i = 1000};
+    v[W] = (bp_val){.type = BP_VAL_ARRAY, .u.arr = {.items = p, .len = 3, .cap = 3}};
+    bp_val *const info = bp_campo_dic(arena, (const bp_dict_kv[]){{"Registry", &v[ADOBE]}, {"Ordering", &v[ORDEN]}, {"Supplement", &v[SUPLEMENTO]}}, 3);
+    if (!info) return NULL;
+    p[3] = bp_campo_dic(arena, (const bp_dict_kv[]){{"Type", &v[FUENTE]}, {"Subtype", &v[CID]}, {"BaseFont", &v[BASE]}, {"CIDSystemInfo", info}, {"DW", &v[DW]}, {"W", &v[W]}}, 6);
+    if (!p[3]) return NULL;
+    v[HIJAS] = (bp_val){.type = BP_VAL_ARRAY, .u.arr = {.items = p + 3, .len = 1, .cap = 1}};
+    return bp_campo_dic(arena, (const bp_dict_kv[]){{"Type", &v[FUENTE]}, {"Subtype", &v[TIPO0]}, {"BaseFont", &v[BASE]}, {"Encoding", &v[IDENTIDAD]}, {"DescendantFonts", &v[HIJAS]}, {"ToUnicode", &v[IDENTIDAD]}}, 6);
+}
+
 /* El diccionario de una de las fuentes de bp_anot_campo; NULL sin memoria. */
 static bp_val *bp_campo_fuente(bp_arena *arena, int fuente) {
+    if (fuente >= BP_CAMPO_ASIA) return bp_campo_fuente_oriental(arena, (fuente - BP_CAMPO_ASIA) / 2, (fuente - BP_CAMPO_ASIA) % 2);
     const char *const base = bp_campo_base[fuente < BP_CAMPO_MAS ? fuente : (fuente - BP_CAMPO_MAS) % 3];
     const bool simbolos = fuente == BP_CAMPO_ZADB;
     const int n = simbolos ? 3 : 4;
