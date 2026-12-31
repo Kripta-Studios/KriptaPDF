@@ -256,7 +256,7 @@ static const char *bp_grupo_gs(bp_doc *doc, bp_arena *arena, const bp_val *form_
     char *l = __atomic_load_n(&memo[num], __ATOMIC_ACQUIRE);
     if (l) return l;
     size_t n = 0, i = 0, m = 1;
-    uint8_t *d = bp_decode_stream(doc, arena, form_stm, &n);
+    uint8_t *d = bp_decode_contenido(doc, arena, form_stm, &n);
     if (!d) return NULL;
     char b[BP_GRUPO_GS_BYTES] = "l", nom[128];
     while (b[0] == 'l' && bp_grupo_gs_siguiente(d, n, &i, nom)) {

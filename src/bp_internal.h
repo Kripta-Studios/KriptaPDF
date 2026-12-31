@@ -1312,11 +1312,13 @@ typedef struct bp_flate_stream bp_flate_stream;
 bool bp_flate_doc(bp_doc *doc, size_t off, size_t len, uint8_t **dst_out, size_t *dst_len_out, size_t tope);
 bp_flate_stream *bp_flate_stream_open(bp_doc *doc, size_t off, size_t len);
 int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, bool *eof_out);
-/* No dará más de tope bytes en total: al llegar, se acaba. */
+/* Desde aquí no dará más de tope bytes: al llegar, se acaba. */
 void bp_flate_stream_tope(bp_flate_stream *fs, size_t tope);
 void bp_flate_stream_close(bp_flate_stream *fs);
 /* Lo que se saca como mucho de len bytes comprimidos que no son una imagen. */
 size_t bp_dec_otro(uint64_t len);
+/* bp_decode_stream de un contenido (kripta_contenido_largo.inc): los blancos y comentarios que sobran no cuentan para eso. */
+uint8_t *bp_decode_contenido(bp_doc *doc, bp_arena *arena, const bp_val *stm, size_t *n);
 int64_t bp_doc_read_bytes(bp_doc *doc, uint8_t *dst, size_t want, size_t off);
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,

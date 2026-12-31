@@ -1923,7 +1923,7 @@ static void bp_her_soltar(void) {
 
 static uint8_t *bp_her_contenido(bp_doc *doc, bp_arena *arena, const bp_val *stm, size_t *n) {
     uint8_t *d = bp_her_abierto.d;
-    if (!d || bp_her_abierto.doc != doc || bp_her_abierto.num != stm->u.stream.obj_num) return bp_decode_stream(doc, arena, stm, n);
+    if (!d || bp_her_abierto.doc != doc || bp_her_abierto.num != stm->u.stream.obj_num) return bp_decode_contenido(doc, arena, stm, n);
     bp_her_abierto.d = NULL;
     *n = bp_her_abierto.n;
     return d;
@@ -2992,7 +2992,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                     /* En la página y pequeña, por la caché de formularios: el siguiente objeto con la misma máscara
                      * la reutiliza. La textura de un formulario se dibuja una vez: directa, sin cuantizar a u8. */
                     size_t flen = 0;
-                    uint8_t *fdata = bp_decode_stream(doc, arena, g_stm, &flen);
+                    uint8_t *fdata = bp_decode_contenido(doc, arena, g_stm, &flen);
                     bool tight_sm = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u);
 
                     /* Fast low-RAM path: if SMask Form is a single Type 5 shading (optional q..Q/cm),
@@ -3125,7 +3125,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
                 if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
                 size_t flen = 0;
-                uint8_t *fdata = bp_decode_stream(doc, arena, g_stm, &flen);
+                uint8_t *fdata = bp_decode_contenido(doc, arena, g_stm, &flen);
                 const double cb[4] = {bx0, by0, bx1, by1};
                 bp_recorte rec;
                 if (fdata && flen > 0 && bp_fj_solo_ops(doc, arena, fdata, flen, fres, true) > 0 &&
@@ -3852,6 +3852,7 @@ typedef struct bp_content_reader {
     size_t raw_rem;
     bp_flate_stream *flate;
     size_t queda; /* lo que aún se puede inflar, entre todos (bp_dec_otro) */
+    size_t tope;  /* lo que se podía al empezar; 0 si ya se ha ampliado (bp_largo_medir) */
     uint8_t *mem_buf;
     size_t mem_pos;
     size_t mem_len;
@@ -3924,6 +3925,9 @@ static bool bp_cr_open_next(bp_content_reader *cr) {
     return false;
 }
 
+struct bp_largo_copia;
+static size_t bp_largo_medir(bp_doc *doc, const bp_cr_seg *segs, int n, size_t tope, struct bp_largo_copia *copia);
+
 static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_cap, bool *eof_out) {
     size_t pos = 0;
     bool hit_eof = false;
@@ -3958,6 +3962,11 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
             }
         } else if (cr->mode == BP_CR_FLATE) {
             bool seof = false;
+            if (want >= cr->queda && cr->tope > 0) { /* se llega al tope: ¿cuánto era de blancos y comentarios? */
+                cr->queda += bp_largo_medir(cr->doc, cr->segs, cr->n_segs, cr->tope, NULL) - cr->tope;
+                cr->tope = 0;
+                bp_flate_stream_tope(cr->flate, cr->queda);
+            }
             int64_t r = bp_flate_stream_read(cr->flate, dst + pos, want, &seof);
             if (r > 0) {
                 pos += (size_t)r;
@@ -4020,6 +4029,42 @@ static void *bp_cr_producer_worker(void *arg) {
     return NULL;
 }
 
+/* Cómo se lee el flujo stm de un contenido: tal cual, inflándolo a trozos o, con otros filtros, entero (BP_CR_MEM). */
+static bp_cr_mode bp_cr_modo(bp_doc *doc, bp_arena *arena, const bp_val *stm) {
+    const bp_val *dict = stm->u.stream.dict;
+    bp_val *filter_val = dict ? bp_dict_get_resolved(doc, arena, dict, "Filter") : NULL;
+    bp_val *dp_val = dict ? bp_dict_get_resolved(doc, arena, dict, "DecodeParms") : NULL;
+    if (!dp_val && dict) dp_val = bp_dict_get_resolved(doc, arena, dict, "DP");
+
+    bool is_raw = false;
+    bool is_flate = false;
+    if (!filter_val) {
+        is_raw = true;
+    } else if (filter_val->type == BP_VAL_NAME) {
+        if (strcmp(filter_val->u.str.s, "FlateDecode") == 0 ||
+            strcmp(filter_val->u.str.s, "Fl") == 0) {
+            is_flate = true;
+        }
+    } else if (filter_val->type == BP_VAL_ARRAY && filter_val->u.arr.len == 0) {
+        is_raw = true;
+    } else if (filter_val->type == BP_VAL_ARRAY && filter_val->u.arr.len == 1) {
+        bp_val *fv = bp_resolve(doc, arena, filter_val->u.arr.items[0]);
+        if (fv && fv->type == BP_VAL_NAME &&
+            (strcmp(fv->u.str.s, "FlateDecode") == 0 || strcmp(fv->u.str.s, "Fl") == 0)) {
+            is_flate = true;
+        }
+        if (dp_val && dp_val->type == BP_VAL_ARRAY && dp_val->u.arr.len > 0) {
+            dp_val = bp_resolve(doc, arena, dp_val->u.arr.items[0]);
+        }
+    }
+
+    if (is_flate && dp_val && dp_val->type == BP_VAL_DICT) {
+        int pred = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dp_val, "Predictor"), 1);
+        if (pred > 1) is_flate = false;
+    }
+    return is_raw ? BP_CR_RAW : is_flate ? BP_CR_FLATE : BP_CR_MEM;
+}
+
 static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
                        const bp_val **streams, int n_streams) {
     memset(cr, 0, sizeof(*cr));
@@ -4051,45 +4096,14 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
         size_t len = stm->u.stream.data_len;
         if (off > doc->data_len || len > doc->data_len - off) continue;
 
-        const bp_val *dict = stm->u.stream.dict;
-        bp_val *filter_val = dict ? bp_dict_get_resolved(doc, arena, dict, "Filter") : NULL;
-        bp_val *dp_val = dict ? bp_dict_get_resolved(doc, arena, dict, "DecodeParms") : NULL;
-        if (!dp_val && dict) dp_val = bp_dict_get_resolved(doc, arena, dict, "DP");
-
-        bool is_raw = false;
-        bool is_flate = false;
-        if (!filter_val) {
-            is_raw = true;
-        } else if (filter_val->type == BP_VAL_NAME) {
-            if (strcmp(filter_val->u.str.s, "FlateDecode") == 0 ||
-                strcmp(filter_val->u.str.s, "Fl") == 0) {
-                is_flate = true;
-            }
-        } else if (filter_val->type == BP_VAL_ARRAY && filter_val->u.arr.len == 0) {
-            is_raw = true;
-        } else if (filter_val->type == BP_VAL_ARRAY && filter_val->u.arr.len == 1) {
-            bp_val *fv = bp_resolve(doc, arena, filter_val->u.arr.items[0]);
-            if (fv && fv->type == BP_VAL_NAME &&
-                (strcmp(fv->u.str.s, "FlateDecode") == 0 || strcmp(fv->u.str.s, "Fl") == 0)) {
-                is_flate = true;
-            }
-            if (dp_val && dp_val->type == BP_VAL_ARRAY && dp_val->u.arr.len > 0) {
-                dp_val = bp_resolve(doc, arena, dp_val->u.arr.items[0]);
-            }
-        }
-
-        if (is_flate && dp_val && dp_val->type == BP_VAL_DICT) {
-            int pred = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dp_val, "Predictor"), 1);
-            if (pred > 1) is_flate = false;
-        }
-
+        const bp_cr_mode modo = bp_cr_modo(doc, arena, stm);
         bp_cr_seg *seg = &cr->segs[cr->n_segs];
-        if (is_raw) {
+        if (modo == BP_CR_RAW) {
             seg->mode = BP_CR_RAW;
             seg->off = off;
             seg->len = len;
             cr->n_segs++;
-        } else if (is_flate) {
+        } else if (modo == BP_CR_FLATE) {
             seg->mode = BP_CR_FLATE;
             seg->off = off;
             seg->len = len;
@@ -4109,7 +4123,7 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
         }
     }
 
-    cr->queda = bp_dec_otro(flate_bytes);
+    cr->queda = cr->tope = bp_dec_otro(flate_bytes);
 
     if (cr->n_segs == 0) {
         cr->eof = true;
@@ -4244,6 +4258,8 @@ static __attribute__((noinline)) const uint8_t *bp_saltar_racha_ws(const uint8_t
     while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
     return p;
 }
+
+#include "kripta_contenido_largo.inc"
 
 static inline void bp_skip_ws_comments_cr(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
     const uint8_t *p = *pp;
@@ -9412,7 +9428,7 @@ static void bp_unir_uno(void *arg, int i) {
     bp_arena arena;
     bp_arena_init(&arena, 4 * 1024);
     bp_leer_leido();
-    t->d = bp_decode_stream(u->doc, &arena, u->stms[u->desde + i], &t->n);
+    t->d = bp_decode_contenido(u->doc, &arena, u->stms[u->desde + i], &t->n);
     t->coste.dec_pagina = cuenta.dec_pagina - desde;
     if (!bp_leer_todo() || t->coste.dec_pagina >= (int64_t)t->puede) {
         free(t->d);
@@ -9455,10 +9471,10 @@ static void bp_unir_soltar(bp_unir *u) {
     free(u);
 }
 
-/* bp_decode_stream, que en una ventana guarda lo que da para las siguientes. */
+/* bp_decode_contenido, que en una ventana guarda lo que da para las siguientes. */
 static uint8_t *bp_unir_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, size_t *n) {
     const unsigned faltas = bp_releido_faltas();
-    uint8_t *d = bp_decode_stream(doc, arena, stm, n);
+    uint8_t *d = bp_decode_contenido(doc, arena, stm, n);
     if (bp_vt_movida && faltas == bp_releido_faltas()) bp_releido_guardar(doc, stm, d, *n);
     return d;
 }
@@ -9816,8 +9832,15 @@ static inline bool bp_pbin_es_texto(uint8_t c0, uint8_t c1) {
 
 /* Scan a raw PDF content slice to find the last clean top-level operator boundary
  * and determine whether the entire slice ended cleanly at top-level with no pending operands.
- * The point right after a text-showing operator is neither. */
-static size_t bp_pbin_scan_seam(const uint8_t *buf, size_t len, bool *ended_clean) {
+ * The point right after a text-showing operator is neither.
+ * En *cola, los blancos y comentarios seguidos con los que acaba. */
+typedef struct bp_pbin_cola {
+    size_t ini;      /* dónde empiezan; len si no acaba así */
+    bool comentario; /* hay alguno */
+    bool abierto;    /* el último sigue más allá de len */
+} bp_pbin_cola;
+
+static size_t bp_pbin_scan_seam_cola(const uint8_t *buf, size_t len, bool *ended_clean, bp_pbin_cola *cola) {
     size_t p = 0;
     size_t last_safe = 0;
     int arr_depth = 0;
@@ -9825,16 +9848,25 @@ static size_t bp_pbin_scan_seam(const uint8_t *buf, size_t len, bool *ended_clea
     bool saw_tok = false;
     bool last_was_op = false;
     bool clean = true;
+    bp_pbin_cola racha = {0};
+    bool sigue = false; /* la racha, detrás de un comentario */
 
+    *cola = (bp_pbin_cola){.ini = len};
     while (p < len) {
+        if (!sigue) racha = (bp_pbin_cola){.ini = p};
+        sigue = false;
         while (p < len && (bp_cc[buf[p]] & BP_CC_WS)) p++;
-        if (p >= len) break;
+        if (p >= len) { *cola = racha; break; }
         uint8_t c = buf[p];
         if (c == '%') {
             p++;
             while (p < len && buf[p] != '\n' && buf[p] != '\r') p++;
-            if (p >= len) { clean = false; break; }
-            continue;
+            racha.comentario = sigue = true;
+            if (p < len) continue;
+            racha.abierto = true;
+            *cola = racha;
+            clean = false;
+            break;
         }
         if (c == ')' || c == '{' || c == '}' || (c == ']' && arr_depth == 0) ||
             (c == '>' && !(dict_depth > 0 && p + 1 < len && buf[p + 1] == '>'))) {
@@ -9908,6 +9940,11 @@ static size_t bp_pbin_scan_seam(const uint8_t *buf, size_t len, bool *ended_clea
 done:
     *ended_clean = clean && arr_depth == 0 && dict_depth == 0 && (!saw_tok || last_was_op);
     return last_safe;
+}
+
+static inline size_t bp_pbin_scan_seam(const uint8_t *buf, size_t len, bool *ended_clean) {
+    bp_pbin_cola cola;
+    return bp_pbin_scan_seam_cola(buf, len, ended_clean, &cola);
 }
 
 static inline void bp_pbin_flush_stag(bp_pbin_ctx *ctx) {
@@ -11966,6 +12003,9 @@ typedef struct bp_k5_ctx {
     uint64_t consumed;     /* bytes of the current segment absorbed by the interpreter */
     uint64_t queda;        /* lo que se podía inflar al empezar el segmento: como en bp_content_reader */
     bool cortado;          /* el segmento ha llegado ahí */
+    size_t tope;           /* también como en bp_content_reader */
+    const bp_cr_seg *segs; /* los n_segs que se leen */
+    int n_segs;
     size_t scan_gate;      /* amortises seam rescans while feeding sequentially */
     size_t wave_gate;      /* K5_TOPE: lo mismo en las olas */
     bool fatal;            /* allocation failure: conservative stop, no repaint */
@@ -11988,11 +12028,34 @@ static inline void bp_k5_tope_fija(bp_k5_ctx *k) {
 #define bp_k5_tope_fija(k) ((void)0)
 #endif /* KRIPTA_K5_TOPE */
 static void bp_k5_feed(bp_k5_ctx *k, const uint8_t *data, size_t len);
+/* Ejecuta la costura hasta su último operador. Los blancos y comentarios que queden detrás, si son muchos, se cambian por lo
+ * mínimo que se lee igual: megas de ellos se quedarían en memoria hasta el operador siguiente. */
+#define BP_K5_COLA (64u * 1024u)
+static void bp_k5_ejecutar(bp_pbin_ctx *ctx) {
+    bool clean = false;
+    bp_pbin_cola cola;
+    const size_t safe_end = bp_pbin_scan_seam_cola(ctx->seam_buf, ctx->seam_len, &clean, &cola);
+    const bool muchos = ctx->seam_len - cola.ini > BP_K5_COLA;
+    bp_pbin_exec_seam(ctx, safe_end);
+    if (!muchos) return;
+    ctx->seam_len = cola.ini - safe_end;
+    ctx->seam_buf[ctx->seam_len++] = cola.comentario ? '%' : ' ';
+    if (cola.comentario && !cola.abierto) ctx->seam_buf[ctx->seam_len++] = '\n';
+}
+/* Al llegar a queda, la primera vez: lo que era de blancos y comentarios no se cuenta. Desde ahí ya no se infla con varios hilos. */
+static __attribute__((noinline)) void bp_k5_ampliar(bp_k5_ctx *k) {
+    k->queda += bp_largo_medir(k->base.doc, k->segs, k->n_segs, k->tope, NULL) - k->tope;
+    k->tope = 0;
+}
 /* Absorbe una ranura contigua a lo consumido: costura, y sus órdenes si la costura queda cerrada. -1: sin memoria
  * (k->fatal), o no se puede inflar más (k->cortado). La costura se reserva entera antes de ejecutar nada. */
 static inline __attribute__((always_inline)) int bp_k5_absorbe(bp_k5_ctx *k, const bp_pbin_slot *s) {
     bp_pbin_ctx *ctx = &k->base;
     if (s->raw_len > k->queda - k->consumed) {
+        if (k->tope > 0) {
+            bp_k5_ampliar(k);
+            if (s->raw_len <= k->queda - k->consumed) return -1; /* sigue en serie: aquí ocuparía lo que infla cada hilo */
+        }
         bp_k5_feed(k, s->raw, (size_t)(k->queda - k->consumed));
         k->consumed = k->queda;
         k->cortado = true;
@@ -12031,10 +12094,10 @@ static inline __attribute__((always_inline)) int bp_k5_absorbe(bp_k5_ctx *k, con
             ctx->seam_len += s->raw_len;
         }
     }
-    bool dummy_clean = false;
-    size_t safe_end = tope ? 0 : bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
-    bp_pbin_exec_seam(ctx, safe_end);
-    if (!tope) bp_k5_tope_fija(k); /* K5_TOPE */
+    if (!tope) {
+        bp_k5_ejecutar(ctx);
+        bp_k5_tope_fija(k); /* K5_TOPE */
+    }
     k->consumed += s->raw_len;
     return 0;
 }
@@ -12066,9 +12129,7 @@ static void bp_k5_drain(bp_k5_ctx *k, bool force) {
     bp_pbin_ctx *ctx = &k->base;
     if (ctx->seam_len == 0) { k->scan_gate = 0; return; }
     if (!force && ctx->seam_len < k->scan_gate) return;
-    bool clean = false;
-    size_t safe_end = bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &clean);
-    bp_pbin_exec_seam(ctx, safe_end);
+    bp_k5_ejecutar(ctx);
     /* Long unclean tails (huge string, inline image) are rescanned only after doubling,
      * which keeps sequential feeding O(n) without changing what gets executed. */
     if (ctx->seam_len > (1u << 20)) {
@@ -12118,6 +12179,10 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
     uint64_t leido = 0;
     while (!k->fatal) {
         bool seof = false;
+        if (k->tope > 0 && leido + BP_K5_SEQ_BLOCK >= k->queda) {
+            bp_k5_ampliar(k);
+            bp_flate_stream_tope(fs, (size_t)(k->queda - leido));
+        }
         int64_t r = bp_flate_stream_read(fs, blk, BP_K5_SEQ_BLOCK, &seof);
         if (r > 0) {
             size_t got = ((uint64_t)r > (uint64_t)BP_K5_SEQ_BLOCK) ? BP_K5_SEQ_BLOCK : (size_t)r;
@@ -12214,7 +12279,9 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
         free(segs);
         return 1;
     }
-    k->queda = bp_dec_otro(flate_bytes);
+    k->queda = k->tope = bp_dec_otro(flate_bytes);
+    k->segs = segs;
+    k->n_segs = nseg;
     bp_pbin_ctx *ctx = &k->base;
     ctx->doc = doc;
     ctx->arena = arena;
@@ -12272,7 +12339,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
             }
         }
         if (!ao_hecho)
-        if (sg->mode == BP_CR_FLATE && sg->len >= 2u * chunk) {
+        if (sg->mode == BP_CR_FLATE && sg->len >= 2u * chunk && k->tope > 0) {
             for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) ctx->slots[t].active = false;
             k->consumed = 0;
             bp_par_flate_opts o;
@@ -12318,7 +12385,12 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
             bp_k5_feed(k, &sep, 1);
         }
         bp_k5_drain(k, true);
-        if (!tub && ao_admite(doc, sg)) tub = ao_tub_abrir(k, doc, segs, i + 1, nseg, num_threads);
+        if (k->tope == 0) {
+            ao_tub_cerrar(tub);
+            tub = NULL;
+        } else if (!tub && ao_admite(doc, sg)) {
+            tub = ao_tub_abrir(k, doc, segs, i + 1, nseg, num_threads);
+        }
     }
     ao_tub_cerrar(tub);
     bp_pbin_exec_seam(ctx, ctx->seam_len);
@@ -13075,7 +13147,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                             bp_val *mv = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Matrix");
                             if (mv) bp_read_matrix(doc, arena, mv, &fm);
                             size_t flen = 0;
-                            uint8_t *fdata = bp_decode_stream(doc, arena, xobj, &flen);
+                            uint8_t *fdata = bp_decode_contenido(doc, arena, xobj, &flen);
                             int before_len = vec->len;
                             bool before_hit = tctx->budget_hit;
                             if (fdata && flen > 0) {

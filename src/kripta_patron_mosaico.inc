@@ -299,7 +299,7 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
     const unsigned usos = bp_cupo.usos;
     const size_t n = (size_t)w * (size_t)h;
     size_t len = 0;
-    uint8_t *datos = bp_decode_stream(doc, arena, c->stm, &len);
+    uint8_t *datos = bp_decode_contenido(doc, arena, c->stm, &len);
     bp_patron_px *px = (bp_patron_px *)calloc(1, sizeof(*px) + n * 4u * sizeof(float));
     bp_surface s = {w, h, px ? px->rgba : NULL, false, NULL, muestras};
     bool bien = px != NULL;
@@ -1081,7 +1081,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     }
     const size_t nt = (size_t)cw * (size_t)ch;
     size_t len = 0;
-    uint8_t *datos = bp_decode_stream(doc, arena, c->stm, &len);
+    uint8_t *datos = bp_decode_contenido(doc, arena, c->stm, &len);
     if (!datos || len == 0) {
         free(datos);
         return true;

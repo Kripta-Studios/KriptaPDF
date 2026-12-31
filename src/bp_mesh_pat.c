@@ -4624,7 +4624,7 @@ static bool bp_pat_formulario(bp_pat_lector *L, bp_val *res, const char *nombre,
 
     bp_val *fres = bp_dict_get_resolved(doc, arena, d, "Resources");
     size_t n = 0;
-    uint8_t *datos = bp_decode_stream(doc, arena, x, &n);
+    uint8_t *datos = bp_decode_contenido(doc, arena, x, &n);
     if (datos) bien = bp_pat_contenido(L, datos, n, fres && fres->type == BP_VAL_DICT ? fres : res, &dentro, nivel + 1);
     free(datos);
     return bien;
@@ -5049,7 +5049,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     bp_val *res = bp_dict_get_resolved(doc, arena, dict, "Resources");
 
     size_t stm_len = 0;
-    uint8_t *stm_data = bp_decode_stream(doc, arena, resolved, &stm_len);
+    uint8_t *stm_data = bp_decode_contenido(doc, arena, resolved, &stm_len);
     if (stm_data) {
         bp_pat_gstate ini;
         memset(&ini, 0, sizeof(ini));

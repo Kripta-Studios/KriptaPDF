@@ -256,7 +256,7 @@ static bp_cota_suma bp_cota_formulario(bp_cota *c, const bp_val *stm, const bp_v
     if (propios) trama = (c->sabe[num] & BP_COTA_SU_TRAMA) != 0;
     const bool grupo = ko || (c->sabe[num] & BP_COTA_FUNDE), dos = grupo && !ko; /* dos pasadas (bp_grupo_tramo) */
     size_t n = 0;
-    uint8_t *d = c->no ? NULL : bp_decode_stream(c->doc, c->arena, stm, &n);
+    uint8_t *d = c->no ? NULL : bp_decode_contenido(c->doc, c->arena, stm, &n);
     c->bytes += n + 64;
     if ((!d && stm->u.stream.data_len > 0) || c->bytes > BP_COTA_BYTES) c->no = true;
     if (c->no) {

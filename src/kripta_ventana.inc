@@ -528,7 +528,7 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
     const unsigned faltas = bp_releido_faltas();
     uint8_t *d = bp_releido_tomar(m->doc, stm, &n);
     const bool leido = d == NULL;
-    if (leido) d = bp_decode_stream(m->doc, m->arena, stm, &n);
+    if (leido) d = bp_decode_contenido(m->doc, m->arena, stm, &n);
     /* Se para antes del final con BP_VT_ESTADOS q, que es siempre igual, o si no queda nada que buscar, que depende de quien lo pinta. */
     bool mudo = !(m->hay && !apuntar), entero = d != NULL;
     bp_contenido propio = {.res = res, .datos = d, .n = n};

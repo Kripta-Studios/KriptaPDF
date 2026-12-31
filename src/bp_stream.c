@@ -299,7 +299,7 @@ bp_flate_stream *bp_flate_stream_open(bp_doc *doc, size_t off, size_t len) {
     return fs;
 }
 
-void bp_flate_stream_tope(bp_flate_stream *fs, size_t tope) { fs->tope = tope; }
+void bp_flate_stream_tope(bp_flate_stream *fs, size_t tope) { fs->tope = fs->total_out + tope; }
 
 int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, bool *eof_out) {
     if (eof_out) *eof_out = true;

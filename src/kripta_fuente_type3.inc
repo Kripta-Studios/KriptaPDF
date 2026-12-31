@@ -329,7 +329,7 @@ static uint8_t *bp_t3_leer(bp_doc *doc, bp_arena *arena, bp_val *charprocs, cons
     const bp_val *cp = bp_t3_find_charproc(doc, arena, charprocs, name);
     if (!cp) return NULL;
     const unsigned reservas = bp_reserva_faltas();
-    d = bp_decode_stream(doc, arena, cp, n);
+    d = bp_decode_contenido(doc, arena, cp, n);
     if (d && num > 0 && bp_reserva_faltas() == reservas && !bp_cuenta_perdida(doc)) bp_t3_guardar(doc, cp, num, d, *n);
     return d;
 }
