@@ -153,6 +153,14 @@ static bool bp_patron_gastar(double px, bool reducida) {
     return true;
 }
 
+/* ¿Queda presupuesto para pintar otra celda, aunque sea reducida? Si no, una alargada (bp_mesh_pat.c) va con su color medio y no se queda sin
+ * pintar. */
+bool bp_patron_holgado(void) {
+    if ((double)bp_cupo.patrones <= 1.9 * BP_PATRON_MAX_PINTURA) return true;
+    bp_cupo.usos++;
+    return false;
+}
+
 /* Caja en el dispositivo de [x0, x1] x [y0, y1] por m. */
 static void bp_patron_caja_dev(bp_mat m, double x0, double y0, double x1, double y1, double c[4]) {
     c[0] = c[1] = 1e300;
@@ -693,6 +701,18 @@ static int bp_patron_redonda(int n) {
     return (n + p - 1) / p * p;
 }
 
+/* Cuánto se amplía cada lado de una celda de cw x ch píxeles. Una muy estrecha y tan larga que no cabe, menos a lo largo: pintadas una a
+ * una (bp_patron_directo) se verían muchas más de BP_PATRON_TESELAS. false si no cabe ni así. */
+static bool bp_patron_escalas(double cw, double ch, float muestras, double *kw, double *kh) {
+    const double quiero = fmax(BP_PATRON_MUESTRAS / fmax((double)muestras, 1.0), 1.0);
+    const double k = fmin(quiero, sqrt((bp_patron_pila ? 0.0625 : 1.0) * BP_PATRON_TEXELES / (cw * ch)));
+    *kw = *kh = k;
+    if (k >= 0.5 * quiero && !(k * cw > BP_PATRON_LADO || k * ch > BP_PATRON_LADO)) return true;
+    *kw = fmin(quiero, BP_PATRON_LADO / cw);
+    *kh = fmin(quiero, BP_PATRON_LADO / ch);
+    return quiero * fmin(cw, ch) <= BP_PATRON_REDUCIDA && *kw >= 1.0 && *kh >= 1.0;
+}
+
 /* Cualquier rejilla: un periodo ampliado (o la celda reducida), por muestras. En desde, la columna en la que empieza el relleno,
  * que en una ventana es otra que la de z. false si la superficie ampliada no cabe o no se puede pintar. */
 static bool bp_patron_muestreo(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_mat inv, float muestras,
@@ -701,11 +721,10 @@ static bool bp_patron_muestreo(bp_doc *doc, bp_arena *arena, const bp_patron_cel
     const double cw = c->xs * hypot(m.a, m.b), ch = c->ys * hypot(m.c, m.d);
     int w = BP_PATRON_REDUCIDA, h = BP_PATRON_REDUCIDA;
     if (!reducida) {
-        const double quiero = fmax(BP_PATRON_MUESTRAS / fmax((double)muestras, 1.0), 1.0);
-        const double k = fmin(quiero, sqrt((bp_patron_pila ? 0.0625 : 1.0) * BP_PATRON_TEXELES / (cw * ch)));
-        if (!(k >= 0.5 * quiero) || k * cw > BP_PATRON_LADO || k * ch > BP_PATRON_LADO) return false;
-        w = (int)fmax(ceil(k * cw * (1.0 - 1e-9)), w); /* sin que el redondeo haga crecer las de una cadena */
-        h = (int)fmax(ceil(k * ch * (1.0 - 1e-9)), h);
+        double kw, kh;
+        if (!bp_patron_escalas(cw, ch, muestras, &kw, &kh)) return false;
+        w = (int)fmax(ceil(kw * cw * (1.0 - 1e-9)), w); /* sin que el redondeo haga crecer las de una cadena */
+        h = (int)fmax(ceil(kh * ch * (1.0 - 1e-9)), h);
         if (bp_patron_pila) {
             w = bp_patron_redonda(w);
             h = bp_patron_redonda(h);

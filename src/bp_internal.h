@@ -1489,6 +1489,7 @@ typedef struct bp_pat_pagina {
     double x0, y0, x1, y1, ex, ey, ancho, alto;
 } bp_pat_pagina;
 extern _Thread_local const bp_pat_pagina *bp_pat_entera;
+bool bp_patron_holgado(void); /* kripta_patron_mosaico.inc */
 
 int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                                   bp_mat page_ctm, bp_mat fill_ctm,

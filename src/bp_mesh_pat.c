@@ -5872,9 +5872,35 @@ static bool bp_pat_demasiado(const bp_pat_job *j) {
     return quedan < 0.0;
 }
 
+#define BP_PAT_ALARGADA_HONDO 4 /* con más niveles, la media de siempre: cada uno necesita su superficie */
+/* ¿Se pintaría p, o alguno de los de dentro, con la media de una celda que se ve? La de las muestras se decide con el paso más corto, y el
+ * otro puede medir muchos píxeles: unas bandas anchas hechas con una celda muy estrecha saldrían de un solo color. Esas celdas, por
+ * kripta_patron_mosaico.inc, si caben en su superficie: 4096 píxeles de largo, o 16384 las de hasta 8 de ancho (bp_patron_escalas). Con
+ * demasiados nodos, que no; los que se ven en menos de un píxel, tampoco se miran. */
+static bool bp_pat_alargada(const bp_pat_node *p, bp_mat m, int *mirados) {
+    if (++*mirados > BP_PAT_MIRADOS) return false;
+    const double det = fabs(m.a * m.d - m.b * m.c);
+    if (0.5 * (hypot(m.a, m.b) + hypot(m.c, m.d)) >= p->cutoff_pstep) {
+        const double cw = p->xstep * hypot(m.b, m.d), ch = p->ystep * hypot(m.a, m.c), largo = fmax(cw, ch);
+        return p->n_ops > 0 && 0.6 * largo > det && (largo <= 4090.0 * det || (largo <= 16360.0 * det && fmin(cw, ch) <= 7.99 * det));
+    }
+    for (int i = 0; i < p->n_ops; i++) {
+        const bp_pat_op *op = &p->ops[i];
+        const bp_pat_node *ch = op->child;
+        if (!ch || !ch->has_inv || (op->x1 - op->x0) * (op->y1 - op->y0) < det) continue;
+        const bp_mat im = ch->inv_matrix;
+        const bp_mat n = {im.a * m.a + im.c * m.b, im.b * m.a + im.d * m.b, im.a * m.c + im.c * m.d, im.b * m.c + im.d * m.d, 0.0, 0.0};
+        if (bp_pat_alargada(ch, n, mirados)) return true;
+    }
+    return false;
+}
+
 /* ¿Se pinta el relleno de j con el árbol de root? Si es que sí, con su media calculada. */
 static bool bp_pat_vale(const bp_pat_job *j, bp_pat_node *root) {
+    int mirados = 0;
     if (bp_pat_demasiado(j)) return false;
+    if (!j->solid_fill && !j->pa && j->cur_pat->hondo <= BP_PAT_ALARGADA_HONDO &&
+        bp_pat_alargada(j->cur_pat, (bp_mat){j->ux, j->uy, j->vx, j->vy, 0.0, 0.0}, &mirados) && bp_patron_holgado()) return false;
     if (!root->sin_media || j->solid_fill) return true;
     bp_pat_compute_mean(root);
     root->sin_media = false;
