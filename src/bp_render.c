@@ -152,6 +152,10 @@ typedef struct bp_res_cache {
     struct { const bp_val *dict; const char *tipo; bp_val *val; } tipos[8]; /* los subdiccionarios; tipo, un literal */
     int n_tipos;
     struct bp_guiones_vistos *guiones; /* patrones de guiones largos de este contenido */
+    const bp_val *tk_gs; /* el último ExtGState que se ha mirado y no puede dejar translúcida una letra */
+    const bp_val *tk_de; /* los recursos de los que son los dos que siguen (kripta_texto_junto.inc) */
+    int tk_veces;        /* objetos de texto en los que se ha buscado un gs translúcido */
+    bool tk_nada;        /* no lo hay en ningún ExtGState */
 } bp_res_cache;
 
 /* El subdiccionario de los recursos de ese tipo (un literal), o NULL. */
@@ -9064,6 +9068,7 @@ static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
             bp_tk_objeto(tk, !gs->tk_no && !ko);
+            bp_tk_vendra(tk, gs, doc, arena, &rc, resources, p, end);
             break;
         case BP_OP2('E', 'T'):
             bp_tk_objeto(tk, false);
@@ -10340,6 +10345,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         gs->tm = bp_mat_identity();
         gs->tlm = bp_mat_identity();
         bp_tk_objeto(&bp_tk_tls, !gs->tk_no);
+        bp_tk_vendra(&bp_tk_tls, gs, ctx->doc, ctx->arena, &ctx->rc, ctx->resources, pp ? *pp : NULL, pp ? vista : NULL);
         return;
     case BP_OP2('E', 'T'):
         bp_tk_objeto(&bp_tk_tls, false);
@@ -11312,6 +11318,33 @@ static bool bp_pbin_corta(const bp_pbin_ctx *ctx, const bp_pbin_cmd *cmd) {
     }
 }
 
+/* bp_tk_vendra con las órdenes de s desde la i. */
+static void bp_pbin_tk_vendra(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t i, bp_tk *t, const bp_gstate *gs) {
+    bool modo = false;
+    int d = bp_tk_dudas(false, t, gs, ctx->doc, ctx->arena, &ctx->rc, ctx->resources, &modo);
+    if (d > 0) {
+        for (d = -1; d < 0 && i < s->cmds_len; i++) {
+            const bp_pbin_cmd *const c = &s->cmds[i];
+            const bool cruda = c->kind == BP_PBIN_RAW_SEQ;
+            if (c->kind == BP_PBIN_TEXT_BLOCK) d = 0;
+            if (!cruda && c->kind > BP_PBIN_STR_ARR) continue;
+            if (c->op_code == BP_OP2('E', 'T') || c->op_code == BP_OP2('B', 'T') || c->op_code == BP_OP1('Q')) d = 0;
+            else if (modo && c->op_code == BP_OP2('T', 'r')) d = 1;
+            else if (c->op_code == BP_OP2('g', 's') && !cruda) {
+                char nombre[KF_NOMBRE_MAX + 1];
+                const bool cabe = c->kind == BP_PBIN_NAME && c->str_len <= KF_NOMBRE_MAX;
+                if (cabe) {
+                    memcpy(nombre, s->raw + c->str_off, c->str_len);
+                    nombre[c->str_len] = '\0';
+                }
+                if (!cabe || bp_tk_gs(ctx->doc, ctx->arena, &ctx->rc, ctx->resources, nombre)) d = 1;
+            } else if (c->op_code == BP_OP2('g', 's')) d = 1;
+        }
+        if (d < 0) d = bp_tk_dudas(true, t, gs, ctx->doc, ctx->arena, &ctx->rc, ctx->resources, &modo);
+    }
+    if (d != 0) t->empezado = true;
+}
+
 /* Replay pre-parsed binary commands on main thread (zero ASCII / zero float parsing). */
 static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     const bp_pbin_cmd *cmds = s->cmds;
@@ -11704,6 +11737,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
             bp_tk_objeto(tk, !gs->tk_no);
+            bp_pbin_tk_vendra(ctx, s, ci + 1, tk, gs);
             break;
         case BP_OP2('E', 'T'):
             bp_tk_objeto(tk, false);

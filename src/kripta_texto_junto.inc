@@ -15,16 +15,18 @@
  * guardar: si la lista se pinta con el objeto abierto, antes se pinta hasta la primera de sus cadenas, y eso es B (bp_tk_rescatar).
  *
  * Con todo opaco no se hace nada: lo último tapa lo de antes. Dentro de un grupo knockout tampoco: cada letra ya quita lo que tapa.
- * Lo que pinta sin ser texto, y q (9.4.1 no los deja), acaban el objeto, y lo que sigue es otro: bp_tk_orden, que los tres intérpretes
+ * Lo que pinta sin ser texto, q y Q (9.4.1 no los deja) acaban el objeto, y lo que sigue es otro: bp_tk_orden, que los tres intérpretes
  * llaman con la orden como viene escrita, antes de quitar lo oculto. Igual las letras Type3, lo que llevan dentro y las
- * que se pintan con un patrón: van como si /TK no estuviera. Una letra opaca que va delante de la primera
- * translúcida del objeto no se quita: casi todo el texto es opaco, y su fondo no se guarda por si acaso. */
+ * que se pintan con un patrón: van como si /TK no estuviera. Una letra opaca delante de la primera
+ * translúcida del objeto también se quita, y su fondo hay que guardarlo antes de pintarla: BT mira si dentro del objeto algo puede volver
+ * translúcida la letra (bp_tk_vendra). Casi nunca lo hay, y entonces no se guarda nada. Si no se alcanza a ver el ET se guarda igual: con lo
+ * que se ve, que depende de los hilos y del búfer, solo cambia lo que cuesta. */
 
 enum { BP_TK_TESELA = 32 };
 
 typedef struct bp_tk {
     bool abierto;     /* entre BT y ET, con /TK true y sin otro knockout */
-    bool empezado;    /* ya ha venido una cadena translúcida, se vea o no en esta superficie: desde ahí cuentan todas */
+    bool empezado;    /* cuentan todas: ha venido una cadena translúcida, se vea o no en esta superficie, o puede venir */
     bool vivo;        /* ya se ha pintado algo que puede haber que quitar */
     bool sola;        /* la cadena que se va a pintar es la única del objeto */
     uint32_t objeto;  /* el número del que está abierto */
@@ -109,6 +111,10 @@ static inline void bp_tk_objeto(bp_tk *t, bool abre) {
 
 /* Llega op: si no puede ir en un objeto de texto, y pinta o guarda el estado, lo de después es otro objeto. */
 static inline void bp_tk_orden(bp_tk *t, uint32_t op) {
+    if (op == BP_OP1('Q')) { /* trae otra opacidad: cuentan todas las que vengan */
+        t->vivo = false;
+        t->empezado = t->abierto;
+    }
     if (!t->vivo) return;
     switch (op) {
     case BP_OP1('q'):
@@ -125,9 +131,140 @@ static inline bool bp_tk_translucido(const bp_gstate *gs, bool rellena, bool tra
     return gs->bm != BP_BM_NORMAL || gs->smask_dict || (rellena && gs->fill_alpha < 0.9999f) || (traza && gs->stroke_alpha < 0.9999f);
 }
 
+/* ¿Quita lo de debajo una letra de gs aunque su opacidad sea 0? Sin mirar si hay algo: lo que falta en una ventana puede estar en la página. */
+static inline bool bp_tk_quita(const bp_tk *t, const bp_gstate *gs) {
+    return t->abierto && bp_t3_nivel == 0 && !gs->alfa_forma;
+}
+
 /* ¿Puede hacer falta el fondo de lo que va a pintar gs? */
 static inline bool bp_tk_mira(const bp_tk *t, const bp_gstate *gs, bool rellena, bool traza) {
     return t->abierto && (rellena || traza) && (t->empezado || bp_tk_translucido(gs, rellena, traza));
+}
+
+/* ¿Puede dejar translúcida una letra opaca g, un ExtGState? /AIS solo si ya había opacidad (bp_tk_dudas). */
+static bool bp_tk_gs_puede(bp_doc *doc, bp_arena *arena, const bp_val *g) {
+    const bp_val *v;
+    if (!g || g->type != BP_VAL_DICT) return false;
+    if ((v = bp_dict_get_resolved(doc, arena, g, "ca")) != NULL && bp_val_num(v, 1.0) < 0.9999) return true;
+    if ((v = bp_dict_get_resolved(doc, arena, g, "CA")) != NULL && bp_val_num(v, 1.0) < 0.9999) return true;
+    if ((v = bp_dict_get_resolved(doc, arena, g, "BM")) != NULL && !bp_val_is_name(v, "Normal") && !bp_val_is_name(v, "Compatible")) return true;
+    return (v = bp_dict_get_resolved(doc, arena, g, "SMask")) != NULL && !bp_val_is_name(v, "None");
+}
+/* Lo mismo con el de ese nombre. */
+static bool bp_tk_gs(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp_val *resources, const char *nombre) {
+    const bp_val *const g = bp_res_lookup(rc, doc, arena, resources, "ExtGState", nombre);
+    if (g && g == rc->tk_gs) return false;
+    if (bp_tk_gs_puede(doc, arena, g)) return true;
+    rc->tk_gs = g;
+    return false;
+}
+
+/* ¿Se sabe que ninguno de los de resources puede? Se miran todos, si son pocos, cuando ya se ha buscado en unos cuantos objetos de texto,
+ * o ya. */
+static bool bp_tk_ninguno(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp_val *resources, bool ya) {
+    enum { VECES = 8, POCOS = 64 };
+    if (rc->tk_de != resources) {
+        rc->tk_de = resources;
+        rc->tk_veces = 0;
+        rc->tk_nada = false;
+    }
+    if (rc->tk_nada || rc->tk_veces > VECES) return rc->tk_nada;
+    const bp_val *const e = resources && resources->type == BP_VAL_DICT ? bp_res_tipo(rc, doc, arena, resources, "ExtGState") : NULL;
+    const int n = e && e->type == BP_VAL_DICT ? e->u.dict.len : 0;
+    if (n > 0 && ((rc->tk_veces++ < VECES && !ya) || n > POCOS)) return false;
+    rc->tk_veces = VECES + 1;
+    int k = 0;
+    while (k < n && !bp_tk_gs_puede(doc, arena, bp_dict_get_resolved(doc, arena, e, e->u.dict.kvs[k].key))) k++;
+    return rc->tk_nada = k == n;
+}
+
+/* Lo que queda del objeto, en [p, end): 1, algo puede dejar translúcida una letra; 0, acaba sin nada; -1, no se ve dónde acaba. Con modo,
+ * cambiar de Tr también puede. */
+static int bp_tk_buscar(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp_val *resources, bool modo, const uint8_t *p, const uint8_t *end) {
+    const uint8_t *nombre = NULL; /* el del último token, si es un nombre */
+    const uint8_t *lejos = end - p > 4096 ? p + 4096 : end; /* desde ahí sale más barato mirar todos los ExtGState */
+    size_t largo = 0;
+    bool lista = false;
+    while (p < end) {
+        const uint8_t c = *p, *const t = p++;
+        const uint8_t clase = bp_cc[c];
+        if (clase & BP_CC_WS) continue;
+        if (c == '%') {
+            while (p < end && *p != '\n' && *p != '\r') p++;
+            continue;
+        }
+        if (clase & BP_CC_DELIM) {
+            nombre = NULL;
+            if (c == '/') {
+                nombre = p;
+                while (p < end && !(bp_cc[*p] & BP_CC_STOP)) p++;
+                largo = (size_t)(p - nombre);
+            } else if (c == '(') {
+                for (int n = 1; n > 0 && p < end; p++) {
+                    if (*p == '\\' && p + 1 < end) p++;
+                    else if (*p == '(') n++;
+                    else if (*p == ')') n--;
+                }
+            } else if (c == '<' && p < end && *p == '<') {
+                p++;
+                bp_saltar_dict_cr(&p, &end, NULL);
+            } else if (c == '<') {
+                while (p < end && *p++ != '>') {}
+            } else if (c == '[' || c == ']') {
+                if (c == '[' && lista) return 1;
+                lista = c == '[';
+            }
+            continue;
+        }
+        bool numero = true;
+        for (p = t; p < end && !(bp_cc[*p] & BP_CC_STOP); p++) numero &= (bp_cc[*p] & BP_CC_NUM0) != 0;
+        if (numero) {
+            nombre = NULL;
+            continue;
+        }
+        if (p == end) return -1; /* puede seguir */
+        if (p > lejos) {
+            if (!modo && bp_tk_ninguno(doc, arena, rc, resources, true)) return 0;
+            lejos = end;
+        }
+        const size_t n = (size_t)(p - t);
+        if (lista) return 1; /* ahí dentro no es una orden */
+        if (n == 1) {
+            if (c == 'Q') return 0;
+        } else if (n == 2) {
+            const uint32_t op = BP_OP2(c, t[1]);
+            if (op == BP_OP2('E', 'T') || op == BP_OP2('B', 'T')) return 0;
+            if (op == BP_OP2('B', 'I') || (modo && op == BP_OP2('T', 'r'))) return 1;
+            if (op == BP_OP2('g', 's')) {
+                char s[KF_NOMBRE_MAX + 1];
+                if (!nombre || largo > KF_NOMBRE_MAX || memchr(nombre, '#', largo)) return 1;
+                memcpy(s, nombre, largo);
+                s[largo] = '\0';
+                if (bp_tk_gs(doc, arena, rc, resources, s)) return 1;
+            }
+        }
+        nombre = NULL;
+    }
+    return -1;
+}
+
+/* ¿Hay que mirar si en el objeto que se abre con gs puede venir una letra translúcida? 0: no; 1: sí, y con *modo también cuenta Tr; -1: ya lo son.
+ * ya: se ha mirado y no se ve dónde acaba. */
+static int bp_tk_dudas(bool ya, const bp_tk *t, const bp_gstate *gs, bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp_val *resources, bool *modo) {
+    if (!t->abierto) return 0;
+    const bool r = bp_tk_translucido(gs, true, false), s = bp_tk_translucido(gs, false, true);
+    if ((r && s) || (gs->alfa_forma && (gs->fill_alpha < 0.9999f || gs->stroke_alpha < 0.9999f))) return -1; /* basta un /AIS false */
+    *modo = r || s;
+    return *modo || !bp_tk_ninguno(doc, arena, rc, resources, ya);
+}
+
+/* BT, con lo que le sigue en [p, end): si puede venir una letra translúcida cuentan todas desde la primera. */
+static void bp_tk_vendra(bp_tk *t, const bp_gstate *gs, bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp_val *resources,
+                         const uint8_t *p, const uint8_t *end) {
+    bool modo = false;
+    int d = bp_tk_dudas(false, t, gs, doc, arena, rc, resources, &modo);
+    if (d > 0 && (d = bp_tk_buscar(doc, arena, rc, resources, modo, p, end)) < 0) d = bp_tk_dudas(true, t, gs, doc, arena, rc, resources, &modo);
+    if (d != 0) t->empezado = true;
 }
 
 /* La memoria del objeto que pinta en surf, y uno nuevo si aún no había nada suyo. false: no la hay. */

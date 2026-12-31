@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* /TK (ISO 32000-1, 9.3.8; Kripta Studios, src/kripta_texto_junto.inc): las letras translúcidas de un BT...ET que se pisan se componen como
  * un grupo knockout no aislado. Contra colores calculados a mano, con cuadrados en píxeles enteros; contra ese grupo escrito en el PDF con una
- * letra por BT...ET; y donde no tiene que cambiar nada (/TK false, todo opaco, letras separadas, Type3, letras con un patrón), contra las
+ * letra por BT...ET; con la primera opaca, sin opacidad y con lo que despista a quien busca el ET; y donde no tiene que cambiar nada (/TK false, todo opaco, letras separadas, Type3, letras con un patrón), contra las
  * letras sueltas, byte a byte. Las que no se pisan no vacían la lista de la página. Todo, igual con 1, 2, 4 y 8 hilos, y por ventanas; y con más de 4 MiB de contenido, que con hilos leen otros
  * dos intérpretes, igual de 1 a 8, con cada orden que cabe encontrarse entre dos cadenas. Si falla una reserva la página lo dice o sale bien. */
 #include "kripta_profile.h"
@@ -21,7 +21,7 @@ static uint32_t azar(uint32_t n) {
 
 #define RECURSOS \
     "/Resources << /Font << /H 3 0 R /T 8 0 R /E 4 0 R >> /ExtGState << /F << /TK false >> /V << /TK true >> /A << /ca .5 /CA .5 >> /B << /ca .3 /CA .7 >>" \
-    " /O << /ca 1 /CA 1 /BM /Normal >> /M << /BM /Multiply /ca .6 >> /N << /BM /Normal >> /S << /SMask << /S /Luminosity /G 6 0 R >> >>" \
+    " /O << /ca 1 /CA 1 /BM /Normal >> /M << /BM /Multiply /ca .6 >> /N << /BM /Normal >> /C << /ca 0 /CA 0 >> /K << /CA .5 >> /Y << /ca 0 /CA 1 >> /W << /ca 1 /CA 0 >> /I << /AIS true /ca .5 >> /J << /AIS false >> /S << /SMask << /S /Luminosity /G 6 0 R >> >>" \
     " /Z << /SMask /None >> >> /Properties << /L %d 0 R >> /XObject << /X %d 0 R >> /Shading << /D 7 0 R >> /Pattern << /P 9 0 R >> >>"
 
 static bool con_capa, con_zlib; /* /L es una capa apagada; los contenidos, con FlateDecode */
@@ -134,9 +134,9 @@ static void a_mano(void) {
         poner(u, "%.4f %.4f %.4f rg 0 0 240 240 re f BT ", f[0], f[1], f[2]);
         poner(v, "%.4f %.4f %.4f rg 0 0 240 240 re f ", f[0], f[1], f[2]);
         for (int i = 0; i < LETRAS; i++) {
-            const int lado = 30 + (int)azar(90), x = (int)azar(130), y = (int)azar(130), q = k % 3 == 0 ? 0 : (int)azar(i == 0 ? 3 : 4); /* la primera, translúcida */
-            const double g[3] = {.1 * azar(11), .1 * azar(11), .1 * azar(11)}, ca = q == 0 ? .5 : q == 1 ? .3 : q == 2 ? .6 : 1.0;
-            poner(u, "/N gs /%c gs %.3f %.3f %.3f rg /T %d Tf 1 0 0 1 %d %d Tm (A) Tj ", "ABMO"[q], g[0], g[1], g[2], lado, x, y);
+            const int lado = 30 + (int)azar(90), x = (int)azar(130), y = (int)azar(130), q = k % 3 == 0 ? 0 : (int)azar(5);
+            const double g[3] = {.1 * azar(11), .1 * azar(11), .1 * azar(11)}, ca = q == 0 ? .5 : q == 1 ? .3 : q == 2 ? .6 : q == 3 ? 1.0 : 0.0; /* sin opacidad también quita lo de debajo */
+            poner(u, "/N gs /%c gs %.3f %.3f %.3f rg /T %d Tf 1 0 0 1 %d %d Tm (A) Tj ", "ABMOC"[q], g[0], g[1], g[2], lado, x, y);
             for (int j = 0; j < 3; j++) poner(v, "%.5f ", f[j] * (1.0 - ca) + ca * (q == 2 ? g[j] * f[j] : g[j]));
             poner(v, "rg %d %d %d %d re f ", x, y, lado, lado);
         }
@@ -165,6 +165,7 @@ static void contra_grupo(void) {
             const double s = .2 * azar(6) - .5, x = 5 + azar(140), y = 20 + azar(130);
             const int letra = "ABGKMRSX8"[azar(9)], tam = 60 + (int)azar(60);
             texto l = {0};
+            if (k % 2 && i < 2) poner(&l, "%s ", i == 0 ? "/O gs" : antes[k]); /* la primera, opaca */
             poner(&l, ".%d .%d .%d rg .%d .1 .6 RG ", (int)azar(10), (int)azar(10), (int)azar(10), (int)azar(10));
             poner(u, "%s /H %d Tf 1 %.2f %.2f 1 %.2f %.2f Tm (%c) Tj ", l.b, tam, s, -s, x, y, letra);
             poner(g, "%s BT /H %d Tf 1 %.2f %.2f 1 %.2f %.2f Tm (%c) Tj ET ", l.b, tam, s, -s, x, y, letra);
@@ -177,6 +178,58 @@ static void contra_grupo(void) {
     }
     parejas("contra el grupo", c, N, 2);
     for (int k = 0; k < N; k++) for (int i = 0; i < 3; i++) free(t[k][i].b), t[k][i] = (texto){0};
+}
+
+/* La primera, opaca, y la segunda, translúcida, sobre el fondo; en medio, lo que puede despistar a quien busca dónde acaba el objeto. */
+static void opaca_debajo(void) {
+    static const char *const medio[] = {
+        "/A gs", "% ET\n/A gs", "%ET\r/A gs", "(ET ) zz /A gs", "(a\\) ET (b) ET ) zz /A gs", "(\\\\) zz /A gs", "<< /a (>> ET ) /b << /ET <45> >> >> zz /A gs",
+        "/ET zz /A gs", "/ET BMC EMC /A gs", "/Span << /ActualText (ET) >> BDC EMC /A gs", "<4554 ET> zz /A gs", "[(ET ) 5 <45>] zz /A gs", "[ ET ] zz /A gs",
+        "[[ ET ] ET ] zz /A gs", "/O gs /N gs /A gs", "/#41 gs", "/nada gs /A gs", "/O /A gs", "1 ET1 /A gs", ") ] } > /A gs", "/A\ngs", "3 Tr 0 Tr /A gs", "/A gs 1 0 0 rg",
+        "/V gs /F gs /A gs", "/J gs /A gs", "/I gs /J gs", "/A gs q Q",
+    };
+    enum { N = sizeof(medio) / sizeof(medio[0]) };
+    static texto t[2 * N + 18];
+    const char *c[2 * N + 18][2] = {{0}};
+    int n = 0;
+#define DOS() "1 .2 .1 rg BT /T 100 Tf 1 0 0 1 40 40 Tm (A) Tj %s .1 .3 .8 rg 1 0 0 1 80 70 Tm (A) Tj ET"
+#define SOLA "1 .2 .1 rg 40 40 100 100 re f 1 g 80 70 100 100 re f /A gs .1 .3 .8 rg 80 70 100 100 re f"
+    for (int k = 0; k + 1 < N; k++) {
+        poner(&t[n++], DOS(), medio[k]);
+        poner(&t[n++], SOLA);
+    }
+    poner(&t[n++], DOS(), medio[N - 1]); /* q acaba el objeto: se mezclan */
+    poner(&t[n++], "1 .2 .1 rg 40 40 100 100 re f /A gs .1 .3 .8 rg 80 70 100 100 re f");
+    /* sin gs dentro: con el trazo translúcido desde antes, basta otro Tr (las esquinas de la letra, fuera de la opaca);
+     * y lo que trae Q */
+    poner(&t[n++], "/K gs 1 .2 .1 rg .1 .3 .8 RG 12 w BT /T 100 Tf 1 0 0 1 40 40 Tm (A) Tj 1 Tr /T 180 Tf 1 0 0 1 80 20 Tm (A) Tj ET");
+    poner(&t[n++], "1 .2 .1 rg 40 40 100 100 re f 1 G 12 w 80 20 180 180 re S /K gs .1 .3 .8 RG 80 20 180 180 re S");
+    poner(&t[n++], "/A gs .1 .3 .8 rg q /O gs 1 .2 .1 rg BT /T 100 Tf 1 0 0 1 40 40 Tm (A) Tj Q /T 100 Tf 1 0 0 1 80 70 Tm (A) Tj ET");
+    poner(&t[n++], "1 .2 .1 rg 40 40 100 100 re f /A gs .1 .3 .8 rg 80 70 100 100 re f");
+    poner(&t[n++], "/I gs 1 .2 .1 rg BT /T 100 Tf 1 0 0 1 40 40 Tm (A) Tj /J gs .1 .3 .8 rg 1 0 0 1 80 70 Tm (A) Tj ET"); /* y con /AIS, un /AIS false */
+    poner(&t[n++], "/A gs 1 .2 .1 rg 40 40 100 100 re f 1 g /O gs 80 70 100 100 re f /A gs .1 .3 .8 rg 80 70 100 100 re f");
+    /* sin opacidad el relleno, que quita, o el trazo, que con relleno no cuenta: también dentro de la primera cadena, con otra antes o sin ella */
+    for (int k = 0; k < 4; k++) {
+        const char *const op = k & 1 ? "/Y gs" : "/W gs";
+        poner(&t[n], "0 .6 .2 rg .5 0 .5 RG 16 w %s BT %s%s 2 Tr -60 Tc /T 100 Tf 1 0 0 1 60 60 Tm (AAA) Tj ET", k & 2 ? "" : op,
+              k & 2 ? "/T 30 Tf 1 0 0 1 5 200 Tm (A) Tj " : "", k & 2 ? op : "");
+        poner(&t[n + 1], "0 .6 .2 rg .5 0 .5 RG 16 w %s", k & 2 ? "5 200 30 30 re f " : "");
+        for (int i = 0; i < 3; i++) {
+            if (k & 1) poner(&t[n + 1], "1 g %d 60 100 100 re f BT /T 100 Tf 1 Tr %d 60 Td (A) Tj ET ", 60 + 40 * i, 60 + 40 * i);
+            else poner(&t[n + 1], "%d 60 100 100 re f ", 60 + 40 * i);
+        }
+        n += 2;
+    }
+    /* entre las dos, más de lo que cabe en un búfer o en un trozo */
+    poner(&t[n], "1 .2 .1 rg BT /T 100 Tf 1 0 0 1 40 40 Tm (A) Tj ");
+    for (int k = 0; k < 240000; k++) poner(&t[n], ".%04d .3 .8000 rg \n", (int)azar(10000));
+    poner(&t[n++], "/A gs .1 .3 .8 rg 1 0 0 1 80 70 Tm (A) Tj ET");
+    poner(&t[n++], SOLA);
+    for (int k = 0; k < n; k++) c[k][0] = t[k].b;
+    con_zlib = true;
+    parejas("opaca debajo", (const char *const (*)[2])c, n / 2, 1);
+    con_zlib = false;
+    for (int k = 0; k < n; k++) free(t[k].b), t[k] = (texto){0};
 }
 
 /* 3. Donde no cambia nada, los mismos bytes que con las letras sueltas; y una cadena apretada con /TK false, letra sobre letra. */
@@ -286,10 +339,14 @@ static void con_mucho(void) {
     for (int capa = 0; capa < 2; capa++) {
         texto t = {0};
         for (int i = 0; i < BLOQUES; i++) {
-            for (int j = 0; j < RELLENO / UNO / BLOQUES; j++) poner(&t, ".%04d .%04d .%04d rg\n", (int)azar(10000), (int)azar(10000), (int)azar(10000));
             const bool junta = i / N == 1; /* esta vuelta, con cadenas en TJ y con escapes, que no se leen igual */
-            poner(&t, "q 1 0 0 1 %d %d cm q /A gs BT /H 14 Tf 2 3 Td %s %s -3 2 Td .%d .1 .7 rg %s -2 -4 Td .2 .%d .1 rg (X) Tj ET Q Q EMC\n", 4 + 18 * (i % 13),
-                  4 + 22 * (i / 13), junta ? "[(R) 300 (S)] TJ" : "(RS) Tj", orden[i % N], (int)azar(10), junta ? "(\\113M) Tj" : "(KM) Tj", (int)azar(10));
+            const bool opaca = i / N == 2; /* y esta, con la primera opaca, y los colores entre las dos */
+            texto r = {0};
+            for (int j = 0; j < RELLENO / UNO / BLOQUES; j++) poner(&r, ".%04d .%04d .%04d rg\n", (int)azar(10000), (int)azar(10000), (int)azar(10000));
+            if (!opaca) poner(&t, "%s", r.b);
+            poner(&t, "q 1 0 0 1 %d %d cm q %s BT /H 14 Tf 2 3 Td %s %s%s%s -3 2 Td .%d .1 .7 rg /A gs %s -2 -4 Td .2 .%d .1 rg (X) Tj ET Q Q EMC\n", 4 + 18 * (i % 13),
+                  4 + 22 * (i / 13), opaca ? "" : "/A gs", junta ? "[(R) 300 (S)] TJ" : "(RS) Tj", orden[i % N], opaca ? "\n" : "", opaca ? r.b : "", (int)azar(10), junta ? "(\\113M) Tj" : "(KM) Tj", (int)azar(10));
+            free(r.b);
         }
         COMPROBAR(t.n > 4u << 20, "mucho: solo %zu bytes", t.n);
         const char *const c[1][2] = {{t.b, "/A gs 0 0 9 9 re f"}};
@@ -356,6 +413,7 @@ static void sin_memoria(void) {
 int main(void) {
     a_mano();
     contra_grupo();
+    opaca_debajo();
     como_antes();
     separadas();
     mal_hechos();

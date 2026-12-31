@@ -297,11 +297,14 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
 
     int modo = gs->render_mode;
     if (modo < 0 || modo > 7) modo = 0;
-    bool rellena = (modo == 0 || modo == 2 || modo == 4 || modo == 6) && gs->fill_alpha > 1e-7f;
-    bool traza = (modo == 1 || modo == 2 || modo == 5 || modo == 6) && gs->stroke_alpha > 1e-7f;
+    bp_tk *const tk = &bp_tk_tls;
+    const bool quita = bp_tk_quita(tk, gs);
+    bool rellena = (modo == 0 || modo == 2 || modo == 4 || modo == 6) && (gs->fill_alpha > 1e-7f || (quita && gs->fill_cs != BP_CS_PATTERN));
+    /* Un trazo sin opacidad no le quita el borde al relleno de su letra, como en B: con relleno, no cuenta. */
+    bool traza = ((modo == 1 || modo == 5) && (gs->stroke_alpha > 1e-7f || (quita && gs->stroke_cs != BP_CS_PATTERN))) ||
+                 ((modo == 2 || modo == 6) && gs->stroke_alpha > 1e-7f);
     bool recorta = modo >= 4;
     bool lienzo = surf && surf->rgba && surf->w > 0 && surf->h > 0;
-    bp_tk *const tk = &bp_tk_tls;
     const bool translucida = bp_tk_translucido(gs, rellena, traza);
     /* Con un patrón, o dentro de una letra Type3, como si no hubiera /TK. */
     const bool lisa = bp_t3_nivel == 0 && !(rellena && gs->fill_cs == BP_CS_PATTERN) && !(traza && gs->stroke_cs == BP_CS_PATTERN);
@@ -317,6 +320,11 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
             }
             return;
         }
+    }
+
+    if (quita && !tk->vivo) { /* no hay qué quitar: sin opacidad no pinta */
+        rellena = rellena && gs->fill_alpha > 1e-7f;
+        traza = traza && gs->stroke_alpha > 1e-7f;
     }
 
     if (rellena && traza && bp_kf_letra_a_letra(gs)) {
