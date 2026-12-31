@@ -128,6 +128,35 @@ static int bp_caja_tabla(const uint8_t *raw, size_t row_bytes, const bp_image_in
     return cnt;
 }
 
+/* Los colores que ya han hecho falta en bp_caja_cmyk, para todos los hilos y todas las imágenes: una página de iconos repite los mismos, y
+ * los sitios de cada obrero empiezan vacíos en cada una. Cada componente va con su muestra en la misma palabra, que se lee y se escribe de
+ * una vez: aunque dos hilos escriban en el mismo sitio, la que lleva la muestra lleva su color. Una a cero no se ha usado: el papel, que es
+ * la muestra cero, no da cero. */
+#define BP_TINTAS_FINAS_BITS 14
+static uint64_t bp_tintas_finas[1 << BP_TINTAS_FINAS_BITS][4]; /* la cuarta, sin usar: así un sitio no parte en dos líneas de caché */
+
+/* Lo que da bp_cmyk_color con la muestra de, que está en p. */
+static void bp_tinta_fina(const bp_image_info *info, const uint8_t *p, uint32_t de, float rgb[3]) {
+    /* sin perfil ni /Decode solo depende de la muestra */
+    uint64_t *const sitio = info->cal.tintas || !info->is_default_decode ? NULL : bp_tintas_finas[de * 2654435769u >> (32 - BP_TINTAS_FINAS_BITS)];
+    int k = 0;
+    for (; sitio && k < 3; k++) {
+        const uint64_t e = __atomic_load_n(&sitio[k], __ATOMIC_RELAXED);
+        const uint32_t v = (uint32_t)(e >> 32);
+        if (!e || (uint32_t)e != de) break;
+        memcpy(&rgb[k], &v, sizeof(v));
+    }
+    if (k == 3) return;
+    float lugar[4];
+    for (k = 0; k < 4; k++) lugar[k] = info->lut[256 * k + p[k]];
+    bp_cmyk_color(info, lugar, rgb);
+    for (k = 0; sitio && k < 3; k++) {
+        uint32_t v;
+        memcpy(&v, &rgb[k], sizeof(v));
+        __atomic_store_n(&sitio[k], (uint64_t)v << 32 | de, __ATOMIC_RELAXED);
+    }
+}
+
 /* La suma de la caja c, sin saltos, de una imagen de CMYK con todas sus filas y con sus curvas en la tabla (bp_lut_muestras): lo mismo que
  * muestra a muestra, y en su orden. Devuelve cuántas son. */
 static int bp_caja_cmyk(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, bp_cmyk_visto *vistos, const bp_caja_muestras *c, float suma[4]) {
@@ -139,9 +168,7 @@ static int bp_caja_cmyk(const uint8_t *raw, size_t row_bytes, const bp_image_inf
             memcpy(&de, p, sizeof(de));
             bp_cmyk_visto *const z = &vistos[de * 2654435769u >> 24];
             if (z->de != de || z->rgba[3] == 0.0f) {
-                float v[4];
-                for (int k = 0; k < 4; k++) v[k] = info->lut[256 * k + p[k]];
-                bp_cmyk_color(info, v, z->rgba);
+                bp_tinta_fina(info, p, de, z->rgba);
                 z->rgba[3] = 1.0f;
                 z->de = de;
             }
