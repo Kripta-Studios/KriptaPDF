@@ -38,6 +38,7 @@ typedef struct bp_adl_uno {
     bp_img_guardada k; /* qué es, cómo se ha leído y lo que ha costado */
     bool jpeg;
     bool forma;        /* un formulario: en m, su contenido */
+    bool grupo;        /* y de grupo: antes de leerlo, quien dibuja prepara su superficie */
     bool va;           /* lo hacen los hilos; si uno se la salta, ya no. Con mu desde que arrancan */
     bool hondo;        /* no la nombra la página, sino algo que nombra ella */
     int de;            /* la imagen: ella, o la que la lleva de máscara */
@@ -257,7 +258,7 @@ static void bp_adl_apuntar_forma(struct bp_adelanto *a, const bp_val *stm, const
     if (v->hondo || len < BP_ADL_FORMA || len > BP_ADL_UNO || !f || !bp_name_eq(f, "FlateDecode", "Fl") || stm->u.stream.en_memoria ||
         bp_dict_get(stm->u.stream.dict, "OC") || !bp_adl_acierta(doc, 2) || bp_adl_fuera(stm->u.stream.obj_num)) return;
     bp_adl_uno u = {.k = {.num = stm->u.stream.obj_num, .len = len}, .forma = true, .lejos = v->lejos, .de = v->ref->u.ref.num,
-                    .ms = (double)len / 250e3};
+                    .grupo = bp_dict_get(stm->u.stream.dict, "Group") != NULL, .ms = (double)len / 250e3};
     u.mide = (uint64_t)len * BP_ADL_FORMA_DA < BP_ADL_UNO ? (uint64_t)len * BP_ADL_FORMA_DA : BP_ADL_UNO;
     u.ocupa = u.mide + len;
     a->u[a->n++] = u;
@@ -328,15 +329,15 @@ static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *de, bp_arena *mi
         if (!bp_leer_todo() || (v[i].hondo && bp_faltas != faltas)) a->n = antes;
         if (v[i].hondo) bp_faltas = faltas; /* la página no pierde nada */
     }
-    /* Los que no compensan los hace quien dibuja: los baratos; el primero, si llega enseguida; y el JPEG que acaba él antes, aunque
-     * empiece al llegar, porque lo reparte entre todos: en la cuarta parte, más o menos. */
+    /* Los que no compensan los hace quien dibuja: los baratos; el primero, si llega enseguida, que a un grupo no; y el JPEG que acaba
+     * él antes, aunque empiece al llegar, porque lo reparte entre todos: en la cuarta parte, más o menos. */
     double ms = 0.0, llega = 0.0;
     int m = 0, mas = 0;
     for (int i = 0; i < a->n; i++) {
         bp_adl_uno *u = &a->u[i];
         const double cuando = llega + (double)u->lejos / 5000.0;
         const double solo = u->reparte ? u->ms / (hilos < 4 ? hilos : 4) : u->ms;
-        const bool suyo = (i == 0 && u->lejos < BP_ADL_LEJOS) || (solo < u->ms && u->ms > cuando + solo + 0.5);
+        const bool suyo = (i == 0 && u->lejos < BP_ADL_LEJOS && !u->grupo) || (solo < u->ms && u->ms > cuando + solo + 0.5);
         if (suyo) llega += solo;
         if (suyo || u->ms < BP_ADL_BARATA) u->estado = BP_ADL_FUERA;
         else ms += u->ms < BP_ADL_MENUDA ? u->ms / 2.0 : u->ms, m++, mas |= u->hondo, u->va = true;
