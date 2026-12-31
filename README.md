@@ -79,7 +79,11 @@ Las cabeceras que se quedan en la raíz de `src/` son comunes a todo el motor o 
 - Al pedir una página por ventanas se aprovecha lo ya leído en las anteriores, y tardan menos.
 - El borde de una letra ya no sube a un píxel cuando el PDF pide menos. Antes tapaba los huecos de la letra pequeña cuando un programa simula la negrita así.
 - Una letra TrueType dañada se omite en vez de pintarse a medias.
-- Las letras translúcidas de un mismo bloque de texto ya no se oscurecen donde se pisan, salvo que el PDF lo pida (`/TK false`). Solo en letras de contorno con color liso.
+- Donde se pisan las letras de un mismo bloque de texto y alguna es translúcida, solo queda la última, salvo que el PDF pida otra cosa (`/TK false`). Solo en letras de contorno con color liso.
+- Una línea de grosor 0 mide un píxel de la página también dentro de un formulario y con escala desigual o inclinada.
+- En los mosaicos de celda muy estrecha y larga se ven las bandas, en vez de su color medio.
+- Un grupo de borrado admite unos 250 objetos del tamaño de la página, y muchos más si son pequeños: cada uno se compone solo en su caja. Antes, con dieciséis del tamaño de la página, se pintaba como uno corriente.
+- Los blancos y comentarios de un contenido no gastan el tope de lo que se descomprime, 512 MiB o 32 veces lo que ocupa, sin pasar de 2 GiB en total.
 
 Al superponer transparencias finas, el motor estima la mezcla punto a punto antes de promediar. A partir de cuatro niveles útiles, lo intenta con todos los grupos candidatos de la página o con ninguno. Comprueba geometría, muestras y coste. Supone que los detalles de las capas son independientes y puede perder coincidencias locales. El fractal, el infinito y el ovillo tardan más. Fuera de la arena no hemos encontrado un documento real que use esta vía.
 
@@ -98,6 +102,7 @@ El ovillo usa el presupuesto entero de los rellenos muy densos. Conserva más de
 - Una raya muy fina que cae justo fuera de un recorte rectangular puede verse tenue si el trazado tiene más figuras.
 - Una raya de puntos hecha con imágenes de menos de un píxel y medio transparentes puede no verse a algunos tamaños.
 - Las letras Type 3 y las rellenas con un mosaico o un sombreado aún se oscurecen donde se pisan si son translúcidas.
+- Un grupo de borrado con cientos de objetos del tamaño de la página tarda más. Pasados unos 250, se pinta como uno corriente.
 - En mosaicos más pequeños que un píxel pueden fallar el color y la opacidad. Las cadenas largas con muchos rellenos pueden tardar más.
 - Un JPEG con marcas de reinicio puede perder el resto de la imagen si falta una marca o hay un byte cambiado.
 - Una malla muy grande puede quedar cortada, con aviso. Unir los bordes cuesta más tiempo, sobre todo en mallas muy onduladas. Un formulario puede perder el color heredado sin aviso. Una ventana puede diferir de la página completa.
