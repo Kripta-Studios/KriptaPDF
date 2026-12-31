@@ -1074,7 +1074,7 @@ static void bp_ko_relleno_trazo(bp_res_cache *rc, const bp_val *resources, const
     if (!bp_ko_fundir(ko, &g, ko->ca, caja, resources, BP_IM_SIN_MASCARA)) return;
     ko->silueta = NULL;
     bp_trazo_color(ko->doc, ko->arena, rc, ko->fc, resources, &g, path, &base_ctm, &ko->elem, ko->num_threads, ko->depth);
-    bp_caja_trazo(path, &g, ko->elem.w, ko->elem.h, caja);
+    bp_caja_trazo(path, &g, &ko->elem, caja);
     bp_ko_fundir(ko, &g, ko->CA, caja, resources, BP_IM_SIN_MASCARA);
     ko->silueta = NULL;
 }

@@ -132,8 +132,11 @@ static void elipse_poligonal(const trazo_elipse *e, bp_pt *p, int n, bool cerrad
     }
 }
 
-/* Ninguna dirección de la pluma mide más que esto, en píxeles. */
+/* Ninguna dirección de la pluma mide más que esto, en píxeles. Un line_width negativo es el de la línea más fina, en píxeles: mide lo
+ * mismo en todas las direcciones, así que su pluma es un círculo en el dispositivo, deforme lo que deforme la CTM (ISO 32000-1,
+ * 8.4.3.2). */
 static double trazo_elipse_radio(bp_mat ctm, double line_width) {
+    if (line_width < 0.0) return -sqrt(0.5) * line_width;
     return 0.5 * line_width * sqrt(ctm.a * ctm.a + ctm.b * ctm.b + ctm.c * ctm.c + ctm.d * ctm.d);
 }
 
@@ -187,17 +190,21 @@ static bool trazo_elipse_filas(const bp_path *path, const bp_seg *segs, int n_se
                                const uint8_t *clip_mask, bp_surface *surf, int fila0, int fila1, int num_threads, int cortes) {
     bp_mat lineal = ctm;
     lineal.e = lineal.f = 0.0;
+    if (line_width < 0.0) {
+        lineal = bp_mat_identity();
+        line_width = -line_width;
+    }
     bp_path out;
     bp_path_init(&out);
-    const double radio = fmax(trazo_elipse_radio(ctm, line_width), 1e-300);
+    const double radio = fmax(trazo_elipse_radio(lineal, line_width), 1e-300);
     trazo_elipse e = {.out = &out, .m = lineal, .inv = bp_mat_identity(), .hw = 0.5 * line_width * fmin(1.0, ELIPSE_RADIO_MAX / radio),
                       .w = surf->w, .h = surf->h, .cap = cap, .join = join, .miter = miter};
     if (!bp_mat_invert(lineal, &e.inv)) return true;
     /* la flecha de cada arco, 0,03 px */
     e.paso = fmin(sqrt(0.24 / fmax(radio, 0.24)), 0.25 * M_PI);
-    const double margen = trazo_elipse_margen(ctm, line_width, join, miter);
+    const double margen = trazo_elipse_margen(lineal, line_width, join, miter);
     /* El producto de la dirección más larga y la más corta es el determinante. */
-    e.r_min = e.hw * e.hw * fabs(ctm.a * ctm.d - ctm.b * ctm.c) / fmin(radio, ELIPSE_RADIO_MAX);
+    e.r_min = e.hw * e.hw * fabs(lineal.a * lineal.d - lineal.b * lineal.c) / fmin(radio, ELIPSE_RADIO_MAX);
     e.max_arco = segs ? ELIPSE_ARCO_MAX : bp_clampd(ELIPSE_PUNTOS / (2.0 * path->pt_len + 1.0), ELIPSE_ARCO_MIN, ELIPSE_ARCO_MAX);
 
     elipse_tandas tandas = {0};

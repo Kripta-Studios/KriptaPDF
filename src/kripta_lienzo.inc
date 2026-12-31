@@ -613,7 +613,7 @@ static bool bp_ld_meter_linea(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_p
     bool tapado = false;
     if (gs->aplazado) {
         int c[4];
-        bp_caja_trazo(path, gs, surf->w, surf->h, c);
+        bp_caja_trazo(path, gs, surf, c);
         tapado = bp_ld_ante(gs, surf, depth, c, BP_LD_DURO);
         if (tapado && gs->dash_len <= 0) return true;
     }

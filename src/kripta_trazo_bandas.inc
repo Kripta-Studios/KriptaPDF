@@ -137,6 +137,7 @@ bp_trazo_cedido *bp_trazo_ceder(bp_path *path, bp_mat ctm, double line_width, in
     if (path->sub_len < TB_MIN_SUBS || bandas < 2 || bandas > TB_BANDAS || bandas > surf->h / TB_FILAS_MIN || !(a >= 0.999f) ||
         bp_trazo_deformado(ctm, line_width, surf->muestras)) return NULL;
     /* El grosor y la opacidad, como en trazo_pintar. */
+    line_width = bp_trazo_ancho(line_width, ctm, surf->muestras);
     double scale = bp_mat_scale(ctm);
     if (scale < 1e-12) scale = 1e-12;
     if (miter_limit <= 0.0) miter_limit = 10.0;

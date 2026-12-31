@@ -4675,12 +4675,12 @@ static void bp_caja_ruta(const bp_path *p, bp_mat ctm, int w, int h, int caja[4]
 
 /* Caja fuera de la cual no escribe bp_rast_stroke_path con esta ruta y gs: los remates cuadrados llegan a raíz de 2
  * veces medio grosor, y los ingletes, a miter_limit veces. */
-static void bp_caja_trazo(const bp_path *p, const bp_gstate *gs, int w, int h, int caja[4]) {
+static void bp_caja_trazo(const bp_path *p, const bp_gstate *gs, const bp_surface *surf, int caja[4]) {
     const bp_mat m = gs->ctm;
     const double escala = sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d); /* no menos que ninguna dirección */
     const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
-    const double medio = 0.5 * fmax(1.0, gs->line_width * escala);
-    bp_caja_ruta_margen(p, m, medio * (gs->line_join == 0 ? fmax(1.5, inglete) : 1.5) + 2.0, w, h, caja);
+    const double medio = 0.5 * fmax(bp_trazo_minimo(gs->line_width, surf->muestras), gs->line_width * escala);
+    bp_caja_ruta_margen(p, m, medio * (gs->line_join == 0 ? fmax(1.5, inglete) : 1.5) + 2.0, surf->w, surf->h, caja);
 }
 
 /* La pila de estados del intérprete en curso, que hace los recortes aplazados si el lienzo se vacía. */
@@ -5472,7 +5472,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     if (gs->smask_dict != NULL) {
         /* Como el relleno, solo en la caja del trazo. */
         int caja[4];
-        bp_caja_trazo(path, gs, surf->w, surf->h, caja);
+        bp_caja_trazo(path, gs, surf, caja);
         if (caja[0] >= caja[2]) return;
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *srgba = (float *)malloc(npx * 4u * sizeof(float));
@@ -5554,7 +5554,7 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
      * píxeles. La punta de un inglete llega a su límite por el semigrosor.
      * Se amplía antes de recortar: el eje puede quedar fuera de la página. */
     const double punta = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
-    double ancho = fmax(1.0, gs->line_width * fmax(1e-12, bp_mat_scale(gs->ctm)));
+    double ancho = fmax(bp_trazo_minimo(gs->line_width, surf->muestras), gs->line_width * fmax(1e-12, bp_mat_scale(gs->ctm)));
     if (bp_trazo_deformado(gs->ctm, gs->line_width, surf->muestras)) /* en ninguna dirección es más grueso */
         ancho = gs->line_width * hypot(hypot(gs->ctm.a, gs->ctm.b), hypot(gs->ctm.c, gs->ctm.d));
     double margen = ancho * (gs->line_join == 0 ? fmax(1.0, punta * 0.5) : 1.0) + 2.0;
@@ -8108,7 +8108,7 @@ static void bp_ko_caja_ruta(bp_ko *ko, uint32_t op, const bp_gstate *gs, const b
     if (op != BP_OP1('f') && op != BP_OP1('F') && op != BP_OP2('f', '*')) { /* como bp_caja_trazo */
         const bp_mat c = gs->ctm;
         const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
-        m += 0.5 * fmax(1.0, gs->line_width * sqrt(c.a * c.a + c.b * c.b + c.c * c.c + c.d * c.d)) * (gs->line_join == 0 ? fmax(1.5, inglete) : 1.5) + 2.0;
+        m += 0.5 * fmax(bp_trazo_minimo(gs->line_width, ko->elem.muestras), gs->line_width * sqrt(c.a * c.a + c.b * c.b + c.c * c.c + c.d * c.d)) * (gs->line_join == 0 ? fmax(1.5, inglete) : 1.5) + 2.0;
     }
     bp_ko_acotar(ko, t, m);
 }

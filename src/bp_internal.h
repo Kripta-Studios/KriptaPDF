@@ -370,6 +370,19 @@ static inline bool bp_trazo_deformado(bp_mat m, double line_width, float muestra
            menor > 1e-6 * mayor;
 }
 
+/* El grosor con que se pinta un trazo de line_width en una superficie con esas muestras por píxel (bp_surface). El 0 es la
+ * línea más fina del dispositivo, de un píxel de la página (ISO 32000-1, 8.4.3.2), y no de una muestra: en la textura de un
+ * formulario o en la celda de un patrón, las que tiene un píxel. Donde una muestra es un píxel, sigue siendo 0. */
+static inline double bp_trazo_ancho(double line_width, bp_mat m, float muestras) {
+    if (line_width > 0.0 || !(muestras > 0.0f) || muestras == 1.0f) return line_width;
+    return (double)muestras / fmax(bp_mat_scale(m), 1e-12);
+}
+
+/* Lo que mide como poco un trazo en esa superficie, en muestras, para acotar lo que toca: con grosor 0, un píxel de la página. */
+static inline double bp_trazo_minimo(double line_width, float muestras) {
+    return line_width > 0.0 || !(muestras > 1.0f) ? 1.0 : (double)muestras;
+}
+
 /* Tolerancia de aplanado de las Bézier (operadores c, v e y y contornos de glifos), en píxeles de dispositivo. Con
  * la corrección de vértices de bp_path_cubic, la poligonal se aparta de la curva menos de 0,06 px y sin sesgo de
  * área: bastante menos que la subfila de 1/4 px del barrido. Más fina apenas mejora la cobertura y cada curva

@@ -165,6 +165,7 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
         return false;
     }
     if (bp_trazo_deformado(ctm, line_width, surf->muestras)) return false;
+    line_width = bp_trazo_ancho(line_width, ctm, surf->muestras);
 
     double scale = bp_mat_scale(ctm);
     if (scale < 1e-12) scale = 1e-12;

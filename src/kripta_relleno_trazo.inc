@@ -118,7 +118,7 @@ static bool bp_rt_preparar(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fu
     bp_path_asentar(path);
     if (path->pt_len <= 0 || !surf->rgba || surf->premul) return false;
     int *cj = t->caja;
-    bp_caja_trazo(path, gs, surf->w, surf->h, cj);
+    bp_caja_trazo(path, gs, surf, cj);
     if (gs->clip_mask && gs->clip_caja_de == gs->clip_mask) {
         for (int i = 0; i < 2; i++) {
             if (cj[i] < gs->clip_caja[i]) cj[i] = gs->clip_caja[i];
@@ -199,7 +199,7 @@ static void bp_relleno_trazo(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_
         bp_ld_mano mano;
         int c[4], r[4];
         bp_path_asentar(path);
-        bp_caja_trazo(path, gs, surf->w, surf->h, c);
+        bp_caja_trazo(path, gs, surf, c);
         bp_caja_ruta(path, gs->ctm, surf->w, surf->h, r);
         for (int i = 0; i < 2; i++) {
             if (r[i] < c[i]) c[i] = r[i];

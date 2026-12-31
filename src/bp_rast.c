@@ -5637,7 +5637,7 @@ static void trazo_sin_juntos_uno(const bp_path *path, const bp_subpath *sub, bp_
 /* path sin los puntos que no se notan, si con eso queda en menos de la mitad; si no, el mismo. */
 static const bp_path *trazo_sin_juntos(const bp_path *path, bp_mat ctm, double line_width, bp_path *out) {
     if (path->pt_len < 1024) return path;
-    const double h = 0.5 * line_width * fmax(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d));
+    const double h = line_width < 0.0 ? -0.5 * line_width : 0.5 * line_width * fmax(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d));
     uint8_t *queda = (uint8_t *)malloc((size_t)path->pt_len);
     if (!queda) return path;
     for (int i = 0; i < path->sub_len && out->pt_len <= path->pt_len / 2; i++) {
@@ -5768,6 +5768,10 @@ static void recta_fina_pintar(bp_surface *surf, const uint8_t *clip_mask, bp_pt 
     }
 }
 
+/* Los picos de la línea más fina: las esquinas rectas llevan su punta, y las agudas no. Por tramos, como va casi siempre, no tiene
+ * uniones, y con el inglete de los demás saldría de ella una raya de varios píxeles según el camino. */
+#define TRAZO_MINIMO_INGLETE 1.5
+
 static void trazo_pintar(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
@@ -5782,13 +5786,19 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     if (scale < 1e-12) scale = 1e-12;
     if (miter_limit <= 0.0) miter_limit = 10.0;
 
+    const bool elipse = bp_trazo_deformado(ctm, line_width, surf->muestras);
+    const double pedido = line_width;
+    line_width = bp_trazo_ancho(line_width, ctm, surf->muestras);
     double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
     double eff_w = (lw_px < 1.0) ? 1.0 : lw_px;
-    const bool elipse = bp_trazo_deformado(ctm, line_width, surf->muestras);
     float eff_a = (lw_px < 1.0 && !elipse) ? (a * (float)bp_clampd(lw_px, 0.0, 1.0)) : a;
     if (eff_a <= 1e-6f) return;
 
     double half_w = 0.5 * eff_w;
+    /* Para trazo_elipse_pintar: la línea más fina, en píxeles y con signo menos. */
+    const bool minima = pedido <= 0.0;
+    const double pluma = minima ? -eff_w : line_width;
+    if (minima) miter_limit = fmin(miter_limit, TRAZO_MINIMO_INGLETE);
     float punto_a = a;
     const bool fino = lw_px < 1.0 && surf->muestras > 1.0f;
 
@@ -5804,7 +5814,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
-        const guion_fusion fus = guion_fusion_de(ctm, line_width, lw_px, elipse, line_cap);
+        const guion_fusion fus = guion_fusion_de(ctm, minima ? 0.0 : line_width, lw_px, elipse, line_cap);
         const double margen = elipse ? trazo_elipse_margen(ctm, line_width, line_join, miter_limit) : 2.0 * half_w + 2.0;
         if (largo) {
             bp_path tonos[BP_GUION_TONOS];
@@ -5823,7 +5833,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
                         sub.start = 0;
                         tramo.subs = &sub;
                         tramo.sub_len = 1;
-                        trazo_pintar(&tramo, ctm, line_width, 0, union_, miter_limit, NULL, 0, 0.0, NULL, r, g, b,
+                        trazo_pintar(&tramo, ctm, pedido, 0, union_, miter_limit, NULL, 0, 0.0, NULL, r, g, b,
                                      a * (float)k / (float)BP_GUION_TONOS, bm, clip_mask, surf, num_threads);
                     }
                 }
@@ -5855,14 +5865,14 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         const double parte = bp_guiones_parte(dash_arr, dash_len, largo, &periodo);
         if (agotados || periodo * scale < 1.0) { /* demasiados: su tono, que es la media de cada píxel */
             free(dash_segs);
-            trazo_pintar(path, ctm, line_width, line_cap, line_join, miter_limit, NULL, 0, 0.0, NULL, r, g, b, a * (float)parte, bm,
+            trazo_pintar(path, ctm, pedido, line_cap, line_join, miter_limit, NULL, 0, 0.0, NULL, r, g, b, a * (float)parte, bm,
                          clip_mask, surf, num_threads);
             return;
         }
     }
 
     if (elipse) {
-        trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
+        trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, pluma, line_cap, line_join, miter_limit,
                             r, g, b, eff_a, bm, clip_mask, surf, num_threads, finos ? AREA_CORTES_GUIONES : 0);
         free(dash_segs);
         return;
@@ -5880,7 +5890,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         }
         if (!(lw_px < 1.0) || !(trazo_no_captura() || trazo_fino_pintar(path, dash_segs, num_dash_segs, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask,
                                                                          surf, 0, surf->h, num_threads))) {
-            trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, fmax(line_width, 1.0 / scale), line_cap, line_join, miter_limit,
+            trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, minima ? pluma : fmax(line_width, 1.0 / scale), line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads, finos ? AREA_CORTES_GUIONES : half_w <= 1.0 ? AREA_CORTES : 0);
         }
         free(dash_segs);
@@ -5889,7 +5899,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     if (dash_segs && half_w > 1.0) {
         if (line_cap == 1 && num_dash_segs <= GUIONES_RECTA_AREA && bp_guiones_con_largo(dash_segs, num_dash_segs)) {
             /* Con remate redondo, el contorno de todos por su área. Los puntos solos siguen con stroke_punto. */
-            trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
+            trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, pluma, line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
             free(dash_segs);
             return;
@@ -5900,7 +5910,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         int num_doblan = 0;
         const int rectos = bp_guiones_apartar(dash_segs, num_dash_segs, &doblan, &num_doblan);
         if (doblan) {
-            trazo_elipse_pintar(path, doblan, num_doblan, ctm, line_width, line_cap, line_join, miter_limit,
+            trazo_elipse_pintar(path, doblan, num_doblan, ctm, pluma, line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads,
                                 num_doblan <= GUIONES_RECTA_AREA ? AREA_CORTES : 0);
             free(doblan);
@@ -5922,7 +5932,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         }
     }
     if (!dash_segs && !stroke_solo_puntos(&pt, path) && bp_trazo_fino_por_area(path, ctm, half_w, surf)) {
-        trazo_elipse_pintar(path, NULL, 0, ctm, line_width > 0.0 ? line_width : 1.0 / scale, line_cap, line_join, miter_limit,
+        trazo_elipse_pintar(path, NULL, 0, ctm, pluma, line_cap, line_join, miter_limit,
                             r, g, b, punto_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
         return;
     }
@@ -5947,7 +5957,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
             return;
         }
         if (line_cap == 1 && half_w >= 1.0) { /* con remate redondo, su contorno */
-            trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+            trazo_elipse_pintar(path, NULL, 0, ctm, pluma, line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
             return;
         }
@@ -5970,12 +5980,12 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
 
     bp_path sin_juntos;
     bp_path_init(&sin_juntos);
-    const bp_path *contorno = !dash_segs && half_w >= 1.0 ? trazo_sin_juntos(path, ctm, line_width, &sin_juntos) : path;
+    const bp_path *contorno = !dash_segs && half_w >= 1.0 ? trazo_sin_juntos(path, ctm, pluma, &sin_juntos) : path;
     if (!dash_segs && half_w >= 1.0 && !(half_w > 1.0 && bp_trazo_en_rejilla(path, ctm, half_w, line_cap, line_join)) &&
         !stroke_solo_puntos(&pt, path) && bp_trazo_area_cabe(contorno, ctm, half_w)) {
         /* El trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
          * cualquier relleno, y sus tramos y uniones se componen de una vez (ISO 32000-1, 8.5.3.2 y 11.7.4.4). */
-        trazo_elipse_pintar(contorno, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+        trazo_elipse_pintar(contorno, NULL, 0, ctm, pluma, line_cap, line_join, miter_limit,
                             r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
         bp_path_free(&sin_juntos);
         return;
@@ -5984,7 +5994,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     if (!dash_segs && line_join == 1 && line_cap != 1 && half_w > 1.0 && bp_trazo_con_extremos(path)) {
         /* Con unión redonda, los tramos llevan un círculo en cada punto, que en un extremo sin remate redondo sobresale del
          * corte (ISO 32000-1, 8.4.3.3): se rellena el contorno. */
-        trazo_elipse_pintar(contorno, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+        trazo_elipse_pintar(contorno, NULL, 0, ctm, pluma, line_cap, line_join, miter_limit,
                             r, g, b, eff_a, bm, clip_mask, surf, num_threads, 0);
         bp_path_free(&sin_juntos);
         return;
@@ -6009,7 +6019,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         }
     } else if (!dash_segs && !single_pt && (punto_a < 0.999f || bm != BP_BM_NORMAL)) {
         if (half_w <= 1.0 && bp_trazo_area_cabe(path, ctm, 0.0)) { /* su contorno, con las uniones y los extremos que le tocan */
-            trazo_elipse_pintar(path, NULL, 0, ctm, eff_w / scale, line_cap, line_join, miter_limit,
+            trazo_elipse_pintar(path, NULL, 0, ctm, minima ? pluma : eff_w / scale, line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
             return;
         }
@@ -6162,10 +6172,13 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
         return true;
     }
     if (bp_trazo_deformado(ctm, line_width, surf->muestras)) return false;
+    const bool minima = line_width <= 0.0;
+    line_width = bp_trazo_ancho(line_width, ctm, surf->muestras);
 
     double scale = bp_mat_scale(ctm);
     if (scale < 1e-12) scale = 1e-12;
     if (miter_limit <= 0.0) miter_limit = 10.0;
+    if (minima) miter_limit = fmin(miter_limit, TRAZO_MINIMO_INGLETE);
 
     double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
     double eff_w = (lw_px < 1.0) ? 1.0 : lw_px;
@@ -6186,12 +6199,12 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     stroke_puntos pt;
     stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, line_join, punto_a);
     if (eff_dash_len == 0 && !stroke_solo_puntos(&pt, path)) { /* como K0 */
-        const double ancho = line_width > 0.0 ? line_width : 1.0 / scale;
+        const double ancho = line_width > 0.0 ? line_width : 1.0 / scale, pluma = minima ? -eff_w : line_width; /* como en trazo_pintar */
         bp_pt p0, p1;
         double medio;
         const bool recta = bp_trazo_recta_fina(path, ctm, ancho, line_cap, surf, &p0, &p1, &medio);
         if (recta || bp_trazo_fino_por_area(path, ctm, half_w, surf)) {
-            if (half_w_out) *half_w_out = recta ? half_w : fmax(half_w, 0.5 * trazo_elipse_margen(ctm, ancho, line_join, miter_limit)); /* con los picos */
+            if (half_w_out) *half_w_out = recta ? half_w : fmax(half_w, 0.5 * trazo_elipse_margen(ctm, pluma, line_join, miter_limit)); /* con los picos */
             if (check_only) return true;
             if (band_y0 < 0) band_y0 = 0;
             if (band_y1 > surf->h) band_y1 = surf->h;
@@ -6200,7 +6213,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
                 recta_fina_pintar(surf, clip_mask, p0, p1, medio, band_y0, band_y1, r, g, b, punto_a, bm);
                 return true;
             }
-            if (trazo_elipse_filas(path, NULL, 0, ctm, ancho, line_cap, line_join, miter_limit, r, g, b, punto_a, bm, clip_mask, surf,
+            if (trazo_elipse_filas(path, NULL, 0, ctm, pluma, line_cap, line_join, miter_limit, r, g, b, punto_a, bm, clip_mask, surf,
                                    band_y0, band_y1, 1, AREA_CORTES)) return true;
             /* sin memoria, por tramos */
         }
